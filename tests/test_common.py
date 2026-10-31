@@ -1,0 +1,475 @@
+"""Unit tests for va.common and the va package defaults (WP0)."""
+import io
+import json
+import os
+import random
+import re
+import sys
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+import va
+from va import common as C
+
+NFD = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
+
+TEAMS_STEM = "Resenha - Plano de Aulas dos QA\u2019s-20260303_140517-Gravação de Reunião"
+
+
+# --- slugify ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("stem, expected", [
+    (TEAMS_STEM, "resenha-plano-de-aulas-20260303-140517"),       # spec example (video_key prefix)
+    (NFD(TEAMS_STEM), "resenha-plano-de-aulas-20260303-140517"),  # NFD name on disk
+    ("Resenha - Plano de Aulas dos QA's-20260303_130254-Gravação de Reunião", "resenha-plano-de-aulas-20260303-130254"),
+    ("Indicador KPI-20260415_101233-Gravação de Reunião", "indicador-kpi-20260415-101233"),
+    ("Norte  Meridian DE - Office Hours-Job Clusters-20251104_093021-Meeting Recording", "norte-meridian-de-office-20251104-093021"),
+    ("Treinamento Workshop Ágil - Projeto Prisma E Robô Administrativo-20260114 083045-Gravação De Reunião",
+     "treinamento-workshop-20260114-083045"),
+    ("20260303_140517-Gravação de Reunião", "gravacao-de-reuniao-20260303-140517"),
+    ("20260303_140517", "20260303-140517"),
+    ("Subindo sua primeira VM", "subindo-sua-primeira-vm"),
+    ("prazo_real_entregas", "prazo-real-entregas"),
+    ("[KPI] Tira dúvidas META DE ENTREGA", "kpi-tira-duvidas-meta-de"),
+    ("Módulo Soma+Sub+Mult - Ensaio no databricks-20250212_151730-Gravação de Reunião", "modulo-soma-sub-mult-20250212-151730"),
+    ("Resenha planejamento formação de auditoria(0-1) Mod. 1_2-20241105", "resenha-planejamento"),
+    ("KPI — Tabela e fórmula dos relatórios mensais", "kpi-tabela-e-formula-dos"),
+    ("Supercalifragilisticexpialidocious", "supercalifragilisticexpi"),
+    ("abcdefghij-klmnopqrst-uv", "abcdefghij-klmnopqrst-uv"),      # exactly 24
+    ("abcdefghij-klmnopqrst-uvw", "abcdefghij-klmnopqrst"),        # 25 -> back to the last "-"
+    ("abcdefghij-klmnopqrst-uv-x", "abcdefghij-klmnopqrst-uv"),    # char 25 is "-" -> keep 24
+    ("“Citação” ‘simples’ e \"retas\"", "citacao-simples-e-retas"),
+    ("ﬁle Ⅻ ①", "file-xii-1"),                                    # NFKD compatibility forms
+    ("", "video"),
+    ("\u2019\u2019\u2019", "video"),
+    ("!!! ???", "video"),
+    ("漢字", "video"),
+])
+def test_slugify(stem, expected):
+    assert C.slugify(stem) == expected
+
+
+def test_slugify_shape():
+    rx = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    rng = random.Random(7)
+    alphabet = "aãçé’ _-.()[]!0123456789ÁÖ漢\u0301"
+    for _ in range(500):
+        stem = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 60)))
+        if rng.random() < 0.3:
+            stem += "-20250101_123456-Gravação"
+        slug = C.slugify(stem)
+        assert rx.match(slug), (stem, slug)
+        assert slug.isascii() and len(slug) <= 40
+        bare = "".join(ch for ch in unicodedata.normalize("NFKD", stem) if not unicodedata.combining(ch))
+        if not re.search(r"[0-9]{8}[_ ][0-9]{6}", bare):
+            assert len(slug) <= 24
+
+
+# --- time --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("t, dec, expected", [
+    (0, 1, "00:00:00.0"),
+    (174.5, 1, "00:02:54.5"),
+    (544.512, 1, "00:09:04.5"),
+    (178.697, 1, "00:02:58.7"),        # rounds (spec batch example)
+    (187.283, 1, "00:03:07.3"),
+    (59.96, 1, "00:01:00.0"),          # carry
+    (3600, 1, "01:00:00.0"),
+    (359999.96, 1, "100:00:00.0"),     # hours never truncated
+    (174.614, 3, "00:02:54.614"),
+    (174.614, 2, "00:02:54.61"),
+    (544.512, 0, "00:09:04"),          # dec=0 truncates (spec: duration "00:09:04")
+    (441.2165, 0, "00:07:21"),
+    (-1.5, 1, "-00:00:01.5"),
+])
+def test_fmt_hms(t, dec, expected):
+    assert C.fmt_hms(t, dec) == expected
+
+
+def test_fmt_hms_default_one_decimal():
+    assert C.fmt_hms(2.034) == "00:00:02.0"
+
+
+@pytest.mark.parametrize("t, expected", [(0.0, "000000"), (0.5, "000000"), (2.0, "000002"), (174.5, "000254"),
+                                         (3725.9, "010205"), (59.9996, "000100"), (360000.0, "1000000")])
+def test_fmt_hhmmss_compact(t, expected):
+    assert C.fmt_hhmmss_compact(t) == expected
+
+
+def test_fmt_hhmmss_compact_rejects_negative():
+    with pytest.raises(ValueError):
+        C.fmt_hhmmss_compact(-0.5)
+
+
+@pytest.mark.parametrize("text, expected_ms", [
+    ("00:02:54.614", 174614),
+    ("02:54.614", 174614),
+    ("2:54", 174000),
+    ("1:00:00.460", 3600460),
+    ("01:00:00.460", 3600460),
+    ("59:59.460", 3599460),
+    ("100:00:00", 360000000),
+    ("00:00:13,5", 13500),            # comma, fraction padded to the right
+    ("00:00:01.5", 1500),
+    ("00:00:01.05", 1050),
+    ("90", 90000),
+    ("90.5", 90500),
+    ("1.2345", 1235),                 # more than 3 digits: rounded half-up
+    ("0.0004", 0),
+    ("  12:34  ", 754000),
+    ("-1.5", -1500),
+    ("+00:10", 10000),
+])
+def test_parse_time_ms(text, expected_ms):
+    assert C.parse_time_ms(text) == expected_ms
+    assert C.parse_time(text) == expected_ms / 1000
+
+
+@pytest.mark.parametrize("bad", ["", " ", "abc", "-", "1:2:3:4", "00:61.000", "01:60:00", "60:00",
+                                 "00:00:1e3", ":30", "12:", "1:30.", "1,2,3"])
+def test_parse_time_rejects(bad):
+    with pytest.raises(ValueError):
+        C.parse_time(bad)
+
+
+def test_parse_time_numbers_and_types():
+    assert C.parse_time(12) == 12.0
+    assert C.parse_time(1.2345) == 1.235
+    with pytest.raises(TypeError):
+        C.parse_time(True)
+    with pytest.raises(TypeError):
+        C.parse_time(None)
+
+
+def test_time_round_trips():
+    rng = random.Random(42)
+    values = [0, 1, 999, 1000, 59999, 60000, 3599999, 3600000, 362439101] + [rng.randrange(0, 10 ** 8) for _ in range(2000)]
+    for ms in values:
+        t = C.ms_to_s(ms)
+        assert C.s_to_ms(t) == ms
+        assert C.parse_time_ms(C.fmt_hms(t, 3)) == ms
+        assert C.parse_time(C.fmt_hms(t, 3)) == t
+        assert C.parse_time_ms(C.fmt_hms(t, 1)) == (ms + 50) // 100 * 100
+        assert C.parse_time_ms(C.fmt_hms(t, 0)) == ms // 1000 * 1000
+        assert json.loads(json.dumps(t)) == t and len(repr(t).split(".")[-1]) <= 3
+
+
+def test_ms_seconds_helpers():
+    assert C.s_to_ms(2.034) == 2034
+    assert C.s_to_ms(0.0005) == 1
+    assert C.s_to_ms(-1.5) == -1500
+    assert C.ms_to_s(2034) == 2.034
+    assert C.ms_to_s(1500.7) == 1.501
+    assert isinstance(C.s_to_ms(1.0), int)
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            C.s_to_ms(bad)
+    with pytest.raises(TypeError):
+        C.s_to_ms("1.0")
+
+
+# --- names ------------------------------------------------------------------------------------
+
+def test_naming_helpers():
+    assert C.frame_id(1) == "F0001"
+    assert C.frame_id(9999, 9999) == "F9999"
+    assert C.frame_id(5, 12000) == "F00005"
+    assert C.frame_id(10000) == "F10000"
+    assert C.frame_filename(1, 0.5) == "F0001_000000.jpg"
+    assert C.frame_filename(41, 174.5) == "F0041_000254.jpg"
+    assert C.frame_filename(7, 3725.9, 10001) == "F00007_010205.jpg"
+    assert C.cue_id(61) == "C0061"
+    assert C.batch_id(3) == "B003"
+    assert C.batch_filename("batch_md", 3) == "batch_003.md"
+    assert C.batch_filename("batch_json", 12) == "batch_012.json"
+    assert C.batch_filename("sheet", 101) == "sheet_101.jpg"
+    with pytest.raises(ValueError):
+        C.batch_filename("overview", 1)
+
+
+def test_video_title_and_sort_key():
+    p = Path("C:/x") / (NFD(TEAMS_STEM) + ".mp4")
+    assert C.video_title(p) == unicodedata.normalize("NFC", TEAMS_STEM)
+    assert C.nfc_casefold(NFD("GRAVAÇÃO")) == C.nfc_casefold("gravação")
+
+
+# --- files ------------------------------------------------------------------------------------
+
+SAMPLE = {"schema": "va.test/1", "z": 1, "a": [0.0, 2.034, 544.512], "título": "Gravação de Reunião",
+          "nested": {"b": None, "a": True}, "empty": []}
+
+
+def test_write_json_format_and_determinism(tmp_path):
+    p1, p2 = tmp_path / "a.json", tmp_path / "sub" / "b.json"
+    C.write_json(p1, SAMPLE)
+    C.write_json(p2, json.loads(json.dumps(SAMPLE)))  # equal content, built separately
+    b1, b2 = p1.read_bytes(), p2.read_bytes()
+    assert b1 == b2
+    assert b1 == (json.dumps(SAMPLE, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+    assert b"\r\n" not in b1 and b1.endswith(b"}\n")
+    assert "Gravação".encode("utf-8") in b1 and b"\\u" not in b1
+    text = b1.decode("utf-8")
+    assert text.index('"z"') < text.index('"a"')  # insertion order, not sorted
+    assert C.read_json(p1) == SAMPLE
+    C.write_json(p1, SAMPLE)
+    assert p1.read_bytes() == b1
+
+
+def test_write_json_rejects_nan_and_keeps_old_file(tmp_path):
+    p = tmp_path / "x.json"
+    C.write_json(p, {"ok": 1})
+    before = p.read_bytes()
+    with pytest.raises(ValueError):
+        C.write_json(p, {"bad": float("nan")})
+    assert p.read_bytes() == before
+    assert sorted(os.listdir(tmp_path)) == ["x.json"]
+
+
+def test_dumps_json_line():
+    assert C.dumps_json({"a": "ç", "b": [1, 2]}, line=True) == '{"a":"ç","b":[1,2]}'
+    with pytest.raises(ValueError):
+        C.dumps_json({"x": float("inf")}, line=True)
+
+
+def test_read_json_tolerates_bom(tmp_path):
+    p = tmp_path / "bom.json"
+    p.write_bytes(b"\xef\xbb\xbf" + json.dumps({"a": "é"}, ensure_ascii=False).encode("utf-8"))
+    assert C.read_json(p) == {"a": "é"}
+
+
+def test_atomic_write_bytes_and_write_text(tmp_path):
+    p = tmp_path / "deep" / "er" / "f.bin"
+    C.atomic_write_bytes(p, b"\x00\x01first")
+    C.atomic_write_bytes(p, b"second")
+    assert p.read_bytes() == b"second"
+    assert os.listdir(p.parent) == ["f.bin"]  # no temp files left
+    t = tmp_path / "t.md"
+    C.write_text(t, "linha 1\nlinha 2 ação\n")
+    assert t.read_bytes() == "linha 1\nlinha 2 ação\n".encode("utf-8")
+
+
+def test_atomic_write_cleans_up_on_failure(tmp_path, monkeypatch):
+    p = tmp_path / "f.txt"
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(C.os, "replace", boom)
+    with pytest.raises(OSError):
+        C.atomic_write_bytes(p, b"data")
+    assert os.listdir(tmp_path) == []
+
+
+# --- paths ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def tricky_tree(tmp_path):
+    """workfolder  shared/3.QA/<NFD Teams name with ’>.mp4|.vtt, [KPI] files, NFD folder."""
+    base = tmp_path / "workfolder  shared" / "3.QA"
+    base.mkdir(parents=True)
+    video = base / (NFD(TEAMS_STEM) + ".mp4")
+    video.write_bytes(b"v")
+    (base / (NFD(TEAMS_STEM) + ".vtt")).write_bytes(b"WEBVTT\n")
+    kpi = tmp_path / NFD("Conclusão")
+    kpi.mkdir()
+    (kpi / "[KPI] Tira dúvidas.vtt").write_bytes(b"x")
+    (kpi / "P.vtt").write_bytes(b"x")
+    (kpi / "E.vtt").write_bytes(b"x")
+    return tmp_path, video
+
+
+def test_resolve_literal_path(tricky_tree):
+    root, video = tricky_tree
+    assert C.resolve_unicode_path(video) == video
+    assert C.resolve_unicode_paths(str(video)) == [video]
+
+
+def test_resolve_nfc_input_finds_nfd_name(tricky_tree):
+    root, video = tricky_tree
+    nfc = root / "workfolder  shared" / "3.QA" / (unicodedata.normalize("NFC", TEAMS_STEM) + ".mp4")
+    assert not os.path.exists(nfc)  # NTFS does not normalize
+    got = C.resolve_unicode_path(nfc)
+    assert got == video and got.name == video.name  # on-disk (NFD) name returned
+
+
+def test_resolve_case_quotes_and_spaces(tricky_tree):
+    root, video = tricky_tree
+    variants = [
+        root / "WORKFOLDER  SHARED" / "3.qa" / (TEAMS_STEM.upper() + ".MP4"),
+        root / "workfolder  shared" / "3.QA" / (TEAMS_STEM.replace("\u2019", "'") + ".mp4"),
+        root / "workfolder shared" / "3.QA" / (TEAMS_STEM + ".mp4"),  # double space typed as one
+    ]
+    for v in variants:
+        assert C.resolve_unicode_path(v) == video, v
+
+
+def test_resolve_glob(tricky_tree):
+    root, video = tricky_tree
+    pattern = root / "workfolder  shared" / "3.QA" / "Resenha - Plano de Aulas dos QA*-20260303_140517-Grava*o de Reuni*o.mp4"
+    assert C.resolve_unicode_path(pattern) == video
+    both = C.resolve_unicode_paths(root / "workfolder  shared" / "3.QA" / "*140517*")
+    assert [p.suffix for p in both] == [".mp4", ".vtt"]
+    with pytest.raises(C.AmbiguousPathError) as exc:
+        C.resolve_unicode_path(root / "workfolder  shared" / "3.QA" / "*140517*")
+    assert len(exc.value.matches) == 2
+    assert C.resolve_unicode_paths(root / "*" / "3.QA" / "*.vtt") == [both[1]]
+
+
+def test_resolve_brackets_are_literal(tricky_tree):
+    root, _ = tricky_tree
+    folder = root / NFD("Conclusão")
+    target = folder / "[KPI] Tira dúvidas.vtt"
+    assert C.resolve_unicode_path(root / "Conclusão" / "[KPI] Tira dúvidas.vtt") == target
+    assert C.resolve_unicode_path(root / "Conclusão" / NFD("[kpi] tira dúvidas.vtt")) == target
+    assert C.resolve_unicode_paths(root / "Conclusão" / "[KPI]*.vtt") == [target]
+    assert C.resolve_unicode_paths(root / "Conclusão" / "[PE]*") == []
+
+
+def test_resolve_missing(tricky_tree):
+    root, _ = tricky_tree
+    missing = root / "nao existe" / "x.mp4"
+    assert C.resolve_unicode_paths(missing) == []
+    with pytest.raises(FileNotFoundError):
+        C.resolve_unicode_path(missing)
+    assert C.resolve_unicode_paths(root / "workfolder  shared" / "*.mov") == []
+    assert C.resolve_unicode_paths("") == [] and C.resolve_unicode_paths("  ") == []
+
+
+def test_resolve_relative_path(tricky_tree, monkeypatch):
+    root, video = tricky_tree
+    monkeypatch.chdir(root)
+    got = C.resolve_unicode_path(Path("workfolder  shared") / "3.QA" / (TEAMS_STEM + ".mp4"))
+    assert got == video and got.is_absolute()
+
+
+def test_as_posix():
+    assert C.as_posix("C:\\Users\\joana\\video-analysis\\runs\\x y") == "C:/Users/joana/video-analysis/runs/x y"
+    assert C.as_posix(Path("C:/a") / "b c" / "d.json") == "C:/a/b c/d.json"
+    assert C.as_posix("\\\\server\\share\\f.mp4") == "//server/share/f.mp4"
+    assert C.as_posix("C:/já/está") == "C:/já/está"
+
+
+# --- workspace ---------------------------------------------------------------------------------
+
+def test_workspace_home_precedence(tmp_path, monkeypatch):
+    """--home (cli_value) > env VIDEO_ANALYSIS_HOME > %USERPROFILE%\\video-analysis."""
+    env_home, cli_home, profile = tmp_path / "env", tmp_path / "cli", tmp_path / "profile"
+    monkeypatch.setenv("USERPROFILE", str(profile))
+    monkeypatch.delenv("VIDEO_ANALYSIS_HOME", raising=False)
+    assert C.workspace_home() == profile / "video-analysis"
+    assert C.workspace_home(str(cli_home)) == cli_home
+    assert C.workspace_home(cli_home) == cli_home
+    assert C.workspace_home(f'"{cli_home}"') == cli_home       # quotes from a shell are tolerated
+    monkeypatch.setenv("VIDEO_ANALYSIS_HOME", f'"{env_home}"')
+    assert C.workspace_home(cli_home) == cli_home               # --home wins over the env var
+    assert C.workspace_home() == env_home                       # env wins over the default
+    assert C.workspace_home(None) == env_home
+    assert C.workspace_home("   ") == env_home                  # blank --home is ignored
+    monkeypatch.setenv("VIDEO_ANALYSIS_HOME", "   ")
+    assert C.workspace_home(cli_home) == cli_home
+    assert C.workspace_home() == profile / "video-analysis"     # blank env is ignored
+    assert C.workspace_home().is_absolute()
+    rel = C.workspace_home("rel-home")
+    assert rel.is_absolute() and rel.name == "rel-home"
+
+
+def test_va_home_fixture(va_home):
+    assert C.workspace_home() == va_home
+    assert list(va_home.iterdir()) == []
+
+
+# --- console ------------------------------------------------------------------------------------
+
+def test_setup_console(monkeypatch):
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    C.setup_console()
+    C.setup_console()  # idempotent
+    assert out.encoding == "utf-8" and err.encoding == "utf-8"
+    print("Gravação ’ 漢\nok")
+    out.flush()
+    assert out.buffer.getvalue() == "Gravação ’ 漢\nok\n".encode("utf-8")
+    C.setup_console(ascii_only=True)
+    print("ç")
+    out.flush()
+    assert out.buffer.getvalue().endswith(b"\\xe7\n")
+
+
+def test_setup_console_tolerates_odd_streams(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    closed = io.TextIOWrapper(io.BytesIO())
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", closed)
+    C.setup_console()
+
+
+# --- package defaults -----------------------------------------------------------------------------
+
+def _walk(obj):
+    yield obj
+    if isinstance(obj, dict):
+        for v in obj.values():
+            yield from _walk(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _walk(v)
+
+
+DEFAULT_GROUPS = ["DEDUP_DEFAULTS", "SENSITIVITY_PRESETS", "OUTPUT_DEFAULTS", "CUES_DEFAULTS", "BATCH_DEFAULTS",
+                  "WORKFLOW_DEFAULTS", "WORKSPACE_DIRS", "NAMES", "SCHEMA_IDS", "EXIT_CODES"]
+
+
+@pytest.mark.parametrize("name", DEFAULT_GROUPS)
+def test_defaults_are_plain_json(name):
+    group = getattr(va, name)
+    assert isinstance(group, dict)
+    assert not any(isinstance(x, tuple) for x in _walk(group)), "use lists, not tuples (JSON round trip)"
+    assert json.loads(json.dumps(group, allow_nan=False)) == group
+
+
+def test_versions():
+    assert va.VERSION == "1.0.0"
+    assert va.SCHEMA_VERSION == 1
+    assert va.VTT_VERSION == va.PARSER_VERSION
+    for v in (va.ALGO_VERSION, va.PARSER_VERSION, va.RENDER_VERSION):
+        assert isinstance(v, str) and v
+
+
+def test_sensitivity_presets():
+    presets = va.SENSITIVITY_PRESETS
+    assert list(presets) == ["low", "normal", "high"]
+    keys = {"t_lo", "t_hi", "cursor_h_frac", "cursor_w_frac"}
+    assert all(set(p) == keys for p in presets.values())
+    assert presets["normal"] == {"t_lo": 16, "t_hi": 40, "cursor_h_frac": 0.045, "cursor_w_frac": 0.030}
+    assert presets["low"]["t_lo"] > presets["normal"]["t_lo"] > presets["high"]["t_lo"]
+    d = va.DEDUP_DEFAULTS
+    assert d["sensitivity"] == "normal" and all(d[k] == v for k, v in presets["normal"].items())
+    assert (d["max_cursor_blobs"], d["min_blob_px"], d["min_strong_px"], d["cell_px"], d["cell_active_px"]) == (3, 3, 2, 8, 4)
+    assert (d["settle_s"], d["max_settle_wait_s"], d["motion_interval_s"], d["motion_max_interval_s"]) == (1.0, 3.0, 4.0, 30.0)
+    assert (d["revisit_frames"], d["revisit_window_s"], d["heartbeat_s"], d["heartbeat_min_frac"]) == (16, 600.0, 30.0, 0.10)
+
+
+def test_output_cues_batch_defaults():
+    o, c, b = va.OUTPUT_DEFAULTS, va.CUES_DEFAULTS, va.BATCH_DEFAULTS
+    assert (o["sample_fps"], o["analysis_height"], o["max_edge"], o["jpeg_q"]) == (2.0, 360, 1568, 3)
+    assert o["max_edge"] <= o["max_edge_cap"] == 2000
+    assert o["jpeg_q_min"] <= o["jpeg_q"] <= o["jpeg_q_max"]
+    assert (c["min_duration_s"], c["merge_gap_s"], c["long_min_s"], c["long_min_chars"]) == (0.1, 0.5, 15.0, 200)
+    assert (c["fast_max_cps"], c["fast_target_cps"]) == (30.0, 15.0)
+    assert (b["max_frames"], b["soft_min"], b["max_text_chars"], b["max_span_s"]) == (20, 12, 8000, 900.0)
+    assert b["soft_min"] == round(0.6 * b["max_frames"])
+    assert b["tail_merge_max"] == int(1.25 * b["max_frames"]) and b["tail_min_frames"] == 8
+
+
+def test_workflow_and_workspace_defaults():
+    w = va.WORKFLOW_DEFAULTS
+    assert (w["analyst_effort"], w["curator_effort"], w["max_parallel_videos"]) == ("high", "high", 3)
+    assert w["curation"] == "plan" and w["curation"] in va.CURATION_MODES
+    assert w["analyst_effort"] in va.EFFORT_LEVELS and w["roles_mode"] in va.ROLES_MODES
+    assert set(va.WORKSPACE_DIRS) == {"cache", "runs", "pedidos", "roles", "logs", "debug", "tmp"}
+    assert va.WORKSPACE_ENV == "VIDEO_ANALYSIS_HOME"
+    assert va.EXIT_CODES == {"ok": 0, "input": 2, "environment": 3, "video_failed": 4, "interrupted": 130}
