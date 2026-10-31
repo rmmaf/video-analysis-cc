@@ -1,0 +1,26 @@
+{
+ "schema_version": 1,
+ "run_id": "20261006-160000-tres-videos",
+ "run_dir": "C:/Users/joana/video-analysis/runs/20261006-160000-tres-videos",
+ "objective_path": "C:/Users/joana/video-analysis/runs/20261006-160000-tres-videos/objective.md",
+ "roles_dir": "C:/Users/joana/video-analysis/roles",
+ "roles_mode": "agents",
+ "language": "pt-BR",
+ "options": {"max_batches": null, "max_parallel_videos": 2, "analyst_effort": "high", "curator_effort": "high", "curation": "batches"},
+ "combined_exists": false,
+ "videos": [
+  {"slug": "resenha-plano-de-aulas-20260303-140517", "title": "Resenha - Plano de Aulas dos QA’s-20260303_140517-Gravação de Reunião",
+   "duration": "00:09:04", "n_frames": 41,
+   "batches_dir": "C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/batches-1b2c3d4e",
+   "out_dir": "C:/Users/joana/video-analysis/runs/20261006-160000-tres-videos/resenha-plano-de-aulas-20260303-140517",
+   "batch_images": [20, 19], "start_batch": 1, "ledger_exists": false, "start_prompt_exists": false, "final_exists": false},
+  {"slug": "meta-entrega", "title": "meta_entrega", "duration": "00:12:40", "n_frames": 40,
+   "batches_dir": "C:/Users/joana/video-analysis/cache/meta-entrega-9a8b7c6d/batches-0f1e2d3c",
+   "out_dir": "C:/Users/joana/video-analysis/runs/20261006-160000-tres-videos/meta-entrega",
+   "batch_images": [18, 21], "start_batch": 1, "ledger_exists": false, "start_prompt_exists": false, "final_exists": false},
+  {"slug": "subindo-sua-primeira-vm", "title": "Subindo sua primeira VM", "duration": "00:05:02", "n_frames": 39,
+   "batches_dir": "C:/Users/joana/video-analysis/cache/subindo-sua-primeira-vm-5d6e7f80/batches-a1b2c3d4",
+   "out_dir": "C:/Users/joana/video-analysis/runs/20261006-160000-tres-videos/subindo-sua-primeira-vm",
+   "batch_images": [20, 17], "start_batch": 1, "ledger_exists": false, "start_prompt_exists": false, "final_exists": false}
+ ]
+}
