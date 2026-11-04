@@ -1,5 +1,5 @@
-"""Frame engine on the real fixtures of tests/fixtures.json (design-deterministico.md section 9,
-plano.md Verification 3 and 4). Run with --run-real (or VA_RUN_REAL=1).
+"""Frame engine on the real fixtures of tests/fixtures.json (design-deterministic.md section 9,
+plan.md Verification 3 and 4). Run with --run-real (or VA_RUN_REAL=1).
 
 - Resenha (qa_1405): 50 <= frames <= 128 and recall >= 90 % of the significant September
   baseline frames within +-2 s; writes <workspace>/debug/regression/qa_1405.md with thumbnails
