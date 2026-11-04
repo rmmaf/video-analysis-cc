@@ -1,4 +1,4 @@
-"""prepare.py end to end with simulated stages: envelope, exit codes, pedido consumption, run
+"""prepare.py end to end with simulated stages: envelope, exit codes, request consumption, run
 scaffolding, cache hits, estimate, resume (DL-11), size guard (DL-12), roles/env, trecho, gc, and a
 real spawn ProcessPool run (--jobs 2) in a subprocess.
 
@@ -216,14 +216,18 @@ def sb(tmp_path, monkeypatch):
     v2 = fake_video(vids / "aulas" / "prazo_real_entregas.mp4", n_frames=30, duration_s=441.2165)
     fake_vtt(vids / "aulas" / "prazo_real_entregas.vtt")
     return SimpleNamespace(tmp=tmp_path, user=user, home=home, chome=chome, calls=calls, vids=vids, v1=v1, v2=v2,
-                           pedidos=home / "pedidos")
+                           requests=home / "requests", pedidos=home / "pedidos")
 
 
-def write_pedido(sb, videos, objective="Explique o que aparece na tela.", options=None, name="pedido.md") -> Path:
-    sb.pedidos.mkdir(parents=True, exist_ok=True)
-    lines = ["# videos", *[as_posix(v) for v in videos], "", "# objetivo", objective, "", "# opcoes"]
-    lines += [f"{k}: {v}" for k, v in (options or {"papeis": "inline"}).items()]
-    p = sb.pedidos / name
+def write_request(sb, videos, objective="Explique o que aparece na tela.", options=None, legacy=False) -> Path:
+    """requests/request.md as the skill writes it; ``legacy``: pedidos/pedido.md with the section names
+    of before the rename (# objetivo, # opcoes), which still work."""
+    folder, name, sections = ((sb.pedidos, "pedido.md", ("# objetivo", "# opcoes")) if legacy else
+                              (sb.requests, "request.md", ("# objective", "# options")))
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = ["# videos", *[as_posix(v) for v in videos], "", sections[0], objective, "", sections[1]]
+    lines += [f"{k}: {v}" for k, v in (options or {"papeis" if legacy else "roles": "inline"}).items()]
+    p = folder / name
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return p
 
@@ -281,11 +285,11 @@ try {
 OBJ = 'Explique o indicador "prazo real entregas": de onde vem: cada dado.\n\n## Formato\nTabela.'
 
 
-def test_pedido_happy_path(sb, capsys, skill_dir):
-    ped = write_pedido(sb, [sb.v1, sb.v2], OBJ, {
-        "papeis": "inline", "max_lotes": "2", "paralelo": "2", "esforco_analista": "medium", "idioma": "pt-BR",
-        "falantes": "SPEAKER_01=Ana", "sensibilidade": "high", "ignorar_regiao": "0.8,0.75,0.2,0.25; 0,0,0.2,0.06"})
-    code, env, err = run_cli(capsys, "--pedido", ped)
+def test_request_happy_path(sb, capsys, skill_dir):
+    req = write_request(sb, [sb.v1, sb.v2], OBJ, {
+        "roles": "inline", "max_batches": "2", "parallel": "2", "analyst_effort": "medium", "language": "pt-BR",
+        "speakers": "SPEAKER_01=Ana", "sensitivity": "high", "ignore_region": "0.8,0.75,0.2,0.25; 0,0,0.2,0.06"})
+    code, env, err = run_cli(capsys, "--request", req)
     assert code == 0, env
     assert list(env) == ENVELOPE_KEYS
     assert env["ok"] is True and env["mode"] == "prepare" and env["version"] == "1.0.0"
@@ -297,8 +301,9 @@ def test_pedido_happy_path(sb, capsys, skill_dir):
     assert env["json_path"] == as_posix(run_dir / "prepare.json") and read_json(run_dir / "prepare.json") == env
     assert read_json(sb.home / "logs" / f"prepare-{env['run_id']}.json") == env
     assert (sb.home / "logs" / f"prepare-{env['run_id']}.log").read_text(encoding="utf-8")
-    # pedido consumed into the run
-    assert not ped.exists() and (run_dir / "pedido.md").read_text(encoding="utf-8").startswith("# videos")
+    # request consumed into the run
+    assert not req.exists() and (run_dir / "request.md").read_text(encoding="utf-8").startswith("# videos")
+    assert not (run_dir / "pedido.md").exists() and not list(sb.requests.iterdir())
     # objective.md
     md = (run_dir / "objective.md").read_text(encoding="utf-8")
     assert md.startswith("# Objetivo (literal)\n\n" + OBJ + "\n\n# Opções\n\n- papeis: inline\n- max_lotes: 2\n")
@@ -330,6 +335,7 @@ def test_pedido_happy_path(sb, capsys, skill_dir):
     # params reached the stages; run.json keeps everything for resume
     rj = read_json(run_dir / "run.json")
     assert rj["workflow_args"] == wa and rj["objective"] == OBJ
+    assert rj["request"] == as_posix(run_dir / "request.md") and "pedido" not in rj
     assert rj["params"]["frames"]["sensitivity"] == "high"
     assert rj["params"]["frames"]["ignore_regions"] == [[0.8, 0.75, 0.2, 0.25], [0.0, 0.0, 0.2, 0.06]]
     assert rj["params"]["cues"]["speaker_names"] == {"SPEAKER_01": "Ana"}
@@ -346,7 +352,7 @@ def test_pedido_happy_path(sb, capsys, skill_dir):
 
 
 def test_node_accepts_workflow_args(sb, capsys):
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1, sb.v2], options={"papeis": "inline", "max_lotes": "1"}))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2], options={"roles": "inline", "max_batches": "1"}))
     assert code == 0
     res = node_validate(sb.tmp, env["workflow_args"])
     assert res["ok"], res
@@ -354,19 +360,19 @@ def test_node_accepts_workflow_args(sb, capsys):
 
 
 def test_second_run_hits_cache_and_force(sb, capsys):
-    code, env1, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env1, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     assert code == 0
     reset_calls(sb)
-    code, env2, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2], objective="Outra pergunta."))
+    code, env2, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], objective="Outra pergunta."))
     assert code == 0 and calls(sb) == []
     assert env2["videos"][0]["cache_hit"] == {"cues": True, "frames": True, "batches": True}
     assert env2["run_id"] != env1["run_id"]
     assert env2["workflow_args"]["videos"][0]["batches_dir"] == env1["workflow_args"]["videos"][0]["batches_dir"]
-    code, env3, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]), "--force", "frames")
+    code, env3, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]), "--force", "frames")
     assert code == 0 and calls(sb) == ["frames", "batches"]
     assert env3["videos"][0]["cache_hit"] == {"cues": True, "frames": False, "batches": False}
     reset_calls(sb)
-    code, _, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]), "--force")
+    code, _, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]), "--force")
     assert calls(sb) == ["cues", "frames", "batches"]
 
 
@@ -378,32 +384,32 @@ def test_warm_run_needs_no_ffprobe_and_no_tool_check(sb, capsys, monkeypatch):
     monkeypatch.setattr(ambiente, "runtime_problems", lambda need=(): needs.append(tuple(need)) or [])
     real_probe = cache.STAGE_OVERRIDES["probe_video"]
     monkeypatch.setitem(cache.STAGE_OVERRIDES, "probe_video", lambda p: probes.append(p) or real_probe(p))
-    code, env1, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1, sb.v2]))
+    code, env1, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2]))
     assert code == 0 and needs == [("ffmpeg", "ffprobe", "numpy", "pillow")] and len(probes) == 2
     needs.clear(), probes.clear(), reset_calls(sb)
-    code, env2, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1, sb.v2]), "--jobs", "2")
+    code, env2, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2]), "--jobs", "2")
     assert code == 0 and needs == [("numpy", "pillow")] and probes == [] and calls(sb) == []
     assert all(v["cache_hit"] == {"cues": True, "frames": True, "batches": True} for v in env2["videos"])
     same = lambda env: [(v["duration"], v["n_frames"], v["batch_images"]) for v in env["workflow_args"]["videos"]]  # noqa: E731
     assert same(env1) == same(env2)
     assert read_json(Path(env2["run_dir"]) / "run.json")["videos"][1]["probe"]["duration_s"] == 441.2165
     needs.clear()
-    code, est, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1, sb.v2]), "--estimar")
+    code, est, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2]), "--estimar")
     assert code == 0 and needs == [("numpy", "pillow")] and probes == [] and est["estimate"]["seconds"] <= 2
     # batch-only change: cues and frames stay cached, so still no ffprobe and no ffmpeg
     needs.clear()
-    code, _, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]), "--batch-frames", "10")
+    code, _, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]), "--batch-frames", "10")
     assert code == 0 and needs == [("numpy", "pillow")] and probes == [] and calls(sb) == ["batches"]
     # frames to build: tools checked again and a fresh probe
     needs.clear(), reset_calls(sb)
-    code, _, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]), "--force", "frames")
+    code, _, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]), "--force", "frames")
     assert code == 0 and needs == [("ffmpeg", "ffprobe", "numpy", "pillow")] and len(probes) == 1
     assert calls(sb) == ["frames", "batches"]
     # --estimar on a cold video checks ffmpeg too (the prepare that follows needs it): exit 3 early
     cold = fake_video(sb.vids / "frio" / "novo.mp4")
     fake_vtt(sb.vids / "frio" / "novo.vtt")
     needs.clear()
-    code, est, _ = run_cli(capsys, "--pedido", write_pedido(sb, [cold]), "--estimar")
+    code, est, _ = run_cli(capsys, "--request", write_request(sb, [cold]), "--estimar")
     assert code == 0 and needs == [("ffmpeg", "ffprobe", "numpy", "pillow")]
 
 
@@ -433,26 +439,26 @@ def test_warm_path_imports_neither_numpy_nor_pillow(skill_dir):
 
 
 def test_missing_jpeg_rebuilds_frames_and_batches(sb, capsys):
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     frames_dir = Path(read_json(Path(env["run_dir"]) / "run.json")["videos"][0]["stages"]["frames"])
     next(frames_dir.glob("F0003_*.jpg")).unlink()
     reset_calls(sb)
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     assert code == 0 and calls(sb) == ["frames", "batches"]
 
 
 def test_batch_params_change_does_not_reextract(sb, capsys):
-    run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     reset_calls(sb)
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]), "--batch-frames", "10")
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]), "--batch-frames", "10")
     assert code == 0 and calls(sb) == ["batches"]
     assert env["workflow_args"]["videos"][0]["batch_images"] == [10, 10, 10]
 
 
 def test_estimar_does_not_consume_and_reports_hits(sb, capsys):
-    ped = write_pedido(sb, [sb.v1, sb.v2])
-    code, env, err = run_cli(capsys, "--pedido", ped, "--estimar")
-    assert code == 0 and env["mode"] == "estimate" and ped.exists()
+    req = write_request(sb, [sb.v1, sb.v2])
+    code, env, err = run_cli(capsys, "--request", req, "--estimar")
+    assert code == 0 and env["mode"] == "estimate" and req.exists()
     assert list(env) == ENVELOPE_KEYS
     assert env["run_id"] is None and env["run_dir"] is None and env["workflow_args"] is None
     assert not (sb.home / "runs").exists() or not any((sb.home / "runs").iterdir())
@@ -463,12 +469,44 @@ def test_estimar_does_not_consume_and_reports_hits(sb, capsys):
     assert all(v["cache_hit"] == {"cues": False, "frames": False, "batches": False} for v in env["videos"])
     assert env["json_path"].startswith(as_posix(sb.home / "logs" / "estimate-"))
     assert calls(sb) == []
-    run_cli(capsys, "--pedido", ped)
-    ped = write_pedido(sb, [sb.v1, sb.v2], options={"papeis": "inline", "max_lotes": "1"})
-    code, env, _ = run_cli(capsys, "--pedido", ped, "--estimate")
+    run_cli(capsys, "--request", req)
+    req = write_request(sb, [sb.v1, sb.v2], options={"roles": "inline", "max_batches": "1"})
+    code, env, _ = run_cli(capsys, "--request", req, "--estimate")
     assert all(v["cache_hit"] == {"cues": True, "frames": True, "batches": True} for v in env["videos"])
     assert env["estimate"]["batches"] == 2 and env["estimate"]["agents"] == 3 + 3 + 1
-    assert env["estimate"]["seconds"] <= 2 and ped.exists()
+    assert env["estimate"]["seconds"] <= 2 and req.exists()
+
+
+def test_old_names_still_work(sb, capsys):
+    """The names of before the rename (pedidos/pedido.md, --pedido, # objetivo, # opcoes, and the option
+    keys and values in Portuguese) give the same run as the English ones."""
+    legacy = write_request(sb, [sb.v2], OBJ, {"papeis": "inline", "max_lotes": "todos", "curadoria": "lotes",
+                                              "esforco_analista": "medio", "idioma": "pt-BR", "sensibilidade": "alta"},
+                           legacy=True)
+    assert legacy == sb.pedidos / "pedido.md"
+    code, old, _ = run_cli(capsys, "--pedido", legacy)
+    assert code == 0, old
+    code, new, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], OBJ, {
+        "roles": "inline", "max_batches": "all", "curation": "batches", "analyst_effort": "medium", "language": "pt-BR",
+        "sensitivity": "high"}))
+    assert code == 0, new
+    assert old["workflow_args"]["options"] == new["workflow_args"]["options"] == {
+        "max_batches": None, "max_parallel_videos": 3, "analyst_effort": "medium", "curator_effort": "high",
+        "curation": "batches"}
+    old_dir, new_dir = Path(old["run_dir"]), Path(new["run_dir"])
+    assert (old_dir / "objective.md").read_text(encoding="utf-8") == (new_dir / "objective.md").read_text(encoding="utf-8")
+    assert read_json(old_dir / "run.json")["params"] == read_json(new_dir / "run.json")["params"]
+    for run_dir in (old_dir, new_dir):  # whatever the request's name, the run keeps it as request.md
+        assert (run_dir / "request.md").read_text(encoding="utf-8").startswith("# videos")
+        assert not (run_dir / "pedido.md").exists()
+        assert read_json(run_dir / "run.json")["request"] == as_posix(run_dir / "request.md")
+    assert not legacy.exists() and not list(sb.pedidos.iterdir())
+    # the old name fails into pedido.erro.md, as before
+    legacy = write_request(sb, [sb.vids / "nao existe.mp4"], legacy=True)
+    code, env, _ = run_cli(capsys, "--pedido", legacy)
+    assert code == 2 and env["error"]["code"] == "video_nao_encontrado"
+    assert not legacy.exists() and (sb.pedidos / "pedido.erro.md").read_text(encoding="utf-8").startswith("# videos")
+    assert not sb.requests.exists() or not list(sb.requests.iterdir())
 
 
 # --- input errors ------------------------------------------------------------------------------------------
@@ -477,10 +515,10 @@ def test_vtt_missing_teams_pattern(sb, capsys):
     folder = sb.vids / "teams"
     video = fake_video(folder / "Indicador KPI-20260415_101233-Gravação de Reunião.mp4")
     fake_vtt(folder / "Indicador KPI.vtt")
-    sb.pedidos.mkdir(parents=True, exist_ok=True)
-    (sb.pedidos / "pedido.erro.md").write_text("velho", encoding="utf-8")
-    ped = write_pedido(sb, [video])
-    code, env, err = run_cli(capsys, "--pedido", ped)
+    sb.requests.mkdir(parents=True, exist_ok=True)
+    (sb.requests / "request.error.md").write_text("velho", encoding="utf-8")
+    req = write_request(sb, [video])
+    code, env, err = run_cli(capsys, "--request", req)
     assert code == 2 and env["ok"] is False and env["error"]["code"] == "vtt_ausente"
     d = env["error"]["detail"]
     assert "Indicador KPI.vtt (prefix of the video name)" in d
@@ -488,7 +526,7 @@ def test_vtt_missing_teams_pattern(sb, capsys):
             "' -NewName 'Indicador KPI-20260415_101233-Gravação de Reunião.vtt'") in d
     assert "--vtt" in d and "--skip-missing" in d
     assert env["missing_vtt"][0]["candidates"] == [as_posix(folder / "Indicador KPI.vtt")]
-    assert not ped.exists() and (sb.pedidos / "pedido.erro.md").read_text(encoding="utf-8").startswith("# videos")
+    assert not req.exists() and (sb.requests / "request.error.md").read_text(encoding="utf-8").startswith("# videos")
     assert not (sb.home / "runs").exists() or not any((sb.home / "runs").iterdir())
     assert "run_dir:" not in err and calls(sb) == []
 
@@ -506,52 +544,57 @@ def test_skip_missing_and_vtt_flag(sb, capsys):
     a = fake_video(folder / "a.mp4")
     fake_vtt(folder / "a.vtt")
     fake_video(folder / "b sem legenda.mp4")
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [folder]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [folder]))
     assert code == 2 and env["error"]["code"] == "vtt_ausente" and "--vtt" not in env["error"]["detail"]
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [folder]), "--skip-missing")
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [folder]), "--skip-missing")
     assert code == 0 and [v["slug"] for v in env["workflow_args"]["videos"]] == ["a"]
     assert any("b sem legenda.mp4" in w for w in env["warnings"])
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [folder]), "--vtt", folder / "a.vtt")
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [folder]), "--vtt", folder / "a.vtt")
     assert code == 2 and env["error"]["code"] == "uso_invalido" and "exactly 1 video" in env["error"]["detail"]
     other = fake_vtt(sb.vids / "legendas" / "qualquer nome.vtt")
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [folder / "b sem legenda.mp4"]), "--vtt", other)
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [folder / "b sem legenda.mp4"]), "--vtt", other)
     assert code == 0 and env["videos"][0]["vtt_path"] == as_posix(other)
     code, env, _ = run_cli(capsys, a, "--objective", "x", "--vtt", sb.vids / "nao.vtt")
     assert code == 2 and env["error"]["code"] == "vtt_ausente"
 
 
 @pytest.mark.parametrize("make_args, code, err_code", [
-    (lambda sb: ["--pedido", write_pedido(sb, [sb.vids / "nao existe.mp4"])], 2, "video_nao_encontrado"),
-    (lambda sb: ["--pedido", write_pedido(sb, [sb.v1], options={"paralelo": "9"})], 2, "opcao_invalida"),
-    (lambda sb: ["--pedido", write_pedido(sb, [sb.v1], options={"turbo": "sim"})], 2, "opcao_invalida"),
-    (lambda sb: ["--pedido", write_pedido(sb, [sb.v1], options={"sensibilidade": "x"})], 2, "opcao_invalida"),
-    (lambda sb: ["--pedido", write_pedido(sb, [sb.v1], objective="")], 2, "objetivo_ausente"),
-    (lambda sb: ["--pedido", write_pedido(sb, [sb.v1], options={"trecho": "02:00:00-03:00:00"})], 2, "opcao_invalida"),
+    (lambda sb: ["--request", write_request(sb, [sb.vids / "nao existe.mp4"])], 2, "video_nao_encontrado"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"parallel": "9"})], 2, "opcao_invalida"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"turbo": "sim"})], 2, "opcao_invalida"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"sensitivity": "x"})], 2, "opcao_invalida"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], objective="")], 2, "objetivo_ausente"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"range": "02:00:00-03:00:00"})], 2, "opcao_invalida"),
+    (lambda sb: ["--request", sb.requests / "nao.md"], 2, "pedido_invalido"),
     (lambda sb: ["--pedido", sb.pedidos / "nao.md"], 2, "pedido_invalido"),
-    (lambda sb: ["--pedido", write_pedido(sb, [sb.v1]), sb.v2], 2, "uso_invalido"),
+    (lambda sb: ["--pedido", write_request(sb, [sb.v1], options={"turbo": "sim"}, legacy=True)], 2, "opcao_invalida"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1]), sb.v2], 2, "uso_invalido"),
     (lambda sb: [sb.v1, "--run"], 2, "objetivo_ausente"),
     (lambda sb: ["--jobs", "muitos", sb.v1], 2, "uso_invalido"),
     (lambda sb: [], 2, "uso_invalido"),
     (lambda sb: ["--resume", "nada-disso"], 2, "run_nao_encontrado"),
     (lambda sb: ["--gc", "5", "--resume", "ultimo"], 2, "uso_invalido"),
+    (lambda sb: ["--resume", "ultimo", "--request", sb.requests / "request.md"], 2, "uso_invalido"),
+    (lambda sb: ["--resume", "ultimo", "--pedido", sb.pedidos / "pedido.md"], 2, "uso_invalido"),
 ])
 def test_input_errors(sb, capsys, make_args, code, err_code):
     c, env, _ = run_cli(capsys, *make_args(sb))
     assert c == code and env["ok"] is False and env["error"]["code"] == err_code, env
     assert env["error"]["detail"] and env["workflow_args"] is None
+    assert not list(sb.requests.glob("request.md")) if sb.requests.exists() else True
     assert not list(sb.pedidos.glob("pedido.md")) if sb.pedidos.exists() else True
 
 
 def test_environment_missing_exit_3(sb, capsys, monkeypatch):
     monkeypatch.setattr(ambiente, "runtime_problems", lambda need=(): [
         {"id": "ffmpeg", "ok": False, "code": "ffmpeg_ausente", "detail": "ffmpeg não está no PATH"}])
-    ped = write_pedido(sb, [sb.v1])
-    code, env, _ = run_cli(capsys, "--pedido", ped)
+    req = write_request(sb, [sb.v1])
+    code, env, _ = run_cli(capsys, "--request", req)
     assert code == 3 and env["error"]["code"] == "ffmpeg_ausente" and "setup" in env["error"]["detail"]
-    assert (sb.pedidos / "pedido.erro.md").exists()
+    assert (sb.requests / "request.error.md").exists()
     monkeypatch.setattr(ambiente, "runtime_problems", lambda need=(): [
         {"id": "numpy", "ok": False, "code": "dependencia_ausente", "detail": "numpy não está instalado"}])
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1]))
     assert code == 3 and env["error"]["code"] == "dependencia_ausente"
 
 
@@ -567,8 +610,8 @@ def test_workspace_not_writable_exit_3(sb, capsys, tmp_path):
 def test_one_video_fails_exit_4_keeps_the_others(sb, capsys):
     bad = fake_video(sb.vids / "ruim" / "quebrado.mp4", fail="frames")
     fake_vtt(sb.vids / "ruim" / "quebrado.vtt")
-    ped = write_pedido(sb, [sb.v2, bad])
-    code, env, _ = run_cli(capsys, "--pedido", ped)
+    req = write_request(sb, [sb.v2, bad])
+    code, env, _ = run_cli(capsys, "--request", req)
     assert code == 4 and env["ok"] is False and env["error"]["code"] == "video_falhou"
     assert "quebrado" in env["error"]["detail"] and "decodificação falhou" in env["error"]["detail"]
     assert [e["slug"] for e in env["errors"]] == ["quebrado"]
@@ -577,7 +620,7 @@ def test_one_video_fails_exit_4_keeps_the_others(sb, capsys):
     assert contracts.check_workflow_args(wa) == [] and [v["slug"] for v in wa["videos"]] == ["prazo-real-entregas"]
     run_dir = Path(env["run_dir"])
     assert read_json(run_dir / "run.json")["workflow_args"] == wa       # resumable
-    assert (run_dir / "pedido.md").exists() and (sb.pedidos / "pedido.erro.md").exists() and not ped.exists()
+    assert (run_dir / "request.md").exists() and (sb.requests / "request.error.md").exists() and not req.exists()
     assert read_json(run_dir / "status.json")["state"] == "parcial"
     log = (sb.home / "logs" / f"prepare-{env['run_id']}.log").read_text(encoding="utf-8")
     assert "Traceback" in log and "decodificação falhou" in log
@@ -586,7 +629,7 @@ def test_one_video_fails_exit_4_keeps_the_others(sb, capsys):
 def test_probe_failure_and_all_failed(sb, capsys):
     bad = fake_video(sb.vids / "ruim" / "corrompido.mp4", fail="probe")
     fake_vtt(sb.vids / "ruim" / "corrompido.vtt")
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [bad]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [bad]))
     assert code == 4 and env["error"]["code"] == "video_falhou" and env["workflow_args"] is None
     assert "arquivo corrompido" in env["error"]["detail"] and env["errors"][0]["slug"] == "corrompido"
 
@@ -594,10 +637,10 @@ def test_probe_failure_and_all_failed(sb, capsys):
 def test_interrupted_exit_130(sb, capsys):
     stop = fake_video(sb.vids / "int" / "longo.mp4", interrupt=True)
     fake_vtt(sb.vids / "int" / "longo.vtt")
-    ped = write_pedido(sb, [stop])
-    code, env, err = run_cli(capsys, "--pedido", ped)
+    req = write_request(sb, [stop])
+    code, env, err = run_cli(capsys, "--request", req)
     assert code == 130 and env["error"]["code"] == "interrompido"
-    assert (sb.pedidos / "pedido.erro.md").exists() and not ped.exists()
+    assert (sb.requests / "request.error.md").exists() and not req.exists()
     assert not list((sb.home / "cache").glob("*/.lock"))
     assert read_json(Path(env["run_dir"]) / "status.json")["state"] == "erro"
 
@@ -605,36 +648,36 @@ def test_interrupted_exit_130(sb, capsys):
 def test_size_guard_and_forcar(sb, capsys):
     big = fake_video(sb.vids / "big" / "reuniao longa.mp4", n_frames=401, duration_s=24060.0)
     fake_vtt(sb.vids / "big" / "reuniao longa.vtt")
-    ped = write_pedido(sb, [big], options={"curadoria": "lotes"})
-    code, env, _ = run_cli(capsys, "--pedido", ped, "--batch-frames", "1")
+    req = write_request(sb, [big], options={"curation": "batches"})
+    code, env, _ = run_cli(capsys, "--request", req, "--batch-frames", "1")
     assert code == 2 and env["error"]["code"] == "run_grande_demais" and "803" in env["error"]["detail"]
     assert env["estimate"]["agents"] == 803 and env["workflow_args"] is None
-    assert (sb.pedidos / "pedido.erro.md").exists()
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [big], options={"curadoria": "lotes"}), "--batch-frames", "1",
+    assert (sb.requests / "request.error.md").exists()
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [big], options={"curation": "batches"}), "--batch-frames", "1",
                            "--forcar")
     assert code == 0 and any("--forcar" in w for w in env["warnings"])
     # the Workflow refuses > 800 agents (reference/sem-workflow.md: do not run it either): split the run
     assert any("refuses more than 800" in w and "split the run" in w for w in env["warnings"])
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [big], options={"papeis": "inline", "max_lotes": "10",
-                                                                               "curadoria": "lotes"}),
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [big], options={"roles": "inline", "max_batches": "10",
+                                                                               "curation": "batches"}),
                            "--batch-frames", "1")
     assert code == 0 and env["estimate"]["agents"] == 21
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [big]), "--batch-frames", "1")
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [big]), "--batch-frames", "1")
     assert code == 0 and env["estimate"]["agents"] == 403 and env["workflow_args"]["options"]["curation"] == "plan"
 
 
 # --- roles, permissions ---------------------------------------------------------------------------------
 
 def test_roles_agents_downgrade_and_current(sb, capsys, skill_dir):
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2], options={"papeis": "agents"}))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], options={"roles": "agents"}))
     assert code == 0 and env["workflow_args"]["roles_mode"] == "inline" and env["env"]["agents_current"] is False
-    assert any("papeis: agents" in w for w in env["warnings"])
+    assert any("roles (--papeis): agents requested" in w for w in env["warnings"])
     ambiente.install_agents(skill_dir, sb.chome)
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2], options={"papeis": "agents"}))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], options={"roles": "agents"}))
     assert env["workflow_args"]["roles_mode"] == "agents" and env["env"]["agents_current"] is True
     assert not any("papeis" in w for w in env["warnings"])
     next((sb.chome / "agents").glob("*.md")).write_text("editado", encoding="utf-8")
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2], options={"papeis": "agents"}))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], options={"roles": "agents"}))
     assert env["workflow_args"]["roles_mode"] == "inline" and env["env"]["agents_current"] is False
 
 
@@ -642,7 +685,7 @@ def test_permissions_ok_from_settings(sb, capsys):
     sb.chome.mkdir(parents=True, exist_ok=True)
     (sb.chome / "settings.json").write_text(json.dumps({"permissions": {"allow": ambiente.workspace_rules(sb.home)}}),
                                             encoding="utf-8")
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     assert env["env"]["permissions_ok"] is True
 
 
@@ -650,29 +693,29 @@ def test_workflow_current_tracks_the_saved_copy(sb, capsys, skill_dir, monkeypat
     """env.workflow_current: <claude home>/workflows/video-analysis.js is byte-identical to the skill's
     script (SKILL.md step 6 calls the Workflow by name only then). The Claude home is the one
     verificar_ambiente.py checks by default: VA_CLAUDE_HOME (here, the sandbox) or %USERPROFILE%\\.claude."""
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     assert code == 0 and env["env"]["workflow_current"] is False                       # never installed
     ambiente.install_workflow(skill_dir, sb.chome)
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     assert code == 0 and env["env"]["workflow_current"] is True
-    code, est, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]), "--estimar")
+    code, est, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]), "--estimar")
     assert code == 0 and est["env"]["workflow_current"] is True
     code, res, _ = run_cli(capsys, "--resume", env["run_id"])
     assert code == 0 and res["env"]["workflow_current"] is True
     (sb.chome / "workflows" / "video-analysis.js").write_text("// cópia de outra versão", encoding="utf-8")
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     assert code == 0 and env["env"]["workflow_current"] is False                       # stale copy
     other = sb.tmp / "outra-claude"
     monkeypatch.setenv("VA_CLAUDE_HOME", str(other))
     ambiente.install_workflow(skill_dir, other)
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     assert code == 0 and env["env"]["workflow_current"] is True                        # the override is honoured
 
 
 # --- resume -------------------------------------------------------------------------------------------------
 
 def test_resume_cases(sb, capsys):
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1], options={"papeis": "inline", "max_lotes": "2"}))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], options={"roles": "inline", "max_batches": "2"}))
     assert code == 0
     run_dir = Path(env["run_dir"])
     out = Path(env["workflow_args"]["videos"][0]["out_dir"])
@@ -692,7 +735,7 @@ def test_resume_cases(sb, capsys):
     assert env["workflow_args"]["options"]["max_batches"] == 3 and env["estimate"]["agents"] == 3
     code, env, _ = run_cli(capsys, "--resume", run_dir.name, "--curadoria", "lotes")
     assert env["workflow_args"]["options"]["curation"] == "batches" and env["estimate"]["agents"] == 5
-    assert env["workflow_args"]["roles_mode"] == "inline" and any("papeis: agents" in w for w in env["warnings"])
+    assert env["workflow_args"]["roles_mode"] == "inline" and any("roles (--papeis): agents requested" in w for w in env["warnings"])
     for n in (2, 3):
         (out / "reports" / f"batch_{n:03d}.md").write_text("r", encoding="utf-8")
     (out / "relatorio.md").write_text("final", encoding="utf-8")
@@ -716,7 +759,7 @@ def test_resume_cases(sb, capsys):
 
 
 def test_resume_old_run_slug_folder(sb, capsys):
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1], options={"papeis": "inline", "max_lotes": "2"}))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], options={"roles": "inline", "max_batches": "2"}))
     assert code == 0
     run_dir = Path(env["run_dir"])
     rj = read_json(run_dir / "run.json")
@@ -738,7 +781,7 @@ def test_resume_old_run_slug_folder(sb, capsys):
 
 
 def test_resume_combined_report_two_videos(sb, capsys):
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1, sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2]))
     run_dir = Path(env["run_dir"])
     (run_dir / "relatorio.md").write_text("combinado", encoding="utf-8")
     for v in env["workflow_args"]["videos"]:
@@ -758,7 +801,7 @@ def test_resume_combined_report_two_videos(sb, capsys):
 def test_resume_legacy_report_md_counts_as_final(sb, capsys):
     """A run made before the rename has <out_dir>/report.md and <run_dir>/report.md: --resume counts them
     as the finals and renames them to relatorio.md, the paths the Workflow derives; nothing is redone."""
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1, sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2]))
     run_dir = Path(env["run_dir"])
     (run_dir / "report.md").write_text("combinado", encoding="utf-8")
     for v in env["workflow_args"]["videos"]:
@@ -780,7 +823,7 @@ def test_resume_legacy_report_md_counts_as_final(sb, capsys):
 
 
 def test_resume_rebuilds_missing_cache_and_refuses_changed_source(sb, capsys):
-    code, env, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     batches_dir = env["workflow_args"]["videos"][0]["batches_dir"]
     shutil.rmtree(sb.home / "cache")
     reset_calls(sb)
@@ -812,15 +855,15 @@ def test_direct_mode_with_objective_file_and_run_name(sb, capsys, tmp_path):
 
 
 def test_trecho_reuses_frames_and_gets_its_own_batches(sb, capsys):
-    code, full, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2]))
+    code, full, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     reset_calls(sb)
-    code, part, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2], options={"papeis": "inline",
-                                                                                   "trecho": "00:01:00-00:02:00"}))
+    code, part, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], options={"roles": "inline",
+                                                                                   "range": "00:01:00-00:02:00"}))
     assert code == 0 and calls(sb) == ["batches"]
     assert part["workflow_args"]["videos"][0]["batches_dir"] != full["workflow_args"]["videos"][0]["batches_dir"]
     assert read_json(Path(part["run_dir"]) / "run.json")["params"]["batches"]["range"] == [60.0, 120.0]
-    code, late, _ = run_cli(capsys, "--pedido", write_pedido(sb, [sb.v2], options={"papeis": "inline",
-                                                                                   "trecho": "00:07:00-00:09:00"}))
+    code, late, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], options={"roles": "inline",
+                                                                                   "range": "00:07:00-00:09:00"}))
     assert code == 0 and any("after the end" in w for w in late["videos"][0]["warnings"])
     assert late["workflow_args"]["videos"][0]["duration"] == "00:00:21"
 
@@ -839,7 +882,7 @@ def test_ascii_output(sb, capsys):
 
 
 def test_gc_mode(sb, capsys):
-    run_cli(capsys, "--pedido", write_pedido(sb, [sb.v1, sb.v2]))
+    run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2]))
     keys = sorted(p for p in (sb.home / "cache").iterdir())
     old = time.time() - 40 * 86400
     os.utime(keys[0] / "last_used", (old, old))
@@ -891,9 +934,9 @@ def test_jobs_2_spawn_pool_subprocess(sb, skill_dir):
     shim.write_text(FAKE_SRC, encoding="utf-8")
     v3 = fake_video(sb.vids / "terceiro" / "Aula 3.mov", n_frames=12)
     fake_vtt(sb.vids / "terceiro" / "Aula 3.vtt")
-    ped = write_pedido(sb, [sb.v1, sb.v2, v3], options={"papeis": "inline"})
+    req = write_request(sb, [sb.v1, sb.v2, v3], options={"roles": "inline"})
     env = {**os.environ, "VA_STAGES_SHIM": str(shim), "PYTHONIOENCODING": "utf-8"}
-    proc = subprocess.run([sys.executable, "-B", str(skill_dir / "scripts" / "prepare.py"), "--pedido", str(ped),
+    proc = subprocess.run([sys.executable, "-B", str(skill_dir / "scripts" / "prepare.py"), "--request", str(req),
                            "--jobs", "2"], capture_output=True, env=env, timeout=300)
     out = proc.stdout.decode("utf-8")
     err = proc.stderr.decode("utf-8", "replace")
