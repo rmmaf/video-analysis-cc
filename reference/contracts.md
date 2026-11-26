@@ -2,11 +2,12 @@
 
 Source of truth: the "Unified contract" section of `docs/plan.md`. The schemas and the return hold as
 they are in `workflow/video-analysis.js`; this page repeats them for reference. Every path in JSON and in
-the generated `.md` files is absolute and uses `/` (`C:/Users/<user>/...`). In the examples, `<user>`
-stands for the Windows user folder (`%USERPROFILE%`), and `C:/Users/<user>/video-analysis` for the
-central folder (`<home>`): `%USERPROFILE%\video-analysis` by default, or the folder in
-`VIDEO_ANALYSIS_HOME`. Its concrete path is the `home` that `prepare.py` and `check_environment.py --json`
-print; `check_environment.py --paths` prints only `{"home", "claude_home"}`, without checking anything.
+the generated `.md` files is absolute and uses `/`: `C:/Users/<user>/...` on Windows, `/Users/<user>/...`
+on macOS and `/home/<user>/...` on Linux. The examples use the Windows form, and
+`C:/Users/<user>/video-analysis` stands for the central folder (`<home>`): `~/video-analysis` by default
+(on Windows, `~` is `C:\Users\<user>`), or the folder in `VIDEO_ANALYSIS_HOME`. Its concrete path is the
+`home` that `prepare.py` and `check_environment.py --json` print; `check_environment.py --paths` prints
+only `{"home", "claude_home"}`, without checking anything.
 
 ## 1. `request.md`
 
@@ -28,8 +29,10 @@ max_batches: 2
 ```
 
 - Sections: exactly the lines `# videos`, `# objective` and `# options`.
-- `# videos`: one path per line (file, folder, or wildcard with `*`/`?`), without quotes. Folder: only the
-  videos in it, without subfolders.
+- `# videos`: one path per line (file, folder, or wildcard with `*`/`?`), without quotes; `~/` is the
+  user folder. Folder: only the videos in it, without subfolders. Names that start with `._` (the
+  metadata macOS leaves on external and network drives) are ignored. On Linux, names that differ only in
+  case (`Aula.mp4`, `aula.mp4`) are two videos; on Windows and macOS, they are the same video.
 - `# objective`: the user's text, verbatim, on one or more lines. It goes to the run's `objective.md`.
 - `# options`: `key: value`, one per line; the value is the rest of the line after the first `:`.
   `roles` always; `language` when the objective is not in Portuguese; the others, only the ones given.
@@ -75,7 +78,7 @@ python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles ag
 ```
 
 - `<skill>` is `${CLAUDE_SKILL_DIR}`. Always through the Bash tool: `python` on Windows (never `python3`,
-  the Microsoft Store shortcut there), `python3` on macOS.
+  the Microsoft Store shortcut there), `python3` on macOS and Linux.
 - Subtitle rule: the `.vtt` has the same name as the video, in the same folder. `--vtt "<path>"` points to
   another one (only with 1 video); `--skip-missing` skips, in a folder, the videos without subtitles
   (without transcribing them). A video without subtitles is transcribed on the machine (below), except
@@ -87,8 +90,9 @@ python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles ag
   `--force`.
 - Manual use, outside the skill: direct inputs (`<videos…> --objective-file <md> | --objective "…"
   [--run [NAME]]`; without an objective, it only warms the cache, without a run), `--gc [DAYS]` (default 30)
-  and the parameters of [`parameters.md`](parameters.md). General: `--home FOLDER` (default
-  `VIDEO_ANALYSIS_HOME` or `%USERPROFILE%\video-analysis`), `--jobs N` (videos in parallel, default 2),
+  and the parameters of [`parameters.md`](parameters.md); a path option may start with `~/`, also in
+  quotes. General: `--home FOLDER` (default `VIDEO_ANALYSIS_HOME` or `~/video-analysis`), `--jobs N`
+  (videos in parallel, default 2),
   `--force[=all|cues|frames|batches]` (redoes the stage and the following ones), `--ignore-agent-limit` (accepts more
   than 800 agents, but the Workflow refuses them anyway), `--recursive`, `--json-out FILE`, `--ascii`,
   `--quiet`, `--debug`. The request options also exist as command-line options (`--roles`, `--max-batches`,
@@ -97,12 +101,12 @@ python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles ag
   `--ignore-timeline`, `--webcam-timeline`). Full reference:
   `python prepare.py --help` and `docs/design-deterministic.md`, §2.
 - Webcam timeline: before extracting the frames, `prepare.py` runs `scripts/webcam_mask.py` with the Python of
-  the DeepFace environment (`VA_DEEPFACE_ENV` or `%USERPROFILE%\deepface-env`, created by the setup), one video
-  at a time, and keeps the timeline in the video's cache. The skill's command line does not change, and nothing
-  else needs a permission.
+  the DeepFace environment (`VA_DEEPFACE_ENV` or `~/deepface-env`, created by the setup), one video at a time,
+  and keeps the timeline in the video's cache. The skill's command line does not change, and nothing else
+  needs a permission.
 - Local transcription: before the webcam timeline and the extraction, `prepare.py` runs `scripts/transcribe.py`
-  with the Python of the transcription environment (`VA_WHISPERX_ENV` or `%USERPROFILE%\whisperx-env`, created
-  by the setup, step 6), one video at a time, and writes the `.vtt` next to the video (section 7). Without that
+  with the Python of the transcription environment (`VA_WHISPERX_ENV` or `~/whisperx-env`, created by the
+  setup, step 6), one video at a time, and writes the `.vtt` next to the video (section 7). Without that
   environment, a video without subtitles is `missing_vtt`; with a broken one, exit code 3.
 
 **Exit codes**, with the `error.code` of each one:
@@ -111,7 +115,7 @@ python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles ag
 |---|---|---|
 | `0` | ok (there may be `warnings`) | — |
 | `2` | input | `invalid_usage`, `invalid_request`, `missing_objective`, `invalid_option`, `video_not_found`, `missing_vtt`, `run_not_found`, `inconsistent_run`, `run_too_large` |
-| `3` | environment (`missing_dependency` also comes from a transcription environment that does not work, when a video has no subtitles, and from `webcam_timeline: on` without the DeepFace environment) | `missing_ffmpeg`, `missing_dependency`, `workspace_not_writable`, `incomplete_install` |
+| `3` | environment: a tool or library missing or older than the minimums (Python 3.10, ffmpeg 5.1, Pillow 9.1); `missing_dependency` also comes from a transcription environment that does not work, when a video has no subtitles, and from `webcam_timeline: on` without the DeepFace environment | `missing_ffmpeg`, `missing_dependency`, `workspace_not_writable`, `incomplete_install` |
 | `4` | one video failed; the others come in the JSON | `video_failed` |
 | `130` | interrupted; the completed stages stay in the cache | `interrupted` |
 | `1` | internal error (a bug in `prepare.py`; traceback in the log, or on stderr with `--debug`) | `internal_error` |
@@ -125,7 +129,7 @@ One JSON line, the last one on stdout. It is also saved to `<run_dir>/prepare.js
 stderr starts with `run_dir: …` and carries the progress; the run's `status.json` is updated every 5 s.
 
 ```json
-{"ok": true, "mode": "prepare", "version": "1.1.0", "home": "C:/Users/<user>/video-analysis",
+{"ok": true, "mode": "prepare", "version": "1.2.0", "home": "C:/Users/<user>/video-analysis",
  "run_id": "20261006-153012-prazo-real-entregas",
  "run_dir": "C:/Users/<user>/video-analysis/runs/20261006-153012-prazo-real-entregas",
  "json_path": "C:/Users/<user>/video-analysis/runs/20261006-153012-prazo-real-entregas/prepare.json",
@@ -166,7 +170,7 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 
 - Extra keys per error, after `warnings`: `missing_vtt` adds
   `missing_vtt: [{video, candidates, suggestion, transcription}]`. `suggestion` is a `Rename-Item` for
-  PowerShell on Windows and an `mv -n` on macOS; `transcription` is `{state, detail}` of the transcription
+  PowerShell on Windows and an `mv -n` on macOS and Linux; `transcription` is `{state, detail}` of the transcription
   environment (`absent`, `unsupported`, or `ok` for a `choice` video without `num_speakers`), or null when
   it was not checked. `video_not_found` adds `inputs: […]`, the
   inputs not found. In `video_failed`, `errors` (the usual key) lists `vid, slug, video, code,
@@ -184,7 +188,7 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 | `estimate.batches`, `estimate.agents` | above 80 agents, confirm with the user |
 | `env.permissions_ok` | `false`: warn and offer the setup |
 | `env.agents_current` | the copies in `~/.claude/agents/` are identical to the skill's; if not, `roles: agents` becomes `inline`, with a warning |
-| `env.workflow_current` | `~/.claude/workflows/video-analysis.js` is identical to the skill's script (the same Claude Code folder the verifier checks: `VA_CLAUDE_HOME` or `%USERPROFILE%\.claude`): the Workflow is called by name. If not, missing or of another version: inline script and a setup suggestion (step 6 of `SKILL.md`) |
+| `env.workflow_current` | `~/.claude/workflows/video-analysis.js` is identical to the skill's script (the same Claude Code folder the verifier checks: `VA_CLAUDE_HOME` or `~/.claude`): the Workflow is called by name. If not, missing or of another version: inline script and a setup suggestion (step 6 of `SKILL.md`) |
 | `warnings`, `videos[].warnings` | high density (with a suggested region to ignore), camera-like segment, short or offset subtitles; for a transcribed video, `speakers not separated: …` (no token, no access to pyannote, or a failure), `language detected with low confidence`, `number of speakers not given`, `the video has no audio track` and the subtitles the skill could not write next to the video |
 | `workflow_args` | goes to the Workflow in `args`, as a JSON object and unedited |
 | `script_path` | the skill's script, only for the inline Workflow (step 6 of `SKILL.md`): read and passed in `script`, unedited. In `scriptPath` the tool refuses it; with `env.workflow_current: true`, the normal case is `name: "video-analysis"`, the workflow saved by the setup |
@@ -427,22 +431,22 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
 ## 7. Central folder
 
 ```
-%USERPROFILE%\video-analysis\          (or the folder in VIDEO_ANALYSIS_HOME, or --home)
-  cache\<slug>-<fp8>\                   source.json, probe.json, last_used, .lock, .transcript.lock, transcript-export.json
-    cues-<h8>\                          cues.json, stage.json
-    frames-<h8>\                        F0001_hhmmss.jpg…, frames.json, samples.csv, ffmpeg_a.log, ffmpeg_b.log, stage.json
-    batches-<h8>\                       batch_NNN.md/.json, sheet_NNN.jpg, overview.jpg, transcript.md,
+~/video-analysis/                       (or the folder in VIDEO_ANALYSIS_HOME, or --home; on Windows, ~ is C:\Users\<user>)
+  cache/<slug>-<fp8>/                   source.json, probe.json, last_used, .lock, .transcript.lock, transcript-export.json
+    cues-<h8>/                          cues.json, stage.json
+    frames-<h8>/                        F0001_hhmmss.jpg…, frames.json, samples.csv, ffmpeg_a.log, ffmpeg_b.log, stage.json
+    batches-<h8>/                       batch_NNN.md/.json, sheet_NNN.jpg, overview.jpg, transcript.md,
                                         summary.json, timeline.json, batches.json, stage.json
-    webcam-<h8>\                        timeline.json (webcam_mask.py --timeline), webcam_mask.log, stage.json
-    transcript-<a8>\                    asr.json, stage.json, transcribe.log, partial\ (language.json, chunk_NNN.json),
+    webcam-<h8>/                        timeline.json (webcam_mask.py --timeline), webcam_mask.log, stage.json
+    transcript-<a8>/                    asr.json, stage.json, transcribe.log, partial/ (language.json, chunk_NNN.json),
                                         diar-<d8>.json, <d8>-r1.vtt
-    shots-<h8>\                         shot_NN_hhmmss.jpg (12, for the speaker count of --speaker-shots), stage.json
-  runs\<YYYYMMDD-HHMMSS>-<slug>\        request.md, objective.md, run.json, prepare.json, status.json, relatorio.md (combined)
-    v<N>\                               ledger.md, relatorio.md, prompts\batch_NNN.md, reports\batch_NNN.md,
+    shots-<h8>/                         shot_NN_hhmmss.jpg (12, for the speaker count of --speaker-shots), stage.json
+  runs/<YYYYMMDD-HHMMSS>-<slug>/        request.md, objective.md, run.json, prepare.json, status.json, relatorio.md (combined)
+    v<N>/                               ledger.md, relatorio.md, prompts/batch_NNN.md, reports/batch_NNN.md,
                                         legenda.vtt (a copy of the subtitles the skill transcribed, made or reused by this run)
-  requests\                             request.md (temporary), request.error.md
-  roles\                                copy of the roles for inline mode
-  logs\  debug\  tmp\
+  requests/                             request.md (temporary), request.error.md
+  roles/                                copy of the roles for inline mode
+  logs/  debug/  tmp/
 ```
 
 - `request.md` in the run: a run older than the rename has `pedido.md` instead (and, in `run.json`, the
@@ -467,7 +471,7 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   `none`, and the pyannote model), not the speech (on a CPU, the speakers take about 40% of the whole).
   When it replaces the `.vtt` the skill wrote, the model and the language the call does not give come from
   that `.vtt`'s `NOTE`, so another count (or a token added later) keeps the same `a8`.
-  `partial\` keeps the blocks of ~10 min
+  `partial/` keeps the blocks of ~10 min
   of an interrupted transcription, which the next run resumes; `stage.json` is written last. A
   `diar-<d8>.json` that failed for lack of a token or of access does not count as done: a later run tries it
   again. One that failed for another reason (the network, a proxy, out of memory) is tried again when the
@@ -477,9 +481,9 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
 - The subtitles next to the video, `<name of the video>.vtt`, are created only when absent, and whole: the
   bytes go to a temporary file in the same folder (`.<name of the video>.vtt.<random>.tmp`), which takes the
   name only once complete and never over a file, so a full disk or an interrupted run leaves no cut `.vtt`
-  that later runs would take for the person's. On a Mac, a drive without hard links (exFAT, FAT, some
-  network shares) gets the file written in place instead, removed when the write fails or is stopped with
-  Ctrl+C.
+  that later runs would take for the person's. On macOS and Linux, a drive without hard links (exFAT, FAT,
+  some network shares) gets the file written in place instead, removed when the write fails or is stopped
+  with Ctrl+C.
   Their `NOTE` carries `content_sha1`, the SHA-1 of the whole file with that line written without it, and
   `transcript-export.json` their path and SHA-1 (it goes with the folder on `--gc`; the `NOTE`'s hash
   alone decides, so the subtitles stay the skill's after `--gc`): subtitles the skill wrote and nobody edited are
@@ -498,4 +502,4 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   gone or no longer have the run's bytes (replaced by a later run with other settings): the same bytes, the
   same cache key. A rebuild of the cues on resume checks the subtitles against the run's key and fails the
   video (`video_failed`, "the subtitles changed since the run") rather than cache other speech under it.
-- The agents only read the cache; they write only in `runs\`.
+- The agents only read the cache; they write only in `runs/`.
