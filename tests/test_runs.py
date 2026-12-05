@@ -564,7 +564,7 @@ def test_prune_requests_only_old_generated_files_of_the_folder(tmp_path):
             _aged(req / "request-20260101T000000Z-cccccc.md", 6.9, now),       # not old enough
             _aged(req / "request.md", 30, now), _aged(req / "request.error.md", 30, now),
             _aged(req / "pedido.md", 30, now), _aged(req / "notes.md", 30, now),
-            _aged(req / "request-20260101T000000Z-AAAAAA.md", 30, now),        # not a generated name
+            _aged(req / "request-20260101T000000Z-ABCDEF.md", 30, now),        # not a generated name
             _aged(req / "request-20260101T000000Z-aaaaaa.md.bak", 30, now),
             _aged(req / "old" / "request-20260101T000000Z-eeeeee.md", 30, now),  # not directly inside
             _aged(home / "runs" / "request-20260101T000000Z-ffffff.md", 30, now),
