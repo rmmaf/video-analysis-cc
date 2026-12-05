@@ -23,7 +23,7 @@ check_run = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = check_run
 _spec.loader.exec_module(check_run)
 
-IMAGE_LINE = re.compile(r"^(?:[A-Za-z]:/|//)[^\n]*\.jpg(?: \(revisita de F\d{4,5}\))?$")   # every language
+IMAGE_LINE = re.compile(r"^(?:[A-Za-z]:/|//?(?!/))[^\n]*\.jpg(?: \(revisita de F\d{4,5}\))?$")   # every language
 PARAMS = {"max_frames": 4, "soft_min": 2, "tail_min_frames": 2, "tail_merge_max": 5}
 COLORS = {"F0001_000000.jpg": (200, 40, 40), "F0002_000011.jpg": (40, 200, 40), "F0003_000025.jpg": (40, 40, 200),
           "F0005_000041.jpg": (200, 200, 40), "F0007_000081.jpg": (40, 200, 200), "F0008_000096.jpg": (200, 40, 200)}

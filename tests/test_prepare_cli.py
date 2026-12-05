@@ -1,6 +1,7 @@
 """prepare.py end to end with simulated stages: envelope, exit codes, request consumption, run
-scaffolding, cache hits, estimate, resume (DL-11), size guard (DL-12), roles/env, trecho, gc, and a
-real spawn ProcessPool run (--jobs 2) in a subprocess.
+scaffolding, cache hits, estimate, resume (DL-11), size guard (DL-12), roles/env, trecho, gc, a
+real spawn ProcessPool run (--jobs 2) in a subprocess, and one run of the real stages on a synthetic
+video (prepare, then resume).
 
 The fake stage functions below are driven by a JSON spec written inside each fake "video" file:
 {"duration_s", "n_frames", "revisit_every", "fail": "probe|frames|batches", "interrupt"}.
@@ -818,31 +819,72 @@ def test_skip_missing_and_vtt_flag(sb, capsys):
     assert code == 2 and env["error"]["code"] == "missing_vtt"
 
 
-@pytest.mark.parametrize("make_args, code, err_code", [
-    (lambda sb: ["--request", write_request(sb, [sb.vids / "nao existe.mp4"])], 2, "video_not_found"),
-    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"parallel": "9"})], 2, "invalid_option"),
-    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"turbo": "sim"})], 2, "invalid_option"),
-    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"sensitivity": "x"})], 2, "invalid_option"),
-    (lambda sb: ["--request", write_request(sb, [sb.v1], objective="")], 2, "missing_objective"),
-    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"range": "02:00:00-03:00:00"})], 2, "invalid_option"),
-    (lambda sb: ["--request", sb.requests / "nao.md"], 2, "invalid_request"),
-    (lambda sb: ["--pedido", sb.pedidos / "nao.md"], 2, "invalid_request"),
-    (lambda sb: ["--pedido", write_request(sb, [sb.v1], options={"turbo": "sim"}, legacy=True)], 2, "invalid_option"),
-    (lambda sb: ["--request", write_request(sb, [sb.v1]), sb.v2], 2, "invalid_usage"),
-    (lambda sb: [sb.v1, "--run"], 2, "missing_objective"),
-    (lambda sb: ["--jobs", "muitos", sb.v1], 2, "invalid_usage"),
-    (lambda sb: [], 2, "invalid_usage"),
-    (lambda sb: ["--resume", "nada-disso"], 2, "run_not_found"),
-    (lambda sb: ["--gc", "5", "--resume", "latest"], 2, "invalid_usage"),
-    (lambda sb: ["--resume", "latest", "--request", sb.requests / "request.md"], 2, "invalid_usage"),
-    (lambda sb: ["--resume", "latest", "--pedido", sb.pedidos / "pedido.md"], 2, "invalid_usage"),
+# the last column is what the call leaves of its request (None: it has none). The request is consumed only
+# after it was read and validated: an error in the request itself, in its options or in the command line
+# leaves it where it is; an error found from the videos on renames it
+@pytest.mark.parametrize("make_args, code, err_code, left", [
+    (lambda sb: ["--request", write_request(sb, [sb.vids / "nao existe.mp4"])], 2, "video_not_found", "request.error.md"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"parallel": "9"})], 2, "invalid_option", "request.md"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"turbo": "sim"})], 2, "invalid_option", "request.md"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"sensitivity": "x"})], 2, "invalid_option", "request.md"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], objective="")], 2, "missing_objective", "request.md"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1], options={"range": "02:00:00-03:00:00"})], 2, "invalid_option",
+     "request.error.md"),                                   # known only with the duration of the video
+    (lambda sb: ["--request", sb.requests / "nao.md"], 2, "invalid_request", None),
+    (lambda sb: ["--pedido", sb.pedidos / "nao.md"], 2, "invalid_request", None),
+    (lambda sb: ["--pedido", write_request(sb, [sb.v1], options={"turbo": "sim"}, legacy=True)], 2, "invalid_option",
+     "pedido.md"),
+    (lambda sb: ["--request", write_request(sb, [sb.v1]), sb.v2], 2, "invalid_usage", "request.md"),
+    (lambda sb: [sb.v1, "--run"], 2, "missing_objective", None),
+    (lambda sb: ["--jobs", "muitos", sb.v1], 2, "invalid_usage", None),
+    (lambda sb: [], 2, "invalid_usage", None),
+    (lambda sb: ["--resume", "nada-disso"], 2, "run_not_found", None),
+    (lambda sb: ["--gc", "5", "--resume", "latest"], 2, "invalid_usage", None),
+    (lambda sb: ["--resume", "latest", "--request", sb.requests / "request.md"], 2, "invalid_usage", None),
+    (lambda sb: ["--resume", "latest", "--pedido", sb.pedidos / "pedido.md"], 2, "invalid_usage", None),
 ])
-def test_input_errors(sb, capsys, make_args, code, err_code):
+def test_input_errors(sb, capsys, make_args, code, err_code, left):
     c, env, _ = run_cli(capsys, *make_args(sb))
     assert c == code and env["ok"] is False and env["error"]["code"] == err_code, env
     assert env["error"]["detail"] and env["workflow_args"] is None
-    assert not list(sb.requests.glob("request.md")) if sb.requests.exists() else True
-    assert not list(sb.pedidos.glob("pedido.md")) if sb.pedidos.exists() else True
+    found = sorted(p.name for folder in (sb.requests, sb.pedidos) if folder.exists() for p in folder.iterdir())
+    assert found == ([left] if left else [])
+    kept = {"request.md": sb.requests, "pedido.md": sb.pedidos}
+    if left in kept:                                         # refused before anything: no stage, no run folder
+        assert calls(sb) == [] and not (sb.home / "runs").exists()
+        assert (kept[left] / left).read_text(encoding="utf-8").startswith("# videos")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash is a path separator: no name can have one")
+def test_backslash_in_a_name_is_an_input_error_before_any_stage(sb, capsys):
+    """macOS and Linux: "aula\\parte1.mp4" is a legal name, which as_posix used to record as
+    "aula/parte1.mp4" in run.json and in every output. It is refused at discovery, with the hint to rename
+    it, and nothing is probed, extracted or created."""
+    folder = sb.vids / "curso"
+    bad = fake_video(folder / "aula\\parte1.mp4")
+    bad_vtt = fake_vtt(folder / "aula\\parte1.vtt")
+    req = write_request(sb, [folder])
+    for extra in (["--estimate"], []):
+        code, env, err = run_cli(capsys, "--request", req, *extra)
+        assert code == 2 and env["ok"] is False and env["error"]["code"] == "video_not_found", env
+        detail = env["error"]["detail"]
+        assert detail.startswith("on macOS and Linux, a video with a ") and str(bad) in detail
+        assert "Rename the file or the folder" in detail and ".vtt" in detail
+        assert env["inputs"] == [str(bad)] and env["videos"] == [] and env["workflow_args"] is None
+        assert env["run_dir"] is None and "run_dir:" not in err
+    assert calls(sb) == [] and not any((sb.home / "runs").iterdir()) and not any((sb.home / "cache").iterdir())
+    assert not req.exists() and (sb.requests / "request.error.md").exists()   # the prepare consumed it; the estimate did not
+    code, env, _ = run_cli(capsys, bad, "--objective", "x")                 # the file itself, as typed
+    assert code == 2 and env["error"]["code"] == "video_not_found" and env["inputs"] == [str(bad)]
+    code, env, _ = run_cli(capsys, sb.v2, "--objective", "x", "--vtt", bad_vtt)
+    assert code == 2 and env["error"]["code"] == "missing_vtt" and str(bad_vtt) in env["error"]["detail"]
+    assert "a subtitle file with a " in env["error"]["detail"] and calls(sb) == []
+    # what the hint asks for: renamed (the video and its subtitles), the same request works
+    bad.rename(folder / "aula parte1.mp4")
+    bad_vtt.rename(folder / "aula parte1.vtt")
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [folder]))
+    assert code == 0 and env["videos"][0]["video_path"] == as_posix(folder / "aula parte1.mp4")
+    assert calls(sb) == ["cues", "frames", "batches"]
 
 
 def test_environment_missing_exit_3(sb, capsys, monkeypatch):
@@ -863,6 +905,38 @@ def test_workspace_not_writable_exit_3(sb, capsys, tmp_path):
     blocker.write_text("não é pasta", encoding="utf-8")
     code, env, _ = run_cli(capsys, sb.v1, "--objective", "x", "--home", blocker)
     assert code == 3 and env["error"]["code"] == "workspace_not_writable"
+
+
+def test_central_folder_path_is_checked_before_the_videos(sb, capsys, monkeypatch):
+    """A central folder whose path the contract refuses stops every mode at once: no video is looked at,
+    nothing is created and the request stays where it is. The refusal used to come from check_args, after
+    the whole extraction, with the request renamed and a run folder without run.json."""
+    monkeypatch.setattr(contracts, "is_abs_posix", lambda p, windows=None: False)
+    req = write_request(sb, [sb.v1, sb.v2])
+    text = req.read_text(encoding="utf-8")
+    for argv in (["--request", req], ["--request", req, "--estimate"], ["--resume", "latest"], ["--gc"]):
+        code, env, err = run_cli(capsys, *argv)
+        assert code == 3 and env["error"]["code"] == "workspace_not_writable", (argv, env)
+        assert "the central folder cannot be used" in env["error"]["detail"] and as_posix(sb.home) in env["error"]["detail"]
+        assert "VIDEO_ANALYSIS_HOME" in env["error"]["detail"]
+        assert env["run_dir"] is None and env["json_path"] is None and "run_dir:" not in err
+    assert calls(sb) == [] and req.read_text(encoding="utf-8") == text
+    assert [p.name for p in sb.home.iterdir()] == ["requests"] and [p.name for p in sb.requests.iterdir()] == ["request.md"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash is a path separator, never part of a folder name")
+def test_central_folder_with_a_backslash_in_its_name_is_refused(sb, capsys, monkeypatch):
+    """macOS and Linux: as_posix would write the folder "va\\central" as "va/central" in every path of the
+    JSON, and the Workflow would read and write somewhere else. The call stops before creating anything."""
+    home = sb.tmp / "va\\central"
+    for argv in ([sb.v1, "--objective", "x", "--home", home], ["--resume", "latest", "--home", home]):
+        code, env, _ = run_cli(capsys, *argv)
+        assert code == 3 and env["error"]["code"] == "workspace_not_writable", env
+        assert str(home) in env["error"]["detail"] and "is not supported" in env["error"]["detail"]
+    monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(home))
+    code, env, _ = run_cli(capsys, sb.v1, "--objective", "x")
+    assert code == 3 and env["error"]["code"] == "workspace_not_writable"
+    assert calls(sb) == [] and not home.exists() and not (sb.tmp / "va").exists()
 
 
 # --- video failures, interruption, size guard ------------------------------------------------------------------
@@ -1213,6 +1287,65 @@ def test_jobs_2_spawn_pool_subprocess(sb, skill_dir):
     assert "2 in parallel" in err
     assert sorted(calls(sb)) == sorted(["cues", "frames", "batches"] * 3)
     assert not list((skill_dir / "scripts").rglob("__pycache__"))
+
+
+# --- real processes: the real stages on a synthetic video, prepare and then resume -------------------------------
+
+def test_real_prepare_and_resume_on_this_system(sb, skill_dir):
+    """A real `python prepare.py --request` with the real stages (no fake) on a small synthetic video, and
+    then --resume: exit 0, a run.json, and every path of the JSON absolute in the form of the system this
+    runs on, pointing to a file that is there. On macOS and Linux this used to end with exit 1 after the
+    extraction (no "/..." path was valid), with the request renamed and no run.json to resume."""
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("needs ffmpeg and ffprobe on PATH")
+    synth = pytest.importorskip("synth", reason="tests/synth.py needs numpy and Pillow")
+    source, _truth = synth.render("small_changes")                 # 20 s; rendered once and kept in VA_SYNTH_DIR
+    video = sb.vids / "curso" / "aula.mp4"
+    video.parent.mkdir(parents=True)
+    shutil.copyfile(source, video)
+    fake_vtt(video.with_suffix(".vtt"))
+    req = write_request(sb, [video], options={"roles": "inline", "webcam_timeline": "off"})
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}             # the sandbox's folders, as in the test above
+    env.pop("VA_STAGES_SHIM", None)                               # the real stages
+
+    def run(*argv) -> dict:
+        proc = subprocess.run([sys.executable, "-B", str(skill_dir / "scripts" / "prepare.py"), *map(str, argv)],
+                              capture_output=True, env=env, timeout=300)
+        out, err = proc.stdout.decode("utf-8"), proc.stderr.decode("utf-8", "replace")
+        if proc.returncode == 3 and json.loads(out)["error"]["code"] in ("missing_ffmpeg", "missing_dependency"):
+            pytest.skip(f"environment without the ffmpeg, numpy or Pillow the stages need: {out[-300:]}")
+        assert proc.returncode == 0, err[-3000:] + out[-2000:]
+        assert len(out.splitlines()) == 1
+        return json.loads(out)
+
+    res = run("--request", req)
+    run_dir, wa = Path(res["run_dir"]), res["workflow_args"]
+    assert res["ok"] is True and res["mode"] == "prepare" and res["errors"] == []
+    assert res["home"] == as_posix(sb.home) and res["run_dir"] == as_posix(sb.home / "runs" / res["run_id"])
+    assert contracts.check_workflow_args(wa) == []                 # the form of this system, whichever it is
+    assert read_json(run_dir / "run.json")["workflow_args"] == wa
+    assert not list(sb.requests.iterdir()) and (run_dir / "request.md").is_file()
+    assert Path(wa["objective_path"]).is_file() and Path(wa["roles_dir"]).is_dir()
+    (v,) = res["videos"]
+    assert v["video_path"] == as_posix(video) and v["n_batches"] == 1
+    assert v["cache_hit"] == {"cues": False, "frames": False, "batches": False}
+    for name, path in v["paths"].items():
+        assert contracts.is_abs_posix(path) and Path(path).exists(), name
+    # what the analyst reads: one line per image of the batch and the line of the contact sheet, each one
+    # with the path of a JPEG that is there
+    (w,) = wa["videos"]
+    jpgs = [ln for ln in Path(w["batches_dir"], "batch_001.md").read_text(encoding="utf-8").splitlines()
+            if ln.endswith(".jpg")]
+    images = [ln for ln in jpgs if contracts.is_abs_posix(ln)]         # the whole line is the path
+    sheets = [ln.split(": ", 1)[-1] for ln in jpgs if ln not in images]   # "<label>: <path>"
+    assert len(images) == w["batch_images"][0] >= 1 and len(sheets) == 1
+    for path in images + sheets:
+        assert contracts.is_abs_posix(path) and Path(path).is_file(), path
+
+    again = run("--resume", "latest")
+    assert again["mode"] == "resume" and again["run_dir"] == res["run_dir"]
+    assert contracts.check_workflow_args(again["workflow_args"]) == []
+    assert again["workflow_args"]["videos"][0]["batches_dir"] == w["batches_dir"]
 
 
 # --- local transcription (va/transcript.py, scripts/transcribe.py) ------------------------------------------

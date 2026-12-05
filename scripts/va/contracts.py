@@ -12,6 +12,7 @@ comes first in the JSON (``_OptionalSchema``), a subclass when it comes last (``
 ``WorkflowOptions``). tests/test_min_python.py pins every key, its position and whether it is required.
 """
 import math
+import os
 import re
 from typing import Any, TypedDict
 
@@ -421,9 +422,16 @@ def _int(x: Any) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def is_abs_posix(p: Any) -> bool:
-    """True for an absolute path written with forward slashes ("C:/..." or "//server/...")."""
-    return isinstance(p, str) and "\\" not in p and bool(_ABS_POSIX_RE.match(p))
+def is_abs_posix(p: Any, windows: bool | None = None) -> bool:
+    """True for an absolute path written with forward slashes: "C:/..." or "//server/..." on every
+    system and, outside Windows, also a path that starts with a single "/" ("/home/...", "/Users/...").
+    ``windows`` chooses the rule; None is the system this runs on. On Windows the single slash stays
+    refused: "/c/Users/..." is the Git Bash spelling of a folder, not a path Windows programs take."""
+    if not isinstance(p, str) or "\\" in p:
+        return False
+    if windows is None:
+        windows = os.name == "nt"
+    return bool(_ABS_POSIX_RE.match(p)) or (not windows and p.startswith("/") and not p.startswith("//"))
 
 
 def _missing(obj: dict, keys, where: str) -> list[str]:

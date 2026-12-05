@@ -5,7 +5,9 @@ default; its concrete path is the `home` of the `prepare.py` JSON) and its state
 `runs/<run_id>/status.json`. Its errors come out as `{"ok": false, "error": {"code", "detail"}}`, with exit
 code `2` (input), `3` (environment), `4` (a video failed), `130` (interrupted) or `1` (internal error);
 the table of the `error.code` values is in [`contracts.md`](contracts.md), section 2. An error in the
-prepare renames the request to `request.error.md` (`--estimate` does not touch it). The commands cited here
+prepare renames the request to `request.error.md` (`--estimate` does not touch it). The exception is an
+error found before any video is looked at, in the request itself, in an option or in the central folder:
+the request was not consumed and stays as `request.md`. The commands cited here
 are those of `SKILL.md`, with the same pre-approved prefix: `python` on Windows, `python3` on macOS and
 Linux.
 
@@ -54,6 +56,12 @@ Linux.
   drives, are ignored, as videos and as subtitles.
 - **What to do:** confirm the path with the user and write the request again. The search in a folder does
   not go into subfolders: list each subfolder on its own line of `# videos`.
+- **A `\` in the name, on macOS and Linux:** there a `\` is an ordinary character of a file or folder
+  name, but the skill writes every path with `/` only and cannot name such a file. The video is refused,
+  also with `video_not_found`, before anything is extracted: the `detail` starts with `on macOS and Linux`
+  and lists each path. The person renames the file or the folder (the `.vtt` subtitles get the same new
+  name as the video); then write the request again. Subtitles given with `--vtt` follow the same rule
+  (`missing_vtt`). Nothing changes on Windows, where `\` separates folders.
 
 ### macOS: "Operation not permitted", or a folder that cannot be read
 
@@ -71,14 +79,18 @@ Linux.
   without `:`), `missing_objective`, `invalid_option` (an unknown key or a value outside the accepted ones)
   or `invalid_usage` (command options that do not go together). The `detail` says which.
 - **What to do:** fix it and write the request again, in the format of [`contracts.md`](contracts.md),
-  section 1.
+  section 1. An error found in the request itself did not consume it: `request.md` is still there, so read
+  it before the Write.
 
 ### ffmpeg, ffprobe, Python, numpy or Pillow missing or too old (exit code 3)
 
 - **What to do:** `/video-analysis setup`. Right after installing something, the new PATH only applies in
   a reopened Claude Code. A version older than the minimums (Python 3.10, ffmpeg 5.1, Pillow 9.1) counts
   as missing: "Python, ffmpeg or Pillow older than the skill needs", under "Setup", below.
-  `workspace_not_writable` is the central folder without write access (step 3 of the setup);
+  `workspace_not_writable` is the central folder without write access (step 3 of the setup), or, on macOS
+  and Linux, a central folder with a `\` in its path, a path the skill cannot write with `/` only (the
+  `detail` says so: choose another folder with `VIDEO_ANALYSIS_HOME`). It stops the call before any video
+  is looked at, and the request stays as `request.md`;
   `incomplete_install` is the skill folder without the whole of `scripts/va`: reinstall the skill.
   `missing_dependency` starting with `webcam_timeline: on` is the DeepFace environment, which only `on`
   requires: step 8 of the setup creates it, or run without the option (`auto` goes on without it).
@@ -117,7 +129,9 @@ Linux.
 
 ### "File has not been read yet" when writing `request.md`
 
-- **Cause:** a `request.md` was left over, for example after an `--estimate` not followed by the prepare.
+- **Cause:** a `request.md` was left over, for example after an `--estimate` not followed by the prepare,
+  or after a prepare that stopped before looking at any video (an invalid request or option, the central
+  folder).
 - **What to do:** read the file and write it again.
 
 ### The prepare seems stuck right at the start

@@ -1,5 +1,7 @@
 """Unit tests for va.contracts: hand-made valid documents pass, broken ones are rejected."""
 import copy
+import json
+import os
 
 import pytest
 
@@ -88,6 +90,13 @@ def mutated(base, fn):
     doc = copy.deepcopy(base)
     fn(doc)
     return doc
+
+
+def posix_form(doc):
+    """The same document as macOS and Linux write it: every path starts at "/home/joana"."""
+    text = json.dumps(doc)
+    assert "C:/Users/joana/" in text
+    return json.loads(text.replace("C:/Users/joana/", "/home/joana/"))
 
 
 def assert_rejected(errors, *needles):
@@ -297,11 +306,41 @@ def test_check_workflow_args_rejects_non_object():
     assert K.check_workflow_args("{}") == ["workflow_args: expected an object"]
 
 
+# --- absolute paths, by system --------------------------------------------------------------------
+
 def test_is_abs_posix():
-    good = ["C:/Users/joana", "c:/", "//server/share/x"]
-    bad = ["C:\\Users", "C:/a\\b", "/c/Users/joana", "Users/joana", "C:", "///x", "", None, 3]
-    assert all(K.is_abs_posix(p) for p in good)
-    assert not any(K.is_abs_posix(p) for p in bad)
+    """The forms "C:/..." and "//server/..." on every system; a path that starts with a single "/" only
+    outside Windows, where "/c/Users/..." is the Git Bash spelling of a folder, not a path its programs take."""
+    drive_or_share = ["C:/Users/joana", "c:/", "//server/share/x"]
+    single_slash = ["/home/joana", "/Users/joana/Movies/aula.mp4", "/tmp/va/runs/20261006-153012-aula", "/",
+                    "/c/Users/joana"]
+    never = ["C:\\Users", "C:/a\\b", "/home/joana\\x", "\\\\server\\share", "Users/joana", "./x", "~/x", "C:",
+             "///x", "", None, 3, b"/home/joana"]
+    for windows in (True, False):
+        assert all(K.is_abs_posix(p, windows=windows) for p in drive_or_share)
+        assert not any(K.is_abs_posix(p, windows=windows) for p in never)
+    assert all(K.is_abs_posix(p, windows=False) for p in single_slash)        # macOS and Linux
+    assert not any(K.is_abs_posix(p, windows=True) for p in single_slash)     # Windows: refused, as before
+    # without the argument, or with None: the rule of the system this runs on
+    for p in drive_or_share + single_slash + never:
+        assert K.is_abs_posix(p) == K.is_abs_posix(p, None) == K.is_abs_posix(p, windows=os.name == "nt"), p
+
+
+@pytest.mark.parametrize("check, example, keys", [
+    (K.check_frames, frames_doc, ["video.path", "frames_dir"]),
+    (K.check_cues, cues_doc, ["vtt.path"]),
+    (K.check_workflow_args, workflow_args, ["run_dir", "objective_path", "roles_dir", "batches_dir", "out_dir"]),
+])
+def test_documents_with_the_paths_of_macos_and_linux(check, example, keys):
+    """The validators follow the system they run on, which is what prepare.py needs: the examples with
+    "/home/joana/..." paths are valid on macOS and Linux and refused on Windows, path by path. (In the
+    "C:/..." form the same examples are valid everywhere: the tests above run on the three systems.)"""
+    errors = check(posix_form(example()))
+    if os.name == "nt":
+        assert_rejected(errors, *keys)
+        assert len(errors) == len(keys) and all("not an absolute forward-slash path" in e for e in errors), errors
+    else:
+        assert errors == []
 
 
 def test_contract_constants():

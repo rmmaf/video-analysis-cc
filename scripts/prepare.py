@@ -83,6 +83,8 @@ EXIT = {
 }
 _REASONS = {"not_found": "nothing at this path", "folder_without_videos": "folder without videos (the search does not go into subfolders)",
             "glob_without_videos": "the wildcard matched no video"}
+_BACKSLASH = ('on macOS and Linux, a {what} with a "\\" in the name of the file or of a folder above it is not '
+              'supported (the skill writes every path with "/" only): {paths}. Rename the file or the folder')
 
 
 class Fail(Exception):
@@ -253,6 +255,16 @@ def emit(ctx: Ctx, env: dict, code: int) -> int:
 
 
 def ensure_home(ctx: Ctx) -> None:
+    """The central folder can be used. Its path comes first: every path of workflow_args is built from it,
+    so one the contract cannot write stops the call here, in the first second and with nothing created, and
+    not in check_args after the extraction."""
+    # outside Windows a backslash belongs to a name: as_posix would turn it into "/", and every path in the
+    # JSON would point to another folder
+    home = as_posix(ctx.home) if os.name == "nt" else str(ctx.home)
+    if not contracts.is_abs_posix(home):
+        raise Fail("workspace_not_writable", f"the central folder cannot be used: {home} is not an absolute path "
+                   "written with \"/\" (on macOS and Linux, a \"\\\" in a folder name is not supported). Choose "
+                   "another folder with VIDEO_ANALYSIS_HOME, or with --home")
     st = environment.workspace_status(ctx.home, create=True)
     if not st["ok"]:
         raise Fail("workspace_not_writable", st["detail"])
@@ -330,7 +342,6 @@ class Status:
 def gather(ctx: Ctx, args) -> tuple[list[str], str | None, dict]:
     if args.request:
         ctx.request = Path(os.path.abspath(args.request))
-        ctx.consume = not (args.estimate or args.speaker_shots)  # any later failure renames it to request.error.md
         if args.inputs:
             raise Fail("invalid_usage", "use --request or direct inputs (INPUT…), not both")
         if args.objective or args.objective_file:
@@ -545,6 +556,10 @@ def discover_pairs(ctx: Ctx, args, entries: list[str]) -> list[dict]:
     prepare.py transcribes when it can (``transcription_gate``); ``missing`` then holds its candidates and the
     rename suggestion, for missing_vtt. --skip-missing skips those videos instead (no transcription)."""
     videos, problems = discover.expand_inputs(entries, recursive=args.recursive)
+    refused = [p["input"] for p in problems if p["reason"] == "backslash"]
+    if refused:   # macOS and Linux only: as_posix would write another path in every JSON
+        raise Fail("video_not_found", _BACKSLASH.format(what="video", paths="; ".join(refused)) + "; the .vtt "
+                   "subtitles need the same new name as the video", inputs=refused)
     if problems:
         detail = "; ".join(f"{p['input']} ({_REASONS.get(p['reason'], p['reason'])})" for p in problems)
         raise Fail("video_not_found", f"not found: {detail}. Check the path (in quotes, if it has spaces); "
@@ -559,6 +574,8 @@ def discover_pairs(ctx: Ctx, args, entries: list[str]) -> list[dict]:
         if len(hits) != 1:
             raise Fail("missing_vtt", f"--vtt points to a file that does not exist: {args.vtt}")
         explicit = hits[0]
+        if discover.has_backslash(explicit):
+            raise Fail("missing_vtt", _BACKSLASH.format(what="subtitle file", paths=str(explicit)))
     pairs, skipped, missing = discover.match_vtts(videos, explicit, skip_missing=args.skip_missing)
     if skipped:
         ctx.warnings.append("no subtitles with the same name, skipped by --skip-missing: " + "; ".join(p.name for p in skipped))
@@ -907,6 +924,9 @@ def run_prepare(ctx: Ctx, args) -> int:
     if args.run is not None and objective is None and not estimate:
         raise Fail("missing_objective", "--run needs --objective-file or --objective")
     ensure_home(ctx)
+    # the request counts as consumed only from here on, read and validated (its sections, its options and the
+    # central folder): any later failure renames it to request.error.md, an earlier one leaves it where it is
+    ctx.consume = ctx.request is not None and not (estimate or shots_mode)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     open_log(ctx, f"{ctx.mode}-{stamp}")
     ctx.log(f"prepare.py {va.VERSION} · mode {ctx.mode} · home {as_posix(ctx.home)} · argv {sys.argv[1:]}", echo=False)

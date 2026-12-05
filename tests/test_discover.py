@@ -94,6 +94,32 @@ def test_is_video_name():
     assert not D.is_video_name("a.vtt") and not D.is_video_name("mp4")
 
 
+def test_has_backslash_only_outside_windows():
+    """macOS and Linux take a backslash in a name; the skill writes every path with "/" only and cannot
+    name such a file. On Windows the backslash is a separator: nothing is refused there."""
+    assert D.has_backslash("/home/ana/videos/aula\\parte1.mp4", posix=True)
+    assert D.has_backslash("/home/ana/turma\\b/aula.mp4", posix=True)             # also in a folder above
+    assert not D.has_backslash("/home/ana/videos/aula parte1.mp4", posix=True)
+    assert not D.has_backslash("C:\\Users\\ana\\Videos\\aula.mp4", posix=False)
+    assert D.has_backslash("aula\\parte1.mp4") == (os.name != "nt")               # default: this system
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash is a path separator: no name can have one")
+def test_expand_refuses_a_backslash_in_the_path(tmp_path):
+    good = touch(tmp_path / "aulas" / "aula.mp4")
+    bad = touch(tmp_path / "aulas" / "aula\\parte1.mp4")
+    deep = touch(tmp_path / "turma\\b" / "aula.mp4")
+    vids, problems = D.expand_inputs([str(tmp_path / "aulas"), str(bad), str(deep)])
+    assert vids == [good]                                    # the others are reported, never renamed or rewritten
+    assert problems == [{"input": str(bad), "reason": "backslash"}, {"input": str(deep), "reason": "backslash"}]
+    vids, problems = D.expand_inputs([str(tmp_path / "aulas" / "*.mp4")])
+    assert vids == [good] and problems == [{"input": str(bad), "reason": "backslash"}]
+    vids, problems = D.expand_inputs([str(tmp_path / "turma\\b")])
+    assert vids == [] and problems == [{"input": str(deep), "reason": "backslash"}]
+    vids, problems = D.expand_inputs([str(bad)], posix=False)   # the rule of Windows: nothing is refused
+    assert vids == [bad] and problems == []
+
+
 # --- find_vtt -----------------------------------------------------------------------------------
 
 def test_find_vtt_exact_nfc_casefold(tree):
