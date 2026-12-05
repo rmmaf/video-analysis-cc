@@ -234,17 +234,34 @@ def test_workflow_copy_failure_is_missing(sandbox, tools_ok, monkeypatch, capsys
     assert out.splitlines()[-1] == "2 item(s) missing: run /video-analysis setup."   # the action and permissions
 
 
-def test_missing_tools_fail_the_check(sandbox, monkeypatch, capsys):
+# The install commands shown next to a missing tool or library, by sys.platform. Linux gets the ones of Windows.
+INSTALL_HINTS = {
+    "win32": ("(winget install --id Gyan.FFmpeg -e)", "(python -m pip install numpy Pillow)"),
+    "darwin": ("(brew install ffmpeg)",
+               "(brew install numpy pillow, or python3 -m pip install numpy Pillow with python.org's Python)"),
+    "linux": ("(winget install --id Gyan.FFmpeg -e)", "(python -m pip install numpy Pillow)"),
+}
+
+
+@pytest.mark.parametrize("platform", list(INSTALL_HINTS))
+def test_missing_tools_fail_the_check(sandbox, monkeypatch, capsys, platform):
     monkeypatch.setattr(environment, "tool_status", lambda name, timeout=15.0: {"id": name, "ok": False, "version": None,
                                                                              "path": None, "detail": f"{name} não está no PATH"})
     monkeypatch.setattr(environment, "module_status", lambda key: {"id": key, "ok": key == "numpy", "version": None,
                                                                 "detail": f"{key}?"})
-    code, out = run(capsys)
+    with monkeypatch.context() as m:     # the script picks the commands of the system when it is loaded
+        m.setattr(sys, "platform", platform)
+        cli = _load_cli()
+    code = cli.main([])
+    out = capsys.readouterr().out
     assert code == 1
-    for ident, step in (("ffmpeg", "1 (tools)"), ("ffprobe", "1 (tools)"), ("pillow", "2 (libraries)")):
+    ffmpeg, libraries = INSTALL_HINTS[platform]
+    for ident, step, hint in (("ffmpeg", "1 (tools)", ffmpeg), ("ffprobe", "1 (tools)", ffmpeg),
+                              ("pillow", "2 (libraries)", libraries)):
         line = next(l for l in out.splitlines() if f" {ident} " in l)
-        assert line.startswith("[MISSING]") and f"step {step}" in line
-    assert "winget install --id Gyan.FFmpeg -e" in out and "python -m pip install numpy Pillow" in out
+        assert line.startswith("[MISSING]") and f"step {step}" in line and f" {hint}  -> " in line
+    others = {hint for hints in INSTALL_HINTS.values() for hint in hints} - {ffmpeg, libraries}
+    assert not any(hint in out for hint in others)
     assert out.splitlines()[-1] == "4 item(s) missing: run /video-analysis setup."
 
 

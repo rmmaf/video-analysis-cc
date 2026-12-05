@@ -45,7 +45,10 @@ def font(size: int, mono: bool = False) -> ImageFont.ImageFont:
     for f in (MONO_FILES if mono else FONT_FILES):
         if os.path.exists(f):
             return ImageFont.truetype(f, size)
-    return ImageFont.load_default(size=size)
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:   # Pillow before 10.1: load_default() takes no size and gives one small bitmap font
+        return ImageFont.load_default()
 
 
 def synth_dir() -> Path:
@@ -269,7 +272,7 @@ def sc_typing():
         t = i / FPS
         n, typing = state(t)
         b = typed(n).copy()
-        cx = 88 + int(f.getlength(text[:n])) + 1
+        cx = 88 + int(d.textlength(text[:n], font=f)) + 1    # not f.getlength: Pillow 9.1's bitmap font has none
         if typing or int(t * 1000 / 530) % 2 == 0:
             rect(b, cx, 136, cx + 2, 164, (0, 0, 0))
         blit(b, ptr, 1100, 600)

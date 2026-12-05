@@ -1,7 +1,11 @@
 """va.sheets: contact sheets and the per-batch overview (spec section 6), on tiny Pillow JPEGs."""
-import pytest
-from PIL import Image
+import os
 
+import pytest
+from PIL import Image, ImageFont
+
+import va
+from va import sheets
 from va.batching import effective_batch_params
 from va.sheets import load_font, make_contact_sheet, make_overview, sample_evenly, sheet_layout, short_time
 
@@ -75,6 +79,110 @@ def test_missing_image_and_font_fallback(tmp_path):
     assert load_font("C:/nao/existe.ttf", 14) is not None
     with pytest.raises(ValueError):
         make_contact_sheet([], tmp_path / "x.jpg", ASPECT, P)
+
+
+# --- the label font --------------------------------------------------------------------------------
+
+@pytest.fixture
+def no_font_memory():
+    """load_font remembers its answers: a test that replaces the fonts starts and ends without them."""
+    load_font.cache_clear()
+    yield
+    load_font.cache_clear()
+
+
+@pytest.mark.parametrize("missing, broken, expected", [
+    ((), (), "consolas"),                                   # Windows
+    (("consolas",), (), "menlo"),                           # macOS
+    (("consolas", "menlo"), (), "dejavu"),                  # Linux: found by its name inside a font folder
+    (("consolas", "menlo", "dejavu"), (), "default"),       # no font at all: Pillow's own
+    ((), ("consolas",), "menlo"),                           # a file that does not load is passed over
+    (("menlo",), ("consolas",), "dejavu"),
+    ((), ("consolas", "menlo", "dejavu"), "default"),
+])
+def test_label_font_order(tmp_path, monkeypatch, no_font_memory, missing, broken, expected):
+    """Consolas, Menlo, DejaVu Sans Mono, then Pillow's own font: the first one that is there and loads."""
+    files = {"consolas": tmp_path / "Windows" / "Fonts" / "consola.ttf",
+             "menlo": tmp_path / "System" / "Library" / "Fonts" / "Menlo.ttc",
+             "dejavu": tmp_path / "share" / "fonts" / "truetype" / "dejavu" / "DejaVuSansMono.ttf"}
+    for name, file in files.items():
+        if name not in missing:
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"")
+    (tmp_path / "DejaVuSansMono.ttf").write_bytes(b"")      # in the current folder: never a font folder
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sheets, "SHEET_FONTS", [files["consolas"].as_posix(), files["menlo"].as_posix(),
+                                                "DejaVuSansMono.ttf"])
+    monkeypatch.setattr(sheets, "SHEET_FONT_DIRS", [(tmp_path / "no such folder").as_posix(),
+                                                    (tmp_path / "share" / "fonts").as_posix()])
+    names = {os.path.normpath(file): name for name, file in files.items()}
+    tried = []
+
+    def truetype(file, size):
+        name = names[os.path.normpath(file)]                 # KeyError: a file outside the three was tried
+        tried.append(name)
+        if name in broken:
+            raise OSError("unknown file format")
+        return name, size
+
+    monkeypatch.setattr(ImageFont, "truetype", truetype)
+    monkeypatch.setattr(ImageFont, "load_default", lambda size=None: ("default", size))
+    order = [name for name in files if name not in missing]
+    assert load_font(files["consolas"].as_posix(), 14) == (expected, 14)
+    assert list(dict.fromkeys(tried)) == (order[:order.index(expected) + 1] if expected in order else order)
+    # the "sheet_font" parameter comes before the three
+    own = tmp_path / "own.ttf"
+    own.write_bytes(b"")
+    names[os.path.normpath(own)] = "own"
+    assert load_font(own.as_posix(), 14) == ("own", 14)
+    assert load_font((tmp_path / "not there.ttf").as_posix(), 14) == (expected, 14)
+
+
+def test_default_font_before_pillow_10_1(tmp_path, monkeypatch, no_font_memory):
+    """Before Pillow 10.1 load_default() takes no size and gives one small bitmap font: without any of the
+    fonts, the sheets are labelled with it instead of failing."""
+    # the bitmap font itself where a newer Pillow still has it under another name
+    bitmap = getattr(ImageFont, "load_default_imagefont", ImageFont.load_default)
+    calls = []
+
+    def load_default():                                      # the signature of Pillow 9.1 to 10.0
+        calls.append("no size")
+        return bitmap()
+
+    monkeypatch.setattr(ImageFont, "load_default", load_default)
+    monkeypatch.setattr(sheets, "SHEET_FONTS", [])
+    params = {**P, "sheet_font": (tmp_path / "not there.ttf").as_posix()}
+    assert load_font(params["sheet_font"], params["sheet_font_px"]) is not None and calls == ["no size"]
+    paths = jpgs(tmp_path / "frames", [(200, 40, 40), (40, 40, 200)])
+    tiles = [{"path": p, "label": f"B{k + 1:03d} · 00:0{k}:54", "id": f"B{k + 1:03d}"} for k, p in enumerate(paths)]
+    out = make_overview(tiles, tmp_path / "overview.jpg", ASPECT, params)
+    assert out["n_tiles"] == 2 and out["missing"] == []
+    with Image.open(tmp_path / "overview.jpg") as im:
+        rgb = im.convert("RGB")
+        band = [rgb.getpixel((4 + x, 4 + 177 + y)) for x in range(0, 315, 3) for y in range(20)]
+        assert sum(1 for p in band if max(p) > 150) > 20     # the label was written
+
+
+def test_default_font_with_a_size_from_pillow_10_1(tmp_path, monkeypatch, no_font_memory):
+    monkeypatch.setattr(ImageFont, "load_default", lambda size=None: ("default", size))
+    monkeypatch.setattr(sheets, "SHEET_FONTS", [])
+    assert load_font((tmp_path / "not there.ttf").as_posix(), 14) == ("default", 14)
+
+
+def test_label_font_of_this_system(no_font_memory):
+    """The real files, not the stand-ins above: where this system has one of the three fonts, the labels use the
+    first of them (Consolas on Windows, Menlo on macOS, DejaVu Sans Mono on a Linux that has it installed)."""
+    families = ["Consolas", "Menlo", "DejaVu Sans Mono"]
+    assert [os.path.basename(f) for f in va.SHEET_FONTS] == ["consola.ttf", "Menlo.ttc", "DejaVuSansMono.ttf"]
+    assert P["sheet_font"] == va.SHEET_FONTS[0]
+    here = list(sheets._font_files(P["sheet_font"]))
+    font = load_font(P["sheet_font"], P["sheet_font_px"])
+    if here:
+        first = next(k for k, f in enumerate(va.SHEET_FONTS) if os.path.basename(f) == os.path.basename(here[0]))
+        assert isinstance(font, ImageFont.FreeTypeFont) and font.getname()[0] == families[first]
+        assert os.path.normpath(font.path) == os.path.normpath(here[0]) and font.size == P["sheet_font_px"]
+    else:   # none of the three: Pillow's own font
+        assert getattr(font, "path", None) is None or not isinstance(font.path, str)
 
 
 def test_long_labels_are_cut_to_the_tile(tmp_path):

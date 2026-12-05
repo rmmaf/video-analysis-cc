@@ -427,20 +427,38 @@ def test_camera_like_segment_degrades_to_heartbeat():
     assert an.camera_spans and an.camera_spans[0][1] - an.camera_spans[0][0] >= 100
 
 
-def _timer_frames(seconds, caret=True, size=13):
-    from PIL import Image, ImageDraw, ImageFont
-    try:
-        font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", size)
-    except OSError:
-        font = ImageFont.load_default(size=size)
+# The digits of the clock below, as the segments each one lights: a top, g middle, d bottom, f and b the upper
+# left and right, e and c the lower left and right.
+_SEGMENTS = {"0": "abcdef", "1": "bc", "2": "abdeg", "3": "abcdg", "4": "bcfg", "5": "acdfg", "6": "acdefg",
+             "7": "abc", "8": "abcdefg", "9": "abcdfg"}
+_SEGMENT_PX = {"a": (0, slice(1, 5)), "g": (3, slice(1, 5)), "d": (6, slice(1, 5)), "f": (slice(1, 3), 0),
+               "b": (slice(1, 3), 5), "e": (slice(4, 6), 0), "c": (slice(4, 6), 5)}
+
+
+def _timer_glyph(ch):
+    """A character of the clock, 6 px wide and 7 px tall: a seven-segment digit, or the colon."""
+    g = np.zeros((7, 6), bool)
+    if ch == ":":
+        g[2, 2:4] = g[4, 2:4] = True
+    else:
+        for seg in _SEGMENTS[ch]:
+            g[_SEGMENT_PX[seg]] = True
+    return g
+
+
+def _timer_frames(seconds, caret=True):
+    """A screen with a running HH:MM:SS clock in the top right corner and a blinking caret, 2 samples per
+    second. The clock is drawn here, a digit every 7 px, instead of with a font file: the frames are the same
+    on every system, one digit is smaller than the mouse pointer the engine ignores, and two digits that
+    change together are wider than it."""
     base = screen(3)
     out = []
     for k in range(int(seconds * 2)):
         t = 50 + k / 2
-        im = Image.fromarray(base.copy())
+        a = base.copy()
         s = int(t)
-        ImageDraw.Draw(im).text((560, 6), f"{s // 3600:02d}:{(s // 60) % 60:02d}:{s % 60:02d}", fill=0, font=font)
-        a = np.asarray(im).copy()
+        for i, ch in enumerate(f"{s // 3600:02d}:{(s // 60) % 60:02d}:{s % 60:02d}"):
+            a[8:15, 560 + 7 * i:566 + 7 * i][_timer_glyph(ch)] = 0
         if caret and int(t * 1000 / 530) % 2 == 0:
             a[200:212, 300:302] = 0
         out.append(a)

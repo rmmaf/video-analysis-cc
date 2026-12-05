@@ -7,6 +7,7 @@ approximate cue, overlapping cues of two speakers, a frame without speech and a 
 """
 import importlib.util
 import json
+import os
 import re
 import shutil
 import sys
@@ -25,6 +26,10 @@ _spec.loader.exec_module(check_run)
 
 IMAGE_LINE = re.compile(r"^(?:[A-Za-z]:/|//?(?!/))[^\n]*\.jpg(?: \(revisita de F\d{4,5}\))?$")   # every language
 PARAMS = {"max_frames": 4, "soft_min": 2, "tail_min_frames": 2, "tail_merge_max": 5}
+# The video and the subtitles of the fixture (never opened): absolute paths of the system the tests run on,
+# because the stage writes absolute paths.
+VIDEO = "C:/videos/Reunião de teste.mp4" if os.name == "nt" else "/home/ana/videos/Reunião de teste.mp4"
+VTT = VIDEO[:-len(".mp4")] + ".vtt"
 COLORS = {"F0001_000000.jpg": (200, 40, 40), "F0002_000011.jpg": (40, 200, 40), "F0003_000025.jpg": (40, 40, 200),
           "F0005_000041.jpg": (200, 200, 40), "F0007_000081.jpg": (40, 200, 200), "F0008_000096.jpg": (200, 40, 200)}
 
@@ -47,7 +52,7 @@ def make_fixture(root, language="pt"):
         Image.new("RGB", (160, 90), color).save(fdir / name, quality=90)
     frames = {
         "schema": "va.frames/1", "algo_version": "dedup-1.0",
-        "video": {"path": "C:/videos/Reunião de teste.mp4", "title": "Reunião de teste", "key": "reuniao-de-teste-1a2b3c4d",
+        "video": {"path": VIDEO, "title": "Reunião de teste", "key": "reuniao-de-teste-1a2b3c4d",
                   "duration_s": 120.0, "width": 1920, "height": 1080, "fps_avg": 16.0, "vfr": True, "codec": "h264"},
         "range": [0.0, 120.0], "sample_fps": 2.0, "n_samples": 240, "analysis_size": [640, 360],
         "output_size": [1568, 882], "frames_dir": fdir.as_posix(), "params": {},
@@ -66,7 +71,7 @@ def make_fixture(root, language="pt"):
     }
     cues = {
         "schema": "va.cues/1", "parser_version": "vtt-1.0",
-        "vtt": {"path": "C:/videos/Reunião de teste.vtt", "sha1": "0" * 40, "style": "whisperx", "language": language},
+        "vtt": {"path": VTT, "sha1": "0" * 40, "style": "whisperx", "language": language},
         "offset_s": 0.0, "stats": {},
         "speakers": [{"tag": "S1", "name": "Ana", "cues": 5, "talk_s": 27.6},
                      {"tag": "S2", "name": "SPEAKER_01", "cues": 3, "talk_s": 7.5}],
@@ -83,8 +88,7 @@ def make_fixture(root, language="pt"):
         ],
         "warnings": ["legenda: aviso de teste"],
     }
-    meta = {"title": "Reunião de teste", "video_path": "C:/videos/Reunião de teste.mp4",
-            "vtt_path": "C:/videos/Reunião de teste.vtt", "video_key": "reuniao-de-teste-1a2b3c4d",
+    meta = {"title": "Reunião de teste", "video_path": VIDEO, "vtt_path": VTT, "video_key": "reuniao-de-teste-1a2b3c4d",
             "frames_dir": fdir, "frames_json": fdir / "frames.json", "cues_json": root / "cues-9f8e7d6c" / "cues.json"}
     return frames, cues, meta, fdir, bdir
 
@@ -277,8 +281,8 @@ def test_summary_fields(tmp_path):
                        "fps_avg", "vfr", "output_size", "sample_fps", "n_samples", "n_frames", "n_unique",
                        "frames_per_min", "kinds", "n_cues", "n_speakers", "language", "cue_style", "n_batches",
                        "batches", "est_tokens", "paths", "warnings"]
-    assert (s["title"], s["video_path"], s["video_key"]) == ("Reunião de teste", "C:/videos/Reunião de teste.mp4",
-                                                             "reuniao-de-teste-1a2b3c4d")
+    assert (s["title"], s["video_path"], s["video_key"]) == ("Reunião de teste", VIDEO, "reuniao-de-teste-1a2b3c4d")
+    assert s["vtt_path"] == VTT
     assert (s["duration_s"], s["range"], s["resolution"], s["output_size"]) == (120.0, [0.0, 120.0], [1920, 1080], [1568, 882])
     assert (s["n_frames"], s["n_unique"], s["frames_per_min"], s["n_cues"], s["n_speakers"]) == (8, 6, 4.0, 9, 2)
     assert s["kinds"] == {"first": 1, "settled": 5, "motion": 1, "heartbeat": 0, "final": 1}

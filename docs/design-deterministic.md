@@ -500,7 +500,7 @@ Duração 00:09:04.5 · 153 falas · Falantes: S1 = SPEAKER_01 (78%) · S3 = SPE
 ### Contact sheet `sheet_NNN.jpg`
 
 - Columns: 5 if n ≤ 20, 6 if n ≤ 30, else 8. Tile width = floor((1600 − 4·(cols+1))/cols); tile height follows the source aspect; 4 px gaps.
-- A 20 px label band per tile: `F0041 02:54.5`, plus `M` (motion) or `=F0012` (revisit). Font: `C:/Windows/Fonts/consola.ttf` at 14 px, falling back to `ImageFont.load_default(size=14)`.
+- A 20 px label band per tile: `F0041 02:54.5`, plus `M` (motion) or `=F0012` (revisit). Font at 14 px: the first that loads of Consolas (`C:/Windows/Fonts/consola.ttf`, Windows), Menlo (`/System/Library/Fonts/Menlo.ttc`, macOS) and DejaVu Sans Mono (`DejaVuSansMono.ttf`, Linux: looked up by reading the usual font folders, such as `/usr/share/fonts`, with no external tool), then Pillow's default font. `ImageFont.load_default` takes a size only from Pillow 10.1 on; an older Pillow labels with its one small bitmap font.
 - Thumbnails: `Image.draft("RGB", (2tw, 2th))` then LANCZOS `thumbnail`.
 - Saved as JPEG q=80 with `optimize=True` (deterministic).
 - A 20-frame sheet is about 1560×780, which is ≈1,568 tokens.
@@ -575,7 +575,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 1. Always `python` or `sys.executable`; never `python3` (WindowsApps stub).
 2. First thing in every script: `sys.stdout/stderr.reconfigure(encoding="utf-8", errors="replace")`. Open every file with `encoding="utf-8"` and write with `newline="\n"`. Provide `--ascii` for consoles that re-decode stdout; PowerShell decodes native output with `[Console]::OutputEncoding`, so recommend running via the Bash tool.
 3. Use pathlib everywhere and subprocess with **argument lists** (never `shell=True` or string commands); ffmpeg receives the UTF-16 command line correctly. Never put source paths inside filter strings.
-4. Unicode-tolerant resolution: walk each path component; if the literal name doesn't exist, scan the folder for an entry whose NFC.casefold matches. This handles Mac NFD names, `’`, and accents. Glob only when `*` or `?` is present and the literal path is missing. `[KPI] …` names exist, so square brackets never trigger globbing.
+4. Unicode-tolerant resolution: walk each path component; if the literal name doesn't exist, scan the folder for an entry whose NFC.casefold matches. This handles Mac NFD names, `’`, and accents. A name that does exist still comes back as its folder lists it: APFS also opens a file typed in another case or normalization, and NTFS one typed in another case, and the typed spelling must not reach the titles and the JSON files. Glob only when `*` or `?` is present and the literal path is missing. `[KPI] …` names exist, so square brackets never trigger globbing.
 5. Same-basename VTT: scan the directory once and require an exact NFC.casefold stem match with a `.vtt` extension. On failure, list candidates in the same folder: stems that are a prefix of the video stem (like "Indicador KPI.vtt" next to "Indicador KPI-20260415_101233-Gravação de Reunião.mp4") plus `difflib` ratio ≥ 0.6. Print a `Rename-Item -LiteralPath '…' -NewName '…'` suggestion; never rename automatically.
 6. Never `os.kill(pid, 0)` on Windows: it calls TerminateProcess. Use heartbeat locks.
 7. ffmpeg options: `-nostdin` + `stdin=DEVNULL`; stderr to a file or a draining thread, never an undrained PIPE; `CREATE_NO_WINDOW`; kill children in `finally`; `-skip_frame:v` (not `-skip_frame`); `-map 0:v:N -an -sn -dn`.

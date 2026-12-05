@@ -223,7 +223,7 @@ BATCH_DEFAULTS = {
     "sheet_cols_upto30": 6,
     "sheet_cols_more": 8,
     "sheet_label_px": 20,
-    "sheet_font": "C:/Windows/Fonts/consola.ttf",
+    "sheet_font": "C:/Windows/Fonts/consola.ttf",   # tried first; SHEET_FONTS below when it is not there
     "sheet_font_px": 14,
     "sheet_jpeg_quality": 80,
     "overview_max_batches": 40,    # overview.jpg samples batches above this count
@@ -231,6 +231,14 @@ BATCH_DEFAULTS = {
     # overlap it (own batches stage over the whole-video cache, numbering restarts at 001)
     "range": None,
 }
+
+# The label font of the sheets is the first of these that loads, after the file in the "sheet_font"
+# parameter: Consolas (Windows), Menlo (macOS), DejaVu Sans Mono (Linux). A path is used when the file is
+# there; a bare file name is looked up in SHEET_FONT_DIRS and the folders inside them, by reading the
+# folders only (no fc-list or other tool). When none loads, the labels use Pillow's own font. These lists
+# are not in BATCH_DEFAULTS, whose values are hashed into the batches cache key.
+SHEET_FONTS = ["C:/Windows/Fonts/consola.ttf", "/System/Library/Fonts/Menlo.ttc", "DejaVuSansMono.ttf"]
+SHEET_FONT_DIRS = ["/usr/share/fonts", "/usr/local/share/fonts", "~/.local/share/fonts", "~/.fonts"]
 
 # --- webcam timeline (scripts/webcam_mask.py, in the DeepFace environment) -----------------
 
