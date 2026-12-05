@@ -5,11 +5,11 @@ default; its concrete path is the `home` of the `prepare.py` JSON) and its state
 `runs/<run_id>/status.json`. Its errors come out as `{"ok": false, "error": {"code", "detail"}}`, with exit
 code `2` (input), `3` (environment), `4` (a video failed), `130` (interrupted) or `1` (internal error);
 the table of the `error.code` values is in [`contracts.md`](contracts.md), section 2. An error in the
-prepare renames the request to `request.error.md` (`--estimate` does not touch it). The exception is an
-error found before any video is looked at, in the request itself, in an option or in the central folder:
-the request was not consumed and stays as `request.md`. The commands cited here
-are those of `SKILL.md`, with the same pre-approved prefix: `python` on Windows, `python3` on macOS and
-Linux.
+prepare renames the request file to `<name>.error.md` (`request-<…>.error.md`; `--estimate` does not touch
+it). The exception is an error found before any video is looked at, in the request itself, in an option,
+in the command or in the central folder: the request was not consumed and stays where it was. The commands
+cited here are those of `SKILL.md`, with the same pre-approved prefix (the script, then `--skill`):
+`python` on Windows, `python3` on macOS and Linux.
 
 ## Preparation (`prepare.py`)
 
@@ -37,8 +37,8 @@ Linux.
 - **What to do:** show the candidates and the suggested command (also in `missing_vtt`). Rename only after
   the user's "yes" (the answer `Usar a legenda existente` of the form in step 4 of `SKILL.md` is one), or let
   the user run it. Then repeat: if the error came from
-  the prepare, write the request again (the previous one became `request.error.md`); if it came from
-  `--estimate`, `request.md` is still there.
+  the prepare, write the request again (the previous one became `<name>.error.md`); if it came from
+  `--estimate`, the request file is still there.
   - Rename the `.vtt`, not the video: a renamed video gets another cache key and is extracted again.
   - In PowerShell, use `-LiteralPath`: with `-Path`, brackets in the name (`[KPI] …`) become wildcards.
   - In PowerShell, `’` and `‘` also close a single-quoted string: inside it, double them (`’’`).
@@ -79,8 +79,35 @@ Linux.
   without `:`), `missing_objective`, `invalid_option` (an unknown key or a value outside the accepted ones)
   or `invalid_usage` (command options that do not go together). The `detail` says which.
 - **What to do:** fix it and write the request again, in the format of [`contracts.md`](contracts.md),
-  section 1. An error found in the request itself did not consume it: `request.md` is still there, so read
-  it before the Write.
+  section 1. An error found in the request itself did not consume it: the request file is still there, so
+  read it before the Write. An `invalid_usage` that starts with `--skill:` is the next entry.
+
+### `--skill: … is not accepted`, or `--skill: --request takes only …` (exit code 2)
+
+- **Cause:** the command is not one that `SKILL.md` writes. With `--skill` right after the script (the
+  restricted mode, the only form the skill pre-approves), `prepare.py` accepts only the options of the
+  flow, each in full and once (`--request`, `--estimate`, `--speaker-shots`, `--resume` with its six
+  options, `--jobs`, `--quiet`, `--ascii`); `--request` must be the file that `check_environment.py --skill
+  --paths` named (`<home>/requests/request-<…>.md`, not a link, not a file elsewhere) and `--resume` a
+  run_id, not `latest` or a path. `--skill` anywhere but first is refused too. Nothing was created, moved
+  or deleted. The full list: [`contracts.md`](contracts.md), section 2.
+- **What to do:** write the command as in `SKILL.md`. For a new analysis, get a new request path with
+  `check_environment.py --skill --paths`. For a resume, give the run_id (the name of the run's folder).
+  What the restricted mode refuses (`--home`, `--json-out`, `--gc`, `--force`, videos on the command line,
+  the setup actions) runs without `--skill`, only when the person asked for it: Claude Code asks them
+  before it runs.
+
+### The central folder cannot be used (`workspace_not_writable`, exit code 3; `central-folder` `[MISSING]`)
+
+- **Cause:** `the central folder cannot be used: … is the user's folder …` (or `is a hidden folder of the
+  user's folder`, `is inside … the Library of the user's folder`, `is the skill's own folder`, `is Claude
+  Code's folder`, `has … inside it`, `is the root of a disk`). `VIDEO_ANALYSIS_HOME` (or `--home`) points at
+  a folder the skill must not use: it deletes whole folders in the central folder, and the setup lets
+  Claude Code read and edit everything under it without asking. The real path counts, so a link to such a
+  folder is refused too. Nothing was created, and the request stays where it was.
+- **What to do:** point `VIDEO_ANALYSIS_HOME` to a folder of its own, such as `~/video-analysis` (the
+  default, without the variable) or a folder on another disk, reopen Claude Code and run the setup's
+  verifier again (step 3 of the setup).
 
 ### ffmpeg, ffprobe, Python, numpy or Pillow missing or too old (exit code 3)
 
@@ -90,7 +117,7 @@ Linux.
   `workspace_not_writable` is the central folder without write access (step 3 of the setup), or, on macOS
   and Linux, a central folder with a `\` in its path, a path the skill cannot write with `/` only (the
   `detail` says so: choose another folder with `VIDEO_ANALYSIS_HOME`). It stops the call before any video
-  is looked at, and the request stays as `request.md`;
+  is looked at, and the request stays where it was (the entry above covers the folders the skill refuses);
   `incomplete_install` is the skill folder without the whole of `scripts/va`: reinstall the skill.
   `missing_dependency` starting with `webcam_timeline: on` is the DeepFace environment, which only `on`
   requires: step 8 of the setup creates it, or run without the option (`auto` goes on without it).
@@ -104,7 +131,7 @@ Linux.
   transcription of that video ("Local transcription", below).
 - **What to do:** say which video and why, in one sentence, and ask whether to go on with the others.
   Their run is ready: `run.json` written and `workflow_args` in the JSON (step 6 of `SKILL.md`, with that
-  JSON). The request became `request.error.md`, with a copy in the run folder.
+  JSON). The request file became `<name>.error.md`, with a copy in the run folder.
 
 ### Internal error (exit code 1)
 
@@ -127,12 +154,22 @@ Linux.
 - **What to do:** read `<run_dir>/prepare.json`, which has the same JSON. The `run_dir` is the first line
   of stderr (`run_dir: …`).
 
-### "File has not been read yet" when writing `request.md`
+### "File has not been read yet" when writing the request
 
-- **Cause:** a `request.md` was left over, for example after an `--estimate` not followed by the prepare,
-  or after a prepare that stopped before looking at any video (an invalid request or option, the central
-  folder).
-- **What to do:** read the file and write it again.
+- **Cause:** the request file already exists: written in step 3, then estimated (`--estimate` and
+  `--speaker-shots` leave it), or left after a prepare that stopped before looking at any video (an invalid
+  request or option, the central folder).
+- **What to do:** read the file and write it again, at the same path. A new analysis gets a new path from
+  `check_environment.py --skill --paths` instead: never the file of another analysis.
+
+### Warning `the request file … changed after it was read: it was left as it is`
+
+- **Cause:** the request file was written again while its prepare ran (an edit after step 5 started, by
+  this session or by hand). The prepare used the request as it read it at the start, keeps that content in
+  the run as `request.md`, and did not delete or rename the newer file.
+- **What to do:** nothing for this run. If the newer content is a request to run, run its prepare;
+  otherwise delete the file, or leave it: generated request files older than 7 days are deleted by the
+  next prepare.
 
 ### The prepare seems stuck right at the start
 
@@ -426,9 +463,9 @@ Linux.
 - **What to do:** `/video-analysis setup` and, afterwards, a reopened Claude Code. If it continues with the
   rules written, it is the spelling. On Windows, both forms (`~/…` and `//c/…`) stay until the first
   analysis shows which one works; on macOS and Linux, see the next entry. A central folder that no rule
-  can name (a network path such as `\\server\share\…` on Windows, `/` itself on macOS and Linux) gets
-  none, and `--apply-permissions` says so (`no permission rule can name …`): point `VIDEO_ANALYSIS_HOME`
-  to a folder on a local disk.
+  can name (a network path such as `\\server\share\…` on Windows) gets none, and `--apply-permissions`
+  says so (`no permission rule can name …`): point `VIDEO_ANALYSIS_HOME` to a folder on a local disk. Nor
+  does one the skill refuses ("The central folder cannot be used", above).
 
 ### Permission rules on macOS and Linux
 
@@ -443,11 +480,14 @@ Linux.
 
 ### Permission prompt for `prepare.py` itself or for the verifier
 
-- **Cause:** the command did not match the skill's pre-approval: PowerShell instead of Bash, `python3` on
-  Windows or `python` on macOS and Linux, another path, or the way `${CLAUDE_SKILL_DIR}` is substituted on
-  Windows.
+- **Cause:** the command did not match the skill's pre-approval: no `--skill` right after the script,
+  PowerShell instead of Bash, `python3` on Windows or `python` on macOS and Linux, another path, or the way
+  `${CLAUDE_SKILL_DIR}` is substituted on Windows. The four setup actions (`--install-agents`,
+  `--apply-permissions`, `--install-transcription`, `--install-deepface`) always ask: they run without
+  `--skill`, on purpose, so that the person confirms each one.
 - **What to do:** use the command exactly as in `SKILL.md`. If it still asks, the user approves it once,
-  with "don't ask again".
+  with "don't ask again" (never for the setup actions, or for a command without `--skill`, which the
+  restricted mode exists to keep out of the pre-approval).
 
 ### Agent type not found (`video-analysis-curator`, `video-analysis-analyst`)
 

@@ -11,6 +11,7 @@
   real subtitles are in tests/local/; .gitignore covers both.
 - ``isolate_home(monkeypatch, user)``: the one way to give a test its own user folder (HOME, USERPROFILE
   and the variables that move the skill's folders).
+- ``tree_snapshot(root)``: everything under a folder, to assert that a refused command changed nothing.
 - With VA_STRICT_SKIPS=1 (the CI sets it), a skip whose reason tests/strict_skips.py does not declare
   fails the run.
 """
@@ -100,6 +101,24 @@ def isolate_home(monkeypatch, user: Path) -> Path:
     for name in ("VIDEO_ANALYSIS_HOME", "VA_CLAUDE_HOME", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(name, raising=False)
     return user
+
+
+def tree_snapshot(root: Path) -> dict:
+    """Every folder, file and link under ``root``, by its path relative to it: a file with its bytes and the
+    time it was last written, a link with its target. Two snapshots are equal only if nothing was created,
+    moved, deleted or written in between."""
+    out: dict = {}
+    for folder, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = Path(folder) / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                out[rel] = ("link", os.readlink(path))
+            elif path.is_dir():
+                out[rel] = ("folder",)
+            else:
+                out[rel] = ("file", path.read_bytes(), path.stat().st_mtime_ns)
+    return out
 
 
 def load_local_fixtures(path: Path = FIXTURES_LOCAL_JSON) -> dict:

@@ -7,16 +7,20 @@ on macOS and `/home/<user>/...` on Linux. The examples use the Windows form, and
 `C:/Users/<user>/video-analysis` stands for the central folder (`<home>`): `~/video-analysis` by default
 (on Windows, `~` is `C:\Users\<user>`), or the folder in `VIDEO_ANALYSIS_HOME`. Its concrete path is the
 `home` that `prepare.py` and `check_environment.py --json` print; `check_environment.py --paths` prints
-only `{"home", "claude_home"}`, without checking anything. `~` comes from `USERPROFILE` on Windows and
-from `HOME` on macOS and Linux, as in Claude Code. `claude_home` is the Claude Code folder: the one in
-`VA_CLAUDE_HOME` (for tests), else the one in `CLAUDE_CONFIG_DIR` (Claude Code's own variable), else
-`~/.claude`.
+only `{"home", "claude_home", "request"}` (`request`: section 1), without checking anything. `~` comes
+from `USERPROFILE` on Windows and from `HOME` on macOS and Linux, as in Claude Code. `claude_home` is the
+Claude Code folder: the one in `VA_CLAUDE_HOME` (for tests), else the one in `CLAUDE_CONFIG_DIR` (Claude
+Code's own variable), else `~/.claude`.
 
 ## 1. `request.md`
 
-The main agent writes it with Write to `<home>/requests/request.md` (by default
-`C:/Users/<user>/video-analysis/requests/request.md`). Nothing goes
-through the shell: a path with spaces and an objective with quotes or colons need no escaping.
+The main agent writes it with Write to the `request` path that `check_environment.py --skill --paths`
+printed for this analysis: `<home>/requests/request-<UTC yyyymmddThhmmssZ>-<6 hex>.md`, such as
+`C:/Users/<user>/video-analysis/requests/request-20261006T153012Z-0a1b2c.md`. Each call gives a new name
+(the 6 hexadecimal digits are random), so two sessions, or two analyses in one, never write the same
+file. Nothing goes through the shell: a path with spaces and an objective with quotes or colons need no
+escaping. Outside the restricted mode (section 2), for manual use, any request file works, the fixed
+`requests/request.md` included.
 
 ```markdown
 # videos
@@ -61,34 +65,71 @@ max_batches: 2
 | `ignore_timeline` | path of a JSON file of regions per span of the video ([`parameters.md`](parameters.md)); one line per file, one file per video | none | `--ignore-timeline` | `ignorar_linha_do_tempo` |
 | `webcam_timeline` | `auto`, `on`, `off`: the webcam timeline `prepare.py` makes with DeepFace ([`parameters.md`](parameters.md), "Region over time") | `auto` | `--webcam-timeline` | `linha_do_tempo_webcam` |
 
-**Old names.** The names of the earlier version still work. In the request: `pedidos/pedido.md`, the
+**Old names.** The names of the earlier version still work, outside the restricted mode. In the request:
+`pedidos/pedido.md` (read and never moved, as any request outside `<home>/requests`), the
 sections `# objetivo` and `# opcoes`, the keys of the "old key" column and the values `todos`, `plano` and
 `lotes`. On the command line: `--pedido`, the same keys as options (`--papeis`, `--max-lotes`,
 `--esforco-analista`, `--curadoria plano|lotes`…), `--estimar`, `--forcar` and `--retomar ultimo`. Write the
 new names.
 
-**Consumption.** On success, the request is moved to `runs/<run_id>/request.md`; on error, renamed to
-`requests/request.error.md` (a request named `pedido.md` becomes `pedido.erro.md`, as before), replacing the
-previous one, and the next Write needs no Read. On exit code 4 (one video failed, the others form a run), a
-copy also goes to the run. `--estimate` does not consume it: the next Write needs a Read first. Neither
-does a prepare that stops before any video is looked at: the request counts as consumed only after it was
-read and validated, so an error in its sections or options (`invalid_request`, `missing_objective`,
-`invalid_option`), in the command line (`invalid_usage`) or in the central folder
-(`workspace_not_writable`) leaves `request.md` as it is. An error that only the videos can show, such
-as a `range` that starts after the end of the video, comes later and renames it. An option
+**Consumption.** `prepare.py` reads the request file once and keeps its bytes and their SHA-256. On
+success, the run gets `runs/<run_id>/request.md`, written from those bytes, and the request file is
+deleted; on error, the file is renamed next to it with `.error` before the extension
+(`request-<…>.error.md`; `request.md` becomes `request.error.md` and `pedido.md` becomes `pedido.erro.md`,
+as before), replacing an older one, and the next Write needs no Read. On exit code 4 (one video failed,
+the others form a run), the run also gets the copy. The file is deleted or renamed only while it holds the
+bytes that were read: one that changed in the meantime is left as it is, with the warning `the request
+file … changed after it was read: it was left as it is` (the run used, and keeps, what was read). Only a
+file directly inside `<home>/requests`, by its real path, is ever deleted or renamed; any other is read
+and left where it is. `--estimate` and `--speaker-shots` do not consume it: the file stays, and the next
+Write needs a Read first. Neither does a prepare that stops before any video is looked at: the request
+counts as consumed only after it was read and validated, so an error in its sections or options
+(`invalid_request`, `missing_objective`, `invalid_option`), in the command line (`invalid_usage`) or in
+the central folder (`workspace_not_writable`) leaves the file as it is. An error that only the videos can
+show, such as a `range` that starts after the end of the video, comes later and renames it. An option
 given on the command line prevails over the one in the request.
+
+What `requests/` keeps, then: the request of an analysis between its estimate and its prepare, or after
+an error found before any video was looked at, and a `<name>.error.md` after a later error. Every
+estimate and prepare deletes the generated files (`request-<…>.md` and `request-<…>.error.md`, regular
+files directly in `requests/`) last written more than 7 days ago, except its own request; it touches no
+other name.
 
 ## 2. The `prepare.py` command line used by the skill
 
 ```bash
-python "<skill>/scripts/prepare.py" --request "C:/Users/<user>/video-analysis/requests/request.md" --estimate
-python "<skill>/scripts/prepare.py" --request "C:/Users/<user>/video-analysis/requests/request.md"
-python "<skill>/scripts/prepare.py" --request "C:/Users/<user>/video-analysis/requests/request.md" --speaker-shots [v1,v3]
-python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles agents|inline] [--max-batches N] [--curation plan|batches]
+python "<skill>/scripts/prepare.py" --skill --request "<request>" --estimate
+python "<skill>/scripts/prepare.py" --skill --request "<request>"
+python "<skill>/scripts/prepare.py" --skill --request "<request>" --speaker-shots [v1,v3]
+python "<skill>/scripts/prepare.py" --skill --resume <run_id> [--roles agents|inline] [--max-batches N] [--curation plan|batches]
 ```
 
-- `<skill>` is `${CLAUDE_SKILL_DIR}`. Always through the Bash tool: `python` on Windows (never `python3`,
-  the Microsoft Store shortcut there), `python3` on macOS and Linux.
+- `<skill>` is `${CLAUDE_SKILL_DIR}`; `<request>`, the path of section 1. Always through the Bash tool:
+  `python` on Windows (never `python3`, the Microsoft Store shortcut there), `python3` on macOS and Linux.
+- **The restricted mode, `--skill`.** `SKILL.md` pre-approves (`allowed-tools`) only the commands that
+  start with the script and `--skill`, so `--skill` must be the first argument, written in full; anywhere
+  else, or abbreviated, it is an `invalid_usage` error. With it, `prepare.py` accepts only `--request`,
+  `--estimate`, `--speaker-shots`, `--resume` with `--roles`, `--max-batches`, `--parallel`,
+  `--analyst-effort`, `--curator-effort` and `--curation` (these six only with `--resume`), `--jobs`,
+  `--quiet` and `--ascii`, with their Portuguese names (`--pedido`, `--estimar`, `--retomar`, `--papeis`…),
+  each written in full and once, its value in the next argument or after `=` and never starting with `-`.
+  Anything else is refused before anything is created, moved or deleted, with exit code 2, `invalid_usage`
+  and a `detail` that starts with `--skill:`: `--home`, `--json-out`, `--objective-file`, `--objective`, a
+  video on the command line, `--gc`, `--force`, `--ignore-agent-limit`, `--debug`, the other request
+  options (they go in the request), the parameters of manual use, an abbreviation, `--`. `--request` must
+  be, by its real path, a regular file directly inside `<home>/requests` with a generated name (section
+  1), not a link; `--resume` takes only a run_id (`<YYYYMMDD-HHMMSS>-<slug>`), never `latest` or a path.
+  Every other use works without `--skill`, and Claude Code then asks the person before running it.
+- `check_environment.py --skill` accepts only `--json` and `--paths`, each once and in full. The four
+  actions (`--install-agents`, `--apply-permissions`, `--install-transcription`, `--install-deepface`),
+  `--home` and `--claude-home` are refused with exit code 2 (an error on stderr, no JSON), so an action is
+  always a command of its own that Claude Code asks about. `--paths` exits 0; when the central folder
+  cannot be used (section 7), `request` is null, `error` gives the reason, and the exit code is 1.
+- What stays out of the skill's hands: the shell resolves `$(…)`, backquotes, variables and redirections
+  (`>`, `>>`, `2>`) before Python starts, so the restricted mode never sees them, and a rule that ends in
+  `*` matches them as plain text. Whether Claude Code asks about them inside a pre-approved command is up to
+  Claude Code, not to the skill. `SKILL.md` never writes them: the paths and the objective go in the
+  request file, which no shell reads.
 - Subtitle rule: the `.vtt` has the same name as the video, in the same folder. `--vtt "<path>"` points to
   another one (only with 1 video); `--skip-missing` skips, in a folder, the videos without subtitles
   (without transcribing them). A video without subtitles is transcribed on the machine (below), except
@@ -98,11 +139,11 @@ python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles ag
   `--curator-effort` and `--curation`; an option not given keeps the value stored in the run (`--curation`
   of a run older than the option: `batches`). It refuses `--request` (or `--pedido`), inputs, `--estimate` and
   `--force`.
-- Manual use, outside the skill: direct inputs (`<videos…> --objective-file <md> | --objective "…"
-  [--run [NAME]]`; without an objective, it only warms the cache, without a run), `--gc [DAYS]` (default 30)
-  and the parameters of [`parameters.md`](parameters.md); a path option may start with `~/`, also in
-  quotes. General: `--home FOLDER` (default `VIDEO_ANALYSIS_HOME` or `~/video-analysis`), `--jobs N`
-  (videos in parallel, default 2),
+- Manual use, outside the skill and without `--skill`: direct inputs (`<videos…> --objective-file <md> |
+  --objective "…" [--run [NAME]]`; without an objective, it only warms the cache, without a run),
+  `--gc [DAYS]` (default 30) and the parameters of [`parameters.md`](parameters.md); a path option may
+  start with `~/`, also in quotes. General: `--home FOLDER` (default `VIDEO_ANALYSIS_HOME` or
+  `~/video-analysis`), `--jobs N` (videos in parallel, default 2),
   `--force[=all|cues|frames|batches]` (redoes the stage and the following ones), `--ignore-agent-limit` (accepts more
   than 800 agents, but the Workflow refuses them anyway), `--recursive`, `--json-out FILE`, `--ascii`,
   `--quiet`, `--debug`. The request options also exist as command-line options (`--roles`, `--max-batches`,
@@ -455,11 +496,19 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   runs/<YYYYMMDD-HHMMSS>-<slug>/        request.md, objective.md, run.json, prepare.json, status.json, relatorio.md (combined)
     v<N>/                               ledger.md, relatorio.md, prompts/batch_NNN.md, reports/batch_NNN.md,
                                         legenda.vtt (a copy of the subtitles the skill transcribed, made or reused by this run)
-  requests/                             request.md (temporary), request.error.md
+  requests/                             request-<UTC stamp>-<6 hex>.md (one per analysis, temporary), <name>.error.md
   roles/                                copy of the roles for inline mode
   logs/  debug/  tmp/
 ```
 
+- The central folder is never the root of a disk, the user folder or a folder above it, a hidden folder
+  directly inside the user folder (`~/.ssh`, `~/.aws`, `~/.config`…; on Windows also `AppData`) or
+  `~/Library`, or a folder under one of these, the skill's folder or Claude Code's folder (the one of
+  `claude_home`, and the one in `CLAUDE_CONFIG_DIR`), a folder inside them or above them, nor, on macOS and
+  Linux, a path with a `\` in a folder name. Their real paths count, so a link to one is refused too.
+  `prepare.py` refuses it in every mode, before creating anything (exit code 3, `workspace_not_writable`,
+  `the central folder cannot be used: …`), and `check_environment.py` gives `central-folder` and
+  `permissions` as `[MISSING]`, with no permission rule written or suggested.
 - `request.md` in the run: a run older than the rename has `pedido.md` instead (and, in `run.json`, the
   key `pedido` instead of `request`). Nothing reads either one; the resume uses only `run.json`.
 - `v<N>`: the video's `vid` (`v1`, `v2`…, in the order of the inputs). A video that fails in the prepare

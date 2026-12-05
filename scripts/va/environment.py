@@ -2,7 +2,9 @@
 DL-13; plan, "Permissions and setup").
 
 - Runtime: Python >= 3.10, ffmpeg and ffprobe on PATH, numpy and Pillow importable.
-- Workspace: the central folder and its subfolders exist (created on demand) and accept writes.
+- Workspace: the central folder is one the skill may use (``workspace_refusal``: not the root of a disk,
+  the user's folder, a hidden folder of it, the skill's folder or Claude Code's), and it and its subfolders
+  exist (created on demand) and accept writes.
 - Permissions: ``<claude home>/settings.json`` allow rules cover Read, Edit and Write for the
   workspace. Accepted spellings: ``Tool(~/video-analysis/**)`` and the absolute one, which is
   ``Tool(//c/Users/x/video-analysis/**)`` on Windows and ``Tool(//data/video-analysis/**)`` on macOS and
@@ -48,7 +50,7 @@ import urllib.request
 from pathlib import Path
 
 from . import TRANSCRIBE_DEFAULTS, WEBCAM_DEFAULTS, WHISPER_MODELS, WORKSPACE_DIRS
-from .common import as_posix, atomic_write_bytes
+from .common import as_posix, atomic_write_bytes, path_id
 
 __all__ = [
     "CLAUDE_CONFIG_ENV", "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError",
@@ -56,7 +58,7 @@ __all__ = [
     "agents_status", "claude_home", "deepface_env_dir", "deepface_python", "deepface_status", "install_agents",
     "install_deepface", "install_workflow", "merge_permissions",
     "module_status", "permissions_status", "python_status", "role_files", "runtime_problems",
-    "tool_status", "user_home", "workflow_source", "workflow_status", "workspace_rules",
+    "tool_status", "user_home", "workflow_source", "workflow_status", "workspace_refusal", "workspace_rules",
     "workspace_status", "yunet_weights",
     "TORCH_BACKEND_ENV", "WHISPERX_ENV", "diarization_status", "find_uv", "install_transcription", "login_command",
     "nltk_dir", "nvidia_info", "platform_supported", "prepare_punkt", "punkt_complete", "torch_backend",
@@ -160,9 +162,122 @@ def runtime_problems(need: tuple[str, ...] = ("ffmpeg", "ffprobe", "numpy", "pil
     return out
 
 
-def workspace_status(home: str | os.PathLike, create: bool = True) -> dict:
-    """The central folder and its subfolders exist (created when ``create``) and accept writes."""
+SKILL_DIR = Path(__file__).resolve().parent.parent.parent   # scripts/va/environment.py -> the skill's folder
+
+
+def _above(path: str) -> list[str]:
+    """``path`` and every folder above it, up to the root of its disk."""
+    out = [path]
+    while os.path.dirname(out[-1]) != out[-1]:
+        out.append(os.path.dirname(out[-1]))
+    return out
+
+
+def _account_home() -> str | None:
+    """The folder the system's user database gives this account (macOS and Linux; None on Windows). HOME may
+    point somewhere else (a sandbox, a test), and the keys under the account's own folder are no less the
+    user's for that."""
+    try:
+        import pwd   # here, not at the top: Windows has no such module
+        return pwd.getpwuid(os.getuid()).pw_dir or None
+    except (ImportError, KeyError, OSError):
+        return None
+
+
+def _hidden(folder: str) -> bool:
+    """A name that starts with "." or, on Windows, a folder with the hidden attribute (AppData, where the
+    Startup folder and the programs' settings are)."""
+    if os.path.basename(folder).startswith("."):
+        return True
+    try:
+        return bool(getattr(os.stat(folder), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_HIDDEN)
+    except (OSError, ValueError):
+        return False
+
+
+def _refused_place(real: str, chomes: list) -> str | None:
+    """The rule of ``workspace_refusal`` that ``real``, a real path, breaks; None when it breaks none."""
+    chain = _above(real)
+    ids = [path_id(p) for p in chain]
+    if len(chain) == 1:
+        return "is the root of a disk"
+    homes = [os.path.realpath(user_home())]
+    account = _account_home()
+    if account and path_id(os.path.realpath(account)) != path_id(homes[0]):
+        homes.append(os.path.realpath(account))
+    for uhome in homes:
+        if ids[0] in [path_id(p) for p in _above(uhome)]:
+            return f"is the user's folder ({as_posix(uhome)}) or a folder above it"
+        if path_id(uhome) not in ids:
+            continue
+        top = chain[ids.index(path_id(uhome)) - 1]   # the folder directly inside the user's folder
+        kind = ("a hidden folder of the user's folder, where other programs keep their settings and keys"
+                if _hidden(top) else
+                "the Library of the user's folder, where macOS and its applications keep their data"
+                if path_id(top) == path_id(os.path.join(uhome, "Library")) else None)
+        if kind:
+            return f"is {kind}" if top == real else f"is inside {as_posix(top)}, {kind}"
+    for label, folder in [("the skill's own folder", SKILL_DIR)] + [("Claude Code's folder", c) for c in chomes]:
+        folder = os.path.realpath(os.fspath(folder))
+        if path_id(folder) in ids:
+            return f"is {label} ({as_posix(folder)}) or a folder inside it"
+        if ids[0] in [path_id(p) for p in _above(folder)]:
+            return f"has {label} ({as_posix(folder)}) inside it"
+    return None
+
+
+def workspace_refusal(home: str | os.PathLike, chome: str | os.PathLike | None = None) -> str | None:
+    """Why ``home`` cannot be the central folder, or None when it can. One rule for prepare.py and
+    check_environment.py, in every mode and before anything is created: the skill deletes and replaces whole
+    folders of its cache there, and the setup lets Claude Code read and edit everything under it without
+    asking. Refused:
+
+    - a path the contract cannot write (outside Windows, one with a "\\" in a folder name);
+    - the root of a disk;
+    - the user's folder, or a folder above it;
+    - a hidden folder directly inside the user's folder (``~/.ssh``, ``~/.aws``, ``~/.config``...; on
+      Windows also one with the hidden attribute, ``AppData``) or ``~/Library``, and anything under them.
+      The user's folder is ``user_home()`` and, on macOS and Linux,
+      also the one of the system's user database, which a HOME pointing elsewhere does not move;
+    - the skill's own folder and Claude Code's folder, with anything inside them, and a folder above one of
+      them, whose permission rules would cover it. Claude Code's folder is the one of ``claude_home()``,
+      ``chome`` when given (the checker's --claude-home) and the one in CLAUDE_CONFIG_DIR, which stays Claude
+      Code's own when VA_CLAUDE_HOME points the skill elsewhere.
+
+    What counts is the real path (a link to one of these folders is refused like the folder), and one
+    folder is told from another by the file system (``path_id``), not by the spelling."""
+    from . import contracts   # here, not at the top: only this check needs it
+
+    home = os.path.abspath(os.fspath(home))
+    shown = as_posix(home) if os.name == "nt" else home
+    if not contracts.is_abs_posix(shown):
+        # outside Windows a backslash belongs to a name: as_posix would turn it into "/", and every path in
+        # the JSON would point to another folder
+        why = 'is not an absolute path written with "/" (on macOS and Linux, a "\\" in a folder name is not supported)'
+    else:
+        try:
+            real = os.path.realpath(home)
+            config = os.environ.get(CLAUDE_CONFIG_ENV, "").strip().strip('"').strip()
+            why = _refused_place(real, [claude_home()] + ([chome] if chome is not None else [])
+                                 + ([os.path.expanduser(config)] if config else []))
+        except (OSError, ValueError) as exc:   # a name the system cannot even look up
+            real, why = home, f"is not a path this system accepts ({exc})"
+        if why and os.path.normcase(real) != os.path.normcase(home):
+            shown += f" (which is {as_posix(real)})"
+    if not why:
+        return None
+    return (f"the central folder cannot be used: {shown} {why}. Choose another folder with VIDEO_ANALYSIS_HOME, "
+            "or with --home")
+
+
+def workspace_status(home: str | os.PathLike, create: bool = True, chome: str | os.PathLike | None = None) -> dict:
+    """The central folder may be the one given (``workspace_refusal``; a refused one comes back with
+    ``"refused": True`` and nothing is created), and it and its subfolders exist (created when ``create``)
+    and accept writes."""
     home = Path(home)
+    refused = workspace_refusal(home, chome)
+    if refused:
+        return {"id": "central-folder", "ok": False, "refused": True, "detail": refused}
     try:
         if create:
             for sub in WORKSPACE_DIRS.values():

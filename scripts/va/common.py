@@ -42,6 +42,7 @@ __all__ = [
     "nfc_casefold",
     "parse_time",
     "parse_time_ms",
+    "path_id",
     "read_json",
     "resolve_unicode_path",
     "resolve_unicode_paths",
@@ -533,6 +534,22 @@ def as_posix(p: str | os.PathLike) -> str:
     """Path -> string with forward slashes ("C:\\\\a\\\\b" -> "C:/a/b"). No filesystem access,
     no normalization: pass an absolute path to get an absolute result."""
     return os.fspath(p).replace("\\", "/")
+
+
+def path_id(path: str | os.PathLike) -> tuple[int, int] | str:
+    """What tells whether two paths are one file or folder. For a path that exists, the file system's
+    own identity (device and file number): the letter case, the Unicode form of an accent, a Windows
+    short name or a second mount of the same disk do not make two folders of one. For a path that does
+    not exist, its text, case-folded where the file system usually ignores the case (Windows, macOS).
+    A link counts as what it leads to."""
+    try:
+        st = os.stat(path)
+        if st.st_ino:   # 0 on a file system without file numbers: the text then
+            return (st.st_dev, st.st_ino)
+    except (OSError, ValueError):
+        pass
+    text = unicodedata.normalize("NFC", os.path.normcase(os.fspath(path)))
+    return text.casefold() if sys.platform in ("win32", "darwin") else text
 
 
 def workspace_home(cli_value: str | os.PathLike | None = None) -> Path:

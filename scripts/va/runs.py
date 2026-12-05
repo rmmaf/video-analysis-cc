@@ -17,24 +17,34 @@ contract items 1-4; design-agentic DL-2, DL-5, DL-6, DL-11, DL-12).
   final report is never ``report.md`` (Claude Code blocks subagents from writing report.md, summary.md
   and findings.md); a legacy ``report.md`` of an older run still counts as the final (``_settle_final``).
 - ``build_workflow_args``: the v1 object the Workflow script validates.
-- ``consume_request``: success -> ``<run_dir>/request.md``; failure -> ``request.error.md``
-  (``pedido.erro.md`` for a request still named ``pedido.md``), replacing an older one, so the next
-  Write of the request never needs a Read first.
+- ``new_request_path``: one request file per call, ``requests/request-<UTC stamp>-<6 hex>.md``, so two
+  sessions never write the same file. ``load_request`` reads it once and ``settle_request`` ends it:
+  the run's copy (``<run_dir>/request.md``) is written from the bytes that were read, and the file itself
+  is deleted (success) or renamed to ``<name>.error.md`` (failure) only if it is directly inside
+  ``<home>/requests`` and still holds those bytes. ``prune_requests`` deletes the generated ones older
+  than 7 days.
+- ``consume_request``: the move of before ``settle_request`` (success -> ``<run_dir>/request.md``;
+  failure -> ``request.error.md``, or ``pedido.erro.md`` for a request still named ``pedido.md``), kept
+  for scripts that import it.
+- ``check_run_names``: the fields of run.json that a resume turns into paths are plain names.
 - ``parse_pedido``, ``read_pedido`` and ``consume_pedido``: the names of before the rename, kept with
   the same parameters for scripts that import them.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import secrets
 import shutil
 import time
 import unicodedata
 from pathlib import Path
 from typing import Any
 
-from . import EFFORT_LEVELS, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS
-from .common import as_posix, fmt_hms, ms_to_s, parse_time_ms, read_json, resolve_unicode_paths, slugify
+from . import EFFORT_LEVELS, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS, WORKSPACE_DIRS
+from .common import (as_posix, atomic_write_bytes, fmt_hms, ms_to_s, parse_time_ms, path_id, read_json,
+                     resolve_unicode_paths, slugify)
 
 __all__ = [
     "FINAL_MD", "LEGACY_FINAL_MD", "OPTION_KEYS", "OPTION_NAMES", "REQUEST_MD", "RunError", "build_workflow_args",
@@ -42,6 +52,8 @@ __all__ = [
     "objective_markdown", "parse_range", "parse_request", "read_request", "resume_combined", "resume_video",
     "run_slug",
     "scaffold_video",
+    "REQUEST_MAX_AGE_DAYS", "check_run_names", "in_requests", "is_generated_request", "is_run_id", "load_request",
+    "new_request_path", "prune_requests", "settle_request",
     "unique_slugs", "workflow_options", "parse_regions", "parse_timelines", "parse_trecho", "parse_speakers",
     "timeline_spans", "fold",
     "consume_pedido", "parse_pedido", "read_pedido",
@@ -151,7 +163,10 @@ def parse_request(text: str) -> dict:
     return {"videos": videos, "objective": objective, "options": options}
 
 
-def read_request(path: str | os.PathLike) -> dict:
+def load_request(path: str | os.PathLike) -> tuple[dict, bytes, str]:
+    """The parsed request, the bytes it was read from and their SHA-256, from a single read of the file:
+    ``settle_request`` writes the run's copy from these bytes and touches the file only while it still
+    has this hash."""
     p = Path(path)
     try:
         raw = p.read_bytes()
@@ -163,7 +178,11 @@ def read_request(path: str | os.PathLike) -> dict:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode("cp1252", errors="replace")
-    return parse_request(text)
+    return parse_request(text), raw, hashlib.sha256(raw).hexdigest()
+
+
+def read_request(path: str | os.PathLike) -> dict:
+    return load_request(path)[0]
 
 
 # --- options --------------------------------------------------------------------------------------
@@ -514,13 +533,95 @@ def copy_roles(skill_dir: str | os.PathLike, roles_dir: str | os.PathLike) -> li
     return names
 
 
-# --- request consumption ----------------------------------------------------------------------------
+# --- request files ----------------------------------------------------------------------------------
+
+# One request file per call (check_environment.py --paths gives a new name each time): two sessions, or
+# two analyses in one, never write the same file. "request-<UTC yyyymmddThhmmssZ>-<6 hex>.md"; the same
+# name with ".error" before the extension is one whose prepare failed.
+_GENERATED_RE = re.compile(r"request-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}(\.error)?\.md")
+REQUEST_MAX_AGE_DAYS = 7    # generated request files older than this are deleted by the next prepare
+
+
+def new_request_path(home: str | os.PathLike, now: float | None = None) -> Path:
+    """A request path of its own for one call, in ``<home>/requests``. Nothing is created."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() if now is None else now))
+    return Path(home) / WORKSPACE_DIRS["requests"] / f"request-{stamp}-{secrets.token_hex(3)}.md"
+
+
+def is_generated_request(name: str) -> bool:
+    """``name`` (a file name, not a path) is one of ``new_request_path``."""
+    m = _GENERATED_RE.fullmatch(name)
+    return bool(m) and not m.group(1)
+
+
+def in_requests(home: str | os.PathLike, path: str | os.PathLike) -> bool:
+    """``path`` is, by its real path, directly inside ``<home>/requests``: neither a link nor a ".." leads
+    it somewhere else. Only such a request is ever renamed or deleted."""
+    real = os.path.realpath(path)
+    folder = os.path.realpath(Path(home) / WORKSPACE_DIRS["requests"])
+    return path_id(os.path.dirname(real)) == path_id(folder)
+
+
+def prune_requests(home: str | os.PathLike, keep: str | os.PathLike | None = None, now: float | None = None) -> list[str]:
+    """Delete the generated request files (also the ``.error.md`` ones) last written more than
+    ``REQUEST_MAX_AGE_DAYS`` ago: only regular files, only names of the generated pattern, only directly
+    inside ``<home>/requests``. ``keep`` (the request of this call) stays. Returns the names deleted; a
+    file that cannot be deleted is skipped."""
+    folder = Path(home) / WORKSPACE_DIRS["requests"]
+    cutoff = (time.time() if now is None else now) - REQUEST_MAX_AGE_DAYS * 86400.0
+    spare = os.path.basename(os.fspath(keep)) if keep is not None else None
+    removed = []
+    try:
+        entries = sorted(os.scandir(folder), key=lambda e: e.name)
+    except OSError:
+        return removed
+    for e in entries:
+        try:
+            if (_GENERATED_RE.fullmatch(e.name) and e.name != spare and e.is_file(follow_symlinks=False)
+                    and e.stat(follow_symlinks=False).st_mtime < cutoff):
+                os.unlink(e.path)
+                removed.append(e.name)
+        except OSError:
+            continue
+    return removed
+
 
 def _move(src: Path, dst: Path) -> None:
     try:
         os.replace(src, dst)
     except OSError:
         shutil.move(str(src), str(dst))
+
+
+def settle_request(request: str | os.PathLike, data: bytes, sha256: str, run_dir: str | os.PathLike | None, ok: bool,
+                   copy_to_run: bool = False, owned: bool = True) -> str | None:
+    """The end of a request that prepare.py read (``data`` and ``sha256``, from ``load_request``) and that
+    counted as consumed. The run's copy, ``<run_dir>/request.md``, is written from ``data`` on success and,
+    with ``copy_to_run``, on a failure that left a usable run. The file itself is touched only when it is
+    ``owned`` (``in_requests``) and still has that hash: deleted on success, renamed to ``<stem>.error<ext>``
+    next to it on failure (``pedido.erro.md`` for one still named ``pedido.md``), replacing an older one.
+    Returns a warning when the file was left where it is against that rule (it changed after it was read,
+    or the system refused), else None."""
+    src = Path(request)
+    copied = run_dir is not None and (ok or copy_to_run)
+    if copied:
+        atomic_write_bytes(Path(run_dir) / REQUEST_MD, data)
+    if not owned:
+        return None
+    try:
+        if hashlib.sha256(src.read_bytes()).hexdigest() != sha256:
+            return (f"the request file {as_posix(src)} changed after it was read: it was left as it is (this "
+                    "call used the earlier content" + (", kept in the run folder as request.md)" if copied else ")"))
+        if ok:
+            src.unlink()
+        else:
+            tag = ".erro" if src.stem.casefold() == LEGACY_REQUEST_STEM else ".error"
+            _move(src, src.with_name(f"{src.stem}{tag}{src.suffix or '.md'}"))
+    except FileNotFoundError:
+        return None   # gone already: nothing left to settle
+    except OSError as exc:
+        return f"the request file {as_posix(src)} was left as it is: {exc}"
+    return None
 
 
 def consume_request(request: str | os.PathLike, run_dir: str | os.PathLike | None, ok: bool,
@@ -561,6 +662,29 @@ def consume_pedido(pedido: str | os.PathLike, run_dir: str | os.PathLike | None,
 # --- resume (DL-11) -----------------------------------------------------------------------------------
 
 _LATEST = {"ultimo", "ultima", "latest", "last", "recente", "mais_recente"}
+_RUN_ID_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9][a-z0-9-]*")   # new_run: <YYYYMMDD-HHMMSS>-<slug>, never a path
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")          # one plain file name: no separator, no ".."
+
+
+def is_run_id(ref: str) -> bool:
+    """``ref`` has the shape of a whole run_id (``new_run``): not ``latest``, not a prefix, not a path."""
+    return bool(_RUN_ID_RE.fullmatch(str(ref)))
+
+
+def check_run_names(videos: list, old_videos: list) -> None:
+    """run.json is a file of the central folder, which anything allowed to write there can change, and a
+    resume turns some of its fields into paths it deletes and writes: the video's cache folder
+    (``video_key``), its stage folders (``keys``), its progress file (``vid``) and its folder in the run
+    (the last name of ``out_dir``). Each one must be a plain name, so that none leads out of the folder it
+    belongs to. Raises ValueError (prepare.py: ``inconsistent_run``)."""
+    for v, ov in zip(videos, old_videos):
+        names = {"video_key": v["video_key"], "out_dir": Path(str(ov["out_dir"])).name,
+                 **{f"keys.{stage}": key for stage, key in dict(v["keys"]).items()}}
+        if v.get("vid") is not None:
+            names["vid"] = v["vid"]
+        for field, name in names.items():
+            if not (isinstance(name, str) and _NAME_RE.fullmatch(name)):
+                raise ValueError(f"{field} is not a plain name: {name!r}")
 
 
 def _run_ok(d: Path) -> bool:

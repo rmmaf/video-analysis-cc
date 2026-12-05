@@ -4,7 +4,8 @@ Read-only, except with the four action options, which the setup runs after the p
 
     python check_environment.py                          # full check
     python check_environment.py --json                   # same thing, in machine format
-    python check_environment.py --paths                  # only {"home", "claude_home"} in JSON: no check, nothing created
+    python check_environment.py --paths                  # only {"home", "claude_home", "request"} in JSON: no check, nothing created
+    python check_environment.py --skill [--json|--paths] # the restricted mode, the one SKILL.md pre-approves: nothing else is accepted
     python check_environment.py --install-agents         # copies the 2 roles to ~/.claude/agents and the workflow to ~/.claude/workflows
     python check_environment.py --apply-permissions      # backup of settings.json and merge of the 6 Read/Edit/Write rules
     python check_environment.py --install-transcription  # the WhisperX environment of the videos without subtitles (GBs)
@@ -14,6 +15,20 @@ Read-only, except with the four action options, which the setup runs after the p
 
 On macOS the command is ``python3``. The names of before the rename still work: verificar_ambiente.py (it
 runs this file), --instalar-agentes and --aplicar-permissoes.
+
+--skill must be the first argument. With it only --json and --paths are accepted: the four actions, --home
+and --claude-home are refused (exit code 2). SKILL.md pre-approves only the commands that start with it, so
+from Claude Code an action is always a command of its own, for which Claude Code asks the person first.
+
+--paths also prints "request": a request path of its own for this call, <home>/requests/request-<UTC
+date>T<time>Z-<6 hex>.md (the skill writes the request there and passes it to prepare.py --skill --request).
+
+The central folder is refused, here and in prepare.py (va.environment.workspace_refusal), when it is the root
+of a disk, the user's folder or a folder above it, a hidden folder directly inside the user's folder
+(~/.ssh, ~/.aws, ~/.config...) or ~/Library, the skill's own folder or Claude Code's, or a folder inside or
+above one of these two; and, on macOS and Linux, when a folder name in its path has a "\\". central-folder
+and permissions then come out [MISSING], --apply-permissions writes nothing, and --paths prints "request":
+null with the reason under "error" (exit code 1).
 
 Items: python (3.10+), ffmpeg, ffprobe, numpy, pillow, central-folder, permissions and transcription come
 out [OK] or [MISSING]; agents and workflow come out [OK] or [WARN] (without the copies, the skill runs in
@@ -38,8 +53,9 @@ downloaded again). Then DeepFace runs a detection, always; if it fails, deepface
 dependencies and the detection runs again. The environment takes about 350 MB on disk, and pip can take
 several minutes.
 
-Exit code 0 = ready (a warning does not count), 1 = something is missing. A Python older than 3.10 cannot
-run the checks: with any option, the output is then the python line alone, as [MISSING], and the exit code 1.
+Exit code 0 = ready (a warning does not count), 1 = something is missing, 2 = arguments not accepted. A
+Python older than 3.10 cannot run the checks: with any option, the output is then the python line alone, as
+[MISSING], and the exit code 1.
 """
 import sys
 
@@ -59,8 +75,10 @@ if va.old_python():     # before any other import of the skill: what follows (th
     print(va.old_python())
     sys.exit(1)
 
-from va import environment  # noqa: E402
+from va import environment, runs  # noqa: E402
 from va.common import as_posix, setup_console, workspace_home  # noqa: E402
+
+SKILL_OPTIONS = ("--json", "--paths")   # all that the restricted mode (--skill first) accepts
 
 STEPS = {
     "python": "1-tools", "ffmpeg": "1-tools", "ffprobe": "1-tools",
@@ -125,8 +143,11 @@ def action_install_workflow(chome: Path) -> dict:
 
 
 def action_permissions(home: Path, chome: Path) -> dict:
-    rules = environment.workspace_rules(home)
     target = chome / "settings.json"
+    refused = environment.workspace_refusal(home, chome)
+    if refused:     # never a rule for the user's folder, ~/.ssh, the skill's folder...: the same rule as prepare.py
+        return item("apply-permissions", "missing", f"nothing was written to {as_posix(target)}: {refused}", rules=[])
+    rules = environment.workspace_rules(home)
     if not rules:   # an empty merge would read as "the rules were already in" while the prompts go on
         perm = environment.permissions_status(home, chome)
         if perm["ok"]:
@@ -245,14 +266,17 @@ def checks(home: Path, chome: Path) -> list[dict]:
         st = environment.module_status(name)
         hint = "" if st["ok"] else HINT_LIBS
         items.append(item(name, "ok" if st["ok"] else "missing", st["detail"] + hint))
-    ws = environment.workspace_status(home, create=True)
+    ws = environment.workspace_status(home, create=True, chome=chome)
     items.append(item("central-folder", "ok" if ws["ok"] else "missing", ws["detail"]))
     perm = environment.permissions_status(home, chome)
-    rules = environment.workspace_rules(home)
+    refused = bool(ws.get("refused"))   # a folder the skill must not use gets no rule, and none is suggested
+    rules = [] if refused else environment.workspace_rules(home)
     detail = perm["detail"]
-    if not perm["ok"] and not perm["blocked"] and rules:
+    if refused:
+        detail = "not checked: the central folder cannot be used (central-folder, above)"
+    elif not perm["ok"] and not perm["blocked"] and rules:
         detail += " (--apply-permissions merges: " + ", ".join(rules) + ")"
-    items.append(item("permissions", "ok" if perm["ok"] else "missing", detail, rules=rules,
+    items.append(item("permissions", "ok" if perm["ok"] and not refused else "missing", detail, rules=rules,
                       covered=perm["covered"], blocked=perm["blocked"]))
     ag = environment.agents_status(SKILL, chome)
     det = ag["detail"] if ag["current"] else ag["detail"] + " (--install-agents copies them; without them the skill runs in inline mode)"
@@ -268,13 +292,17 @@ def checks(home: Path, chome: Path) -> list[dict]:
     return items
 
 
-def main(argv: list[str] | None = None) -> int:
-    setup_console()
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--skill", action="store_true",
+                    help="the restricted mode, the one SKILL.md pre-approves: it must be the first argument, and "
+                         "only --json and --paths are accepted with it (the action options, --home and "
+                         "--claude-home are refused)")
     ap.add_argument("--json", action="store_true", help="output in JSON")
     ap.add_argument("--paths", action="store_true",
-                    help="only print the resolved central folder and Claude Code folder, in JSON, and exit 0: "
-                         "no check (no DeepFace detection) and nothing created; the action options are refused")
+                    help="only print, in JSON, the resolved central folder and Claude Code folder and a new "
+                         "request path for this call: no check (no DeepFace detection) and nothing created; the "
+                         "action options are refused")
     ap.add_argument("--install-agents", "--instalar-agentes", dest="install_agents", action="store_true",
                     help="copies the 2 roles to <claude home>/agents and the workflow to <claude home>/workflows")
     ap.add_argument("--apply-permissions", "--aplicar-permissoes", dest="apply_permissions", action="store_true",
@@ -287,14 +315,43 @@ def main(argv: list[str] | None = None) -> int:
                          "deepface==0.0.104, YuNet weights; about 350 MB)")
     ap.add_argument("--home", help="central folder (default: VIDEO_ANALYSIS_HOME or %%USERPROFILE%%\\video-analysis)")
     ap.add_argument("--claude-home", help="Claude Code folder (default: VA_CLAUDE_HOME, CLAUDE_CONFIG_DIR or %%USERPROFILE%%\\.claude)")
+    return ap
+
+
+def parse_args(ap: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespace:
+    """The parsed command line. With --skill first, the restricted mode: every other argument must be,
+    letter by letter, one of SKILL_OPTIONS, at most once (checked here, before argparse, which would also
+    take an abbreviation such as --apply-p). Anywhere else, or abbreviated, --skill is an error: a command
+    that only looks pre-approved must not run. A refusal exits with 2, before anything is read or written."""
+    if argv[:1] == ["--skill"]:
+        bad = [t for t in argv[1:] if t not in SKILL_OPTIONS] or [t for t in SKILL_OPTIONS if argv.count(t) > 1]
+        if bad:
+            ap.error(f"--skill accepts only {' and '.join(SKILL_OPTIONS)}, each once: {bad[0]!r} is refused. The "
+                     "setup actions (--install-agents, --apply-permissions, --install-transcription, "
+                     "--install-deepface) and the other options run without --skill, where Claude Code asks "
+                     "the person for permission first")
     a = ap.parse_args(argv)
+    if a.skill and argv[:1] != ["--skill"]:
+        ap.error("--skill must be the first argument, written in full")
+    return a
+
+
+def main(argv: list[str] | None = None) -> int:
+    setup_console()
+    ap = build_parser()
+    a = parse_args(ap, list(sys.argv[1:] if argv is None else argv))
     home = workspace_home(a.home)
     chome = environment.claude_home(a.claude_home)
     if a.paths:
         if a.install_agents or a.apply_permissions or a.install_deepface or a.install_transcription:
             ap.error("--paths only prints the folders: run the action options without it")
-        print(json.dumps({"home": as_posix(home), "claude_home": as_posix(chome)}, ensure_ascii=False))
-        return 0
+        refused = environment.workspace_refusal(home, chome)
+        out = {"home": as_posix(home), "claude_home": as_posix(chome),
+               "request": None if refused else as_posix(runs.new_request_path(home))}
+        if refused:   # the skill stops here, before writing a request there
+            out["error"] = refused
+        print(json.dumps(out, ensure_ascii=False))
+        return 1 if refused else 0
 
     actions = []
     if a.install_agents:
