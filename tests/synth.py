@@ -11,7 +11,8 @@ sensor noise), instead of lavfi testsrc2, which is mostly static and not camera-
 
     python tests/synth.py OUT_DIR [scenario ...]        # render for manual inspection
 
-Videos are cached per SCENARIO_VERSION under %TEMP%/va-synth-v<N> (or env VA_SYNTH_DIR).
+Videos are cached per SCENARIO_VERSION under %TEMP%/va-synth-v<N> (or env VA_SYNTH_DIR, where a
+video of another version is rendered again).
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 
-SCENARIO_VERSION = 5
+SCENARIO_VERSION = 6
 W, H, FPS = 1280, 720, 30
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -657,9 +658,10 @@ def render(name: str, out_dir: str | os.PathLike | None = None, *, crf: int = 28
     ref_npy = out / f"{tag}.ref.npy"
     if not force and mp4.exists() and tj.exists():
         truth = json.loads(tj.read_text(encoding="utf-8"))
-        if ref_npy.exists():
-            truth["reference"] = np.load(ref_npy)
-        return mp4, truth
+        if truth.get("version") == SCENARIO_VERSION:    # VA_SYNTH_DIR also holds what older scenarios left
+            if ref_npy.exists():
+                truth["reference"] = np.load(ref_npy)
+            return mp4, truth
     dur, frame_fn, truth = SCENARIOS[name]()
     ref = truth.pop("reference", None)
     n = int(round(dur * FPS))

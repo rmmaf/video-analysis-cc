@@ -1,6 +1,6 @@
 # video-analysis
 
-[![tests](https://github.com/rmmaf/video-analysis-skill/actions/workflows/tests.yml/badge.svg)](https://github.com/rmmaf/video-analysis-skill/actions/workflows/tests.yml)
+[![tests](https://github.com/rmmaf/video-analysis-cc/actions/workflows/tests.yml/badge.svg)](https://github.com/rmmaf/video-analysis-cc/actions/workflows/tests.yml)
 
 A Claude Code skill that analyses videos frame by frame against the subtitles: screen recordings, recorded
 meetings (Teams, Zoom) and lectures with slides. You give an objective, such as "list the decisions and
@@ -123,13 +123,13 @@ The setup gives the commands for the system it runs on ([`setup.md`](setup.md), 
 1. Clone the repository into the Claude Code skills folder. The folder must be named `video-analysis`:
 
    ```bash
-   git clone https://github.com/rmmaf/video-analysis-skill.git ~/.claude/skills/video-analysis
+   git clone https://github.com/rmmaf/video-analysis-cc.git ~/.claude/skills/video-analysis
    ```
 
    On Windows, in PowerShell:
 
    ```powershell
-   git clone https://github.com/rmmaf/video-analysis-skill.git "$env:USERPROFILE\.claude\skills\video-analysis"
+   git clone https://github.com/rmmaf/video-analysis-cc.git "$env:USERPROFILE\.claude\skills\video-analysis"
    ```
 
 2. In Claude Code, run the setup:
@@ -454,9 +454,8 @@ Symptoms, causes and fixes, including permissions, agents, Workflow and the setu
   token, key, connection string, CPF, phone number or personal e-mail. They record only that the data
   appeared, in which frame and at what time.
 - The real meeting excerpts used in the tests are kept out of git by `.gitignore`: the subtitles in
-  `tests/data/vtt/`, except the synthetic `edge_cases.vtt`, and the aligned transcript in
-  `docs/prior-art/qa_1405/`. They exist only on the original machine; the rule is in
-  [`tests/data/vtt/README.md`](tests/data/vtt/README.md).
+  `tests/data/vtt/`, except the synthetic `edge_cases.vtt`. They exist only on the original machine; the
+  rule is in [`tests/data/vtt/README.md`](tests/data/vtt/README.md).
 - `.gitattributes` turns off line-ending conversion for the `.vtt` files, which the tests read byte by byte.
 
 ## Known limitations
@@ -560,7 +559,7 @@ video-analysis/
 │   │                        prepare.py runs it before the extraction
 │   └── va/                  extraction, deduplication, subtitles, alignment, batches, cache and runs
 ├── reference/               contracts, parameters, troubleshooting, the procedure without Workflow and the speaker-count prompt
-├── docs/                    plan, specifications and the earlier prototype (prior-art)
+├── docs/                    plan and specifications
 ├── tests/                   pytest, synthetic videos, the optional workflow harness and test data
 └── .github/workflows/       tests.yml, the CI: pytest on Windows, macOS and Ubuntu
 ```

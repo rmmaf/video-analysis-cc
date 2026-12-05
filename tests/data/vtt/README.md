@@ -33,7 +33,7 @@ The file starts with a UTF-8 BOM and uses LF line endings. The last three cues s
 
 NOTE, STYLE and REGION blocks are skipped. One NOTE block sits between cues.
 
-The table applies the rules of `docs/design-deterministico.md` section 4 in order: read, blocks, payload, times, order, merges, repairs. It is guidance for the parser tests; the parser package owns the final semantics.
+The table applies the rules of `docs/design-deterministic.md` section 4 in order: read, blocks, payload, times, order, merges, repairs. It is guidance for the parser tests; the parser package owns the final semantics.
 
 | # | Timing line in the file | Expected cue | Rule exercised |
 |---|---|---|---|

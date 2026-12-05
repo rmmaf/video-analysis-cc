@@ -6,5 +6,3 @@ __pycache__/
 # Excerpts of the user's real meetings: they stay on this machine only (see tests/data/vtt/README.md)
 tests/data/vtt/*.vtt
 !tests/data/vtt/edge_cases.vtt
-docs/prior-art/qa_1405/alinhamento.jsonl
-docs/prior-art/qa_1405/janelas.json
