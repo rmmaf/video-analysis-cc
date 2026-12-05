@@ -43,8 +43,8 @@ from pathlib import Path
 from typing import Any
 
 from . import EFFORT_LEVELS, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS, WORKSPACE_DIRS
-from .common import (as_posix, atomic_write_bytes, fmt_hms, is_appledouble, ms_to_s, parse_time_ms, path_id, read_json,
-                     resolve_unicode_paths, slugify)
+from .common import (as_posix, atomic_write_bytes, fmt_hms, is_appledouble, ms_to_s, one_line, parse_time_ms, path_id,
+                     read_json, resolve_unicode_paths, slugify)
 
 __all__ = [
     "FINAL_MD", "LEGACY_FINAL_MD", "OPTION_KEYS", "OPTION_NAMES", "REQUEST_MD", "RunError", "build_workflow_args",
@@ -501,13 +501,15 @@ def scaffold_video(out_dir: str | os.PathLike) -> Path:
 
 
 def objective_markdown(objective: str, options: list[str], videos: list[str]) -> str:
-    """objective.md (DL-5): ``# Objetivo (literal)`` exactly as given, ``# Opções``, ``# Vídeos``."""
+    """objective.md (DL-5): ``# Objetivo (literal)`` exactly as given, ``# Opções``, ``# Vídeos``.
+    An option or a video is one item on one line (``one_line``): they carry titles, file names and
+    paths, and a line break in one of those would start a line that passes for a section or an item."""
     lines = objective.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     while lines and not lines[0].strip():
         lines = lines[1:]
     body = "\n".join(lines).rstrip()
-    opt = "\n".join(f"- {o}" for o in options) or "- (padrões)"
-    vids = "\n".join(f"- {v}" for v in videos)
+    opt = "\n".join(f"- {one_line(o)}" for o in options) or "- (padrões)"
+    vids = "\n".join(f"- {one_line(v)}" for v in videos)
     return f"# Objetivo (literal)\n\n{body}\n\n# Opções\n\n{opt}\n\n# Vídeos\n\n{vids}\n"
 
 

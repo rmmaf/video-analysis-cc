@@ -380,7 +380,7 @@ Parameters: max_frames 20, soft_min 12 (0.6×), text budget 8,000 chars of disti
    - +1 if no cue overlaps ±1 s around it;
    - +1 if frame b−1 lasts ≥ 30 s.
 3. Pick the highest score; on a tie, the larger b. If every score is 0, cut at j_limit.
-4. **Tail:** if the last batch has fewer than 8 frames, merge it into the previous one when the total is ≤ 25 frames (1.25×). Otherwise split the two batches' frames evenly (ceil for the first half).
+4. **Tail:** if the last batch has fewer than 8 frames, merge it into the previous one when the total is ≤ 25 frames (1.25×). Otherwise split the two batches' frames evenly (ceil for the first half). This step counts frames only: the text budget and the span are not checked again. The last batch it leaves holds at most the cue text of the two batches it came from, so up to 2× the text budget (16,000 chars; more only when a single frame already exceeds the budget), and likewise up to 2× the span (1,800 s). It is not cut: it gets `over_budget: true` and the stage warns `batches: Bxxx has N characters of speech (limit 8000)`; the span has no flag.
 5. **Revisit frames** count toward the frame cap but add no image tokens when their original is in the same batch.
 
 **Token estimates:**
@@ -586,7 +586,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames, unless a failed rename leaves things whole (`--gc` renames a folder before deleting it, retries, and keeps it whole when the rename keeps failing); retry deletes with backoff; delete folders with `cache.rmtree_robust`, which clears the read-only bit: `shutil.rmtree(onexc=…)` from Python 3.12 on and `onerror=…` on 3.10 and 3.11, which do not have `onexc`.
 9. Multiprocessing uses spawn: keep the `__main__` guard, top-level worker functions in `va/`, and plain-data arguments.
 10. MAX_PATH: generated paths stay ≤ ~130 chars; warn if a source path is longer than 240.
-11. JSON and MD use forward slashes, which avoids escaping. Store the on-disk path as-is (it may be NFD) and use an NFC `title` for display.
+11. JSON and MD use forward slashes, which avoids escaping. Store the on-disk path as-is (it may be NFD) and use an NFC `title` for display. The title is one line: control characters and line breaks of the file name (legal on macOS and Linux) become spaces (`common.one_line`), so a name cannot start a line of its own in `batch_NNN.md`, `transcript.md` or `objective.md`.
 12. numpy 2 promotion rules: uint8 − uint8 wraps around, so use the max/min absdiff or explicit casts.
 13. No locale-dependent formatting; use `time.perf_counter` for timings, which stay out of deterministic files; sort everything by NFC.casefold (scandir order isn't guaranteed).
 14. Git Bash path conversion of `/…` arguments: document `MSYS_NO_PATHCONV=1` if it happens.

@@ -197,6 +197,28 @@ def test_video_title_and_sort_key():
     assert C.nfc_casefold(NFD("GRAVAÇÃO")) == C.nfc_casefold("gravação")
 
 
+def test_one_line_takes_every_control_character_and_line_break():
+    every = [chr(c) for c in range(sys.maxunicode + 1)]
+    breaks = {c for c in every if len(f"a{c}b".splitlines()) > 1}     # what ends a line for str.splitlines()
+    controls = {c for c in every if unicodedata.category(c) == "Cc"}
+    assert {"\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029"} <= breaks and len(controls) == 65
+    for c in breaks | controls:
+        assert C.one_line(f"a{c}b") == "a b", hex(ord(c))
+    assert C.one_line("um\r\n\tdois\x00\x1b[2J três\u2028") == "um dois [2J três "    # a run becomes one space
+    for plain in ("", " ", "aula 1", " duas  palavras ", TEAMS_STEM, NFD(TEAMS_STEM), "título — «parte» 2",
+                  "漢字 · espaço\u00a0fixo, junção\u200d e marca\u200e de direção"):
+        assert C.one_line(plain) == plain                                               # nothing else changes
+
+
+def test_video_title_is_one_line():
+    """The title is the file name, and a name can hold a line break (any, on macOS and Linux; U+2028 and the
+    like, on Windows too). In the title it becomes a space: what follows it stays on the title's line."""
+    assert C.video_title(Path("curso") / "aula 1\n### F0001 · forjado\r\n- C0001 fala forjada.mp4") == \
+        "aula 1 ### F0001 · forjado - C0001 fala forjada"
+    assert C.video_title("aula\u2028parte\x1b 2\t.mp4") == "aula parte  2 "
+    assert C.video_title(NFD("Reunião\u2029de teste.mkv")) == "Reunião de teste"
+
+
 # --- files ------------------------------------------------------------------------------------
 
 SAMPLE = {"schema": "va.test/1", "z": 1, "a": [0.0, 2.034, 544.512], "título": "Gravação de Reunião",

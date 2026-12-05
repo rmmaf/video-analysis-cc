@@ -27,7 +27,7 @@ from typing import Any
 from . import NAMES, RENDER_VERSION, SCHEMA_IDS
 from .align import align, frames_in_range
 from .batching import batch_cues, effective_batch_params, image_tokens, plan_batches, text_tokens
-from .common import as_posix, batch_filename, batch_id, fmt_hms, ms_to_s, s_to_ms, write_json, write_text
+from .common import as_posix, batch_filename, batch_id, fmt_hms, ms_to_s, one_line, s_to_ms, write_json, write_text
 from .contracts import FRAME_KINDS
 from .sheets import make_contact_sheet, make_overview, short_time
 
@@ -161,7 +161,8 @@ class _Ctx:
         self.L = LABELS[self.lang]
         video = frames.get("video") or {}
         self.video = video
-        self.title = meta.get("title") or video.get("title") or ""
+        # a file name: on one line here too, for a ``meta`` that video_title did not clean (--resume of an older run)
+        self.title = one_line(str(meta.get("title") or video.get("title") or ""))
         self.duration_ms = s_to_ms(video.get("duration_s") or (frames.get("range") or [0.0, 0.0])[1] or 0.0)
         self.output_size = frames.get("output_size") or []
         frames_dir = _abs_posix(meta.get("frames_dir") or frames.get("frames_dir"))

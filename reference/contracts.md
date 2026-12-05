@@ -380,6 +380,10 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   The same path never appears twice in a batch. `batch_images[n-1]` = number of image lines.
 - **`Falantes:`** lists only who speaks in the batch. **`Folha de contato:`** (in English, `Contact sheet:`)
   is the curator's contact sheet; the analyst does not open it and it never counts as an image.
+- **`Vídeo:`** (in English, `Video:`) starts with the title: the video's file name without the extension,
+  on one line. A control character or a line break in the name (legal on macOS and Linux) becomes a space,
+  so the name never starts a line of its own; the same title is in `videos[].title`, in `transcript.md`
+  and in `objective.md`.
 - Cues: `≈` = approximate time; `(cont.)` = began before the batch; `↳ C0141` = already printed above;
   `- (sem fala)`. `tests/check_run.py` checks this format (`lote.formato`).
 

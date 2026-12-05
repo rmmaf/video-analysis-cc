@@ -41,6 +41,7 @@ __all__ = [
     "is_appledouble",
     "ms_to_s",
     "nfc_casefold",
+    "one_line",
     "parse_time",
     "parse_time_ms",
     "path_id",
@@ -374,9 +375,24 @@ def batch_filename(kind: str, n: int) -> str:
     return NAMES[kind].format(NNN=f"{n:03d}")
 
 
+# Control characters (category Cc: line feed, carriage return, tab, NUL, ESC, NEL...) plus the Unicode line
+# and paragraph separators. Every character that str.splitlines() takes for the end of a line is one of them.
+_CONTROL_RUN_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+
+def one_line(text: str) -> str:
+    """``text`` on one line: each run of control characters and line breaks becomes one space.
+
+    For a text that comes from outside (a file name: on macOS and Linux it can hold a line break)
+    and goes into a file the agents read, where a line of its own would pass for one of ours
+    (a frame header, a section). Nothing else changes: a text without such characters comes
+    back as it is."""
+    return _CONTROL_RUN_RE.sub(" ", text)
+
+
 def video_title(path: str | os.PathLike) -> str:
-    """Display title: the file stem in NFC (the on-disk name may be NFD)."""
-    return unicodedata.normalize("NFC", Path(path).stem)
+    """Display title: the file stem in NFC (the on-disk name may be NFD), on one line (``one_line``)."""
+    return one_line(unicodedata.normalize("NFC", Path(path).stem))
 
 
 def nfc_casefold(text: str) -> str:

@@ -5,7 +5,9 @@
                         [--cache-stream] [--hot-mode windowed|off|global] [--home PATH] [--json-out PATH]
 
 - The gray analysis stream (pass A) is decoded once; with --cache-stream it is kept as a memmap in
-  <workspace>/debug/calib/ and reused by later sweeps and by explain.py.
+  <workspace>/debug/calib/ and reused by later sweeps and by explain.py. It is kept under the video's
+  cache key (slug + fingerprint of path, size and modification time), so two files do not share a
+  stream and a file that changed is decoded again.
 - --set / --grid take frame params (canonical names or the CLI aliases, e.g. settle=0.5,
   t_lo=14, sensitivity=high, ignore_regions=0.8,0.75,0.2,0.25). Values are parsed as JSON when
   possible ("true", "[0.8,0.7,0.2,0.3]"), else kept as strings.
@@ -35,7 +37,8 @@ if va.old_python():     # before numpy and the modules of va, which need Python 
 
 import numpy as np  # noqa: E402
 
-from va.common import as_posix, read_json, resolve_unicode_path, setup_console, slugify, workspace_home, write_json  # noqa: E402
+from va.cache import video_key  # noqa: E402
+from va.common import as_posix, read_json, resolve_unicode_path, setup_console, workspace_home, write_json  # noqa: E402
 from va.dedup import Analyzer, Comparator, _dilate8, density_report, effective_frame_params, match_events  # noqa: E402
 from va.extract import analysis_size, decode_gray, frame_range_ms, gray_stream_cache  # noqa: E402
 from va.probe import probe_video  # noqa: E402
@@ -137,7 +140,7 @@ def main(argv=None) -> int:
         base["hot_mode"] = a.hot_mode
     combos = parse_grid(a.grid)
     home = workspace_home(a.home)
-    key = slugify(src.stem)
+    key = video_key(src)    # not the slug alone: it is cut at 24 characters and says nothing of the folder
     truth = read_json(a.truth) if a.truth else None
     baseline, btag = load_baseline(a.baseline) if a.baseline else (None, "")
     results = []
