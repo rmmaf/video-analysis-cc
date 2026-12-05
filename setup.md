@@ -5,7 +5,9 @@ This is the procedure for the `setup` command. **No video is analysed in this ca
 whatever is already in place comes out `[OK]` and is skipped.
 
 **Paths and commands on each system.** `~` is the user folder: `C:\Users\<user>` on Windows,
-`/Users/<user>` on macOS and `/home/<user>` on Linux. The folders are the same on the three systems: the
+`/Users/<user>` on macOS and `/home/<user>` on Linux. The skill reads it as Claude Code does: from
+`USERPROFILE` on Windows and from `HOME` on macOS and Linux, where a `USERPROFILE` does not count (WSL can
+export the one of Windows). The folders are the same on the three systems: the
 central folder `~/video-analysis`, the transcription environment `~/whisperx-env` and the DeepFace
 environment `~/deepface-env`. Every command goes through the Bash tool, with `python` on Windows and
 `python3` on macOS and Linux; the commands below are written with `python`.
@@ -60,7 +62,9 @@ person's "yes" (the transcription rows with step 6; the token with step 7; DeepF
 | the DeepFace environment and the YuNet weights | `~/deepface-env/` and `~/.deepface/weights/face_detection_yunet_2023mar.onnx` | delete the environment folder and the YuNet file (the `weights` folder is DeepFace's and may hold other models) |
 
 These are the defaults; `VA_CLAUDE_HOME`, `VA_WHISPERX_ENV`, `VA_DEEPFACE_ENV`, `HF_HOME` and
-`DEEPFACE_HOME` move them. When telling the person where something goes, use the paths the verifier
+`DEEPFACE_HOME` move them. `~/.claude` is Claude Code's own folder: when `CLAUDE_CONFIG_DIR` moves it,
+the roles, the workflow and the rules go to that folder, where Claude Code reads them (`VA_CLAUDE_HOME`
+comes before it). When telling the person where something goes, use the paths the verifier
 printed, not this table: in `--json`, `claude_home`, the `env` of the `transcription` item, and the `env`
 and `weights_path` of the `deepface` item. Without uv on PATH, `python -m uv` runs the commands of the
 table.
@@ -102,7 +106,8 @@ terms of `winget`, the Windows elevation prompt (UAC) and every `sudo` are the p
      `--json` too), and exits with code 1: nothing else of the skill runs on that Python, so step 1 comes
      first.
    - `--home` and `--claude-home` (or the `VA_CLAUDE_HOME` variable) point to another central folder or
-     another Claude Code folder; they are for testing, not for the normal setup.
+     another Claude Code folder; they are for testing, not for the normal setup. Without them, the Claude
+     Code folder is the one in `CLAUDE_CONFIG_DIR`, when that variable is set, or `~/.claude`.
 3. **Resolve the `[MISSING]` items in step order, one at a time.** The order follows the
    dependencies: each step only needs what the previous ones left ready. Steps 4 and 5 apply even
    when the rest is `[OK]`. Steps 7 and 8 are optional: offer each one once, at the end, when `speakers`
@@ -278,6 +283,10 @@ of prompts per run.
      its absolute path instead, which Claude Code writes with two slashes at the start:
      `Read(//data/video-analysis/**)`, and the same for `Edit` and `Write`. With a single `/`, the path
      would be relative to the folder of `settings.json`.
+   - A central folder that no rule can name gets none: a network path on Windows (`\\server\share\…`),
+     or `/` itself on macOS and Linux. `--apply-permissions` then comes out `[MISSING]` with `no
+     permission rule can name …` and writes nothing: the person points `VIDEO_ANALYSIS_HOME` to a folder
+     on a local disk.
    - The rules apply only to the central folder: nothing outside it becomes allowed.
 2. **You run it**, only after the "yes":
 
@@ -286,7 +295,10 @@ of prompts per run.
    ```
 
    The verifier makes a backup at `settings.json.bak-<date>` and merges the rules into `settings.json`,
-   without touching `enabledPlugins` or anything else.
+   without touching `enabledPlugins` or anything else. A `settings.json` that is a symbolic link (kept in
+   a dotfiles repository, for example) stays a link: the rules go into the file it points to, and the
+   backup stays next to the link. The backup and the new file keep the permissions of the original, so a
+   file closed to other users stays closed.
 
 ## Step 6 — local transcription (WhisperX)
 

@@ -6,6 +6,8 @@
 - Fixtures: ``real_fixture`` (loads tests/fixtures.json, resolves the globs, skips when a
   file is missing), ``va_home`` (isolated workspace via VIDEO_ANALYSIS_HOME), ``skill_dir``,
   ``data_dir``.
+- ``isolate_home(monkeypatch, user)``: the one way to give a test its own user folder (HOME, USERPROFILE
+  and the variables that move the skill's folders).
 """
 import sys
 
@@ -66,6 +68,23 @@ def resolve_fixture_glob(pattern: str) -> list[Path]:
     folder part is escaped ("[" in folder names stays literal)."""
     folder, name = os.path.split(pattern)
     return [Path(p) for p in sorted(glob.glob(os.path.join(glob.escape(folder), name)))]
+
+
+def isolate_home(monkeypatch, user: Path) -> Path:
+    """Make ``user`` the user's folder for the test, on every system, so that nothing the skill resolves by
+    default lands in the real home of whoever runs the suite: HOME (macOS and Linux) and USERPROFILE
+    (Windows) point to it, and the variables that move the skill's folders (VIDEO_ANALYSIS_HOME,
+    VA_CLAUDE_HOME, CLAUDE_CONFIG_DIR) are cleared; the test then sets the ones it wants. Returns ``user``;
+    nothing is created."""
+    import site  # here, not at the top: only this helper needs it
+
+    # a child Python finds its user site-packages through HOME: keep the real one, where numpy may live
+    monkeypatch.setenv("PYTHONUSERBASE", site.getuserbase())
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(user))
+    for name in ("VIDEO_ANALYSIS_HOME", "VA_CLAUDE_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    return user
 
 
 @pytest.fixture(scope="session")

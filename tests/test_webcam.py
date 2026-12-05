@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import isolate_home
 from va import WEBCAM_DEFAULTS, cache, environment, webcam
 
 # what webcam_mask.py --timeline does, driven by a JSON spec inside the fake video: "spans" (the
@@ -251,7 +252,7 @@ def test_deepface_status_absent(tmp_path, monkeypatch):
 
 def test_deepface_env_dir_default_and_override(tmp_path, monkeypatch):
     monkeypatch.delenv("VA_DEEPFACE_ENV", raising=False)
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "user"))
+    isolate_home(monkeypatch, tmp_path / "user")
     assert environment.deepface_env_dir() == tmp_path / "user" / "deepface-env"
     monkeypatch.setenv("VA_DEEPFACE_ENV", f'"{tmp_path / "outro"}"')
     assert environment.deepface_env_dir() == tmp_path / "outro"
