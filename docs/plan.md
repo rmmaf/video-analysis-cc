@@ -132,7 +132,7 @@ C:\Users\joana\video-analysis\
   - plain;
   - without hours (`MM:SS.mmm`), including with a format change after 1 h.
 - Handles BOM, CRLF, NOTE/STYLE blocks, tags and HTML entities.
-- Merges repetitions and "rolling" captions of the same speaker, never of different speakers.
+- Merges a repetition into the cue right before it, of the same speaker, and "rolling" captions (cues without a speaker); never cues of different speakers.
 - Splits long Whisper cues and marks the time as approximate (≈).
 
 **Alignment and batches** (`va/align.py`, `va/batching.py`):

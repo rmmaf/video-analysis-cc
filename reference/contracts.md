@@ -60,7 +60,7 @@ max_batches: 2
 | `curation` | `plan`, `batches` | `plan` | `--curation plan\|batches` | `curadoria` |
 | `language` | `pt-BR`, `en`, `es`… | the objective's; `pt-BR` | `--language` | `idioma` |
 | `speakers` | `SPEAKER_01=Name;SPEAKER_03=Other` | the labels in the subtitles | `--speakers` | `falantes` |
-| `num_speakers` | for a video the skill transcribes: `3`, `2-4` (a range), `4+` (a minimum), `auto`, `1` (no speaker separation); per video, `v1=3; reunião.mp4=auto` (the `vid` of the estimate, the slug or the file name; one without a key holds for the others: `3; v2=auto`). Also `2 a 4`, `4 ou mais`, `não sei`, `3 pessoas` | `auto`; the skill asks (step 4 of `SKILL.md`) | `--num-speakers` | `num_falantes` |
+| `num_speakers` | for a video the skill transcribes: `3`, `2-4` (a range), `4+` (a minimum), `auto`, `1` (no speaker separation), with numbers from 1 to 20; per video, `v1=3; reunião.mp4=auto` (the `vid` of the estimate, the slug or the file name; one without a key holds for the others: `3; v2=auto`). Also `2 a 4`, `4 ou mais`, `não sei`, `3 pessoas` | `auto`; the skill asks (step 4 of `SKILL.md`) | `--num-speakers` | `num_falantes` |
 | `whisper_model` | a faster-whisper model: `large-v3`, `large-v3-turbo` (`turbo`), `large-v2`, `medium`, `small`, `base`, `tiny`, the `.en` and `distil-` variants | `large-v3` on an NVIDIA GPU from Volta on (compute capability 7.0) with 8 GB or more; `large-v3-turbo` otherwise | `--whisper-model` | `modelo_whisper` |
 | `audio_language` | `auto`, or the code of the spoken language (`pt`, `en`, `es`…; `pt-BR` becomes `pt`) | `auto`: detected over the speech | `--audio-language` | `idioma_audio` |
 | `sensitivity` | `low`, `normal`, `high` | `normal` | `--sensitivity` | `sensibilidade` |
@@ -550,7 +550,8 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   again. One that failed for another reason (the network, a proxy, out of memory) is tried again when the
   call gives `num_speakers`; a call without it keeps the subtitles without speakers, with no new pass of
   pyannote. `<d8>-r1.vtt` is the rendered subtitles (WhisperX style: a `Language:` header, a `NOTE` saying how
-  they were made, and `SPEAKER_xx: text` cues).
+  they were made, and `SPEAKER_xx: text` cues, with the `&`, `<` and `>` of the text as `&amp;`, `&lt;` and
+  `&gt;`); `r1` is the revision of that rendering, which the `NOTE` keeps as `render`.
 - The subtitles next to the video, `<name of the video>.vtt`, are created only when absent, and whole: the
   bytes go to a temporary file in the same folder (`.<name of the video>.vtt.<random>.tmp`), which takes the
   name only once complete and never over a file, so a full disk or an interrupted run leaves no cut `.vtt`
@@ -562,7 +563,9 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   alone decides, so the subtitles stay the skill's after `--gc`): subtitles the skill wrote and nobody edited are
   replaced when a call asks for other transcription settings, when they came out without speakers for
   lack of a token and the token is there now, or when they came out without speakers and a call with a token
-  gives `num_speakers` again; any other file is never touched (subtitles the skill made and the person
+  gives `num_speakers` again. Those of another revision of the rendering (the `render` of the `NOTE`) are
+  rendered again from the transcript in the cache and replaced, with nothing transcribed, and stay as they
+  are when it is no longer there. Any other file is never touched (subtitles the skill made and the person
   edited are kept, and a call with transcription settings for them warns that it ignores them). A folder that refuses the
   write, or a full disk, is a warning, and the subtitles in the cache are used (the next run writes them next
   to the video). `.transcript.lock` keeps two `prepare.py`

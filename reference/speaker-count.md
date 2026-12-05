@@ -12,8 +12,10 @@ lines below, with `<TITLE>`, `<DURATION>` and `<PATHS>` replaced: the video's `t
 screenshots.
 
 **How to read the answer.** Its last line is `SPEAKERS: <value>`, already in the grammar of `num_speakers`:
-`4-12`, `3`, `4+` or `auto`. Write `v<N>=<value>` in the request. A reply without that line, or with another
-value, counts as `auto`. The reply carries counts and screenshot numbers, never names.
+`4-12`, `3`, `4+` or `auto`, with numbers from 1 to 20 and the smaller one first. Write `v<N>=<value>` in the
+request. A reply without that line, or with a value outside that grammar (a zero, a number above 20, a
+word), counts as `auto`, since `prepare.py` refuses such a value and stops. The reply carries counts and
+screenshot numbers, never names.
 
 ---
 
@@ -36,10 +38,13 @@ In each screenshot, look for:
 - in a lecture, a class or a screen recording narrated by one person: a single presenter.
 
 Then decide:
-- min: the distinct people with direct evidence of speaking (the speaking indicator); at least 1 when someone
-  presents or narrates;
+- min: the distinct people with direct evidence of speaking (the speaking indicator); always at least 1, also
+  when nobody is caught speaking (7 tiles and no indicator: `SPEAKERS: 1-7`);
 - max: the distinct people visible or counted (tiles, the counter, the "+N" badge); someone never seen speaking
   still counts, since a screenshot cannot show that they stayed silent;
+- the model takes numbers from 1 to 20, so never write a number above 20. With more than 20 people visible or
+  counted, give no maximum: answer the minimum followed by a plus sign (4 seen speaking, a counter of 38:
+  `SPEAKERS: 4+`; more than 20 seen speaking: `SPEAKERS: 20+`);
 - when the screenshots show no participant at all (only slides, a shared screen without tiles, an empty room),
   answer `auto`.
 
@@ -49,9 +54,11 @@ number. Reply with at most three short lines (what you counted, by screenshot nu
 medium or high), then end with exactly one line in one of these forms:
 
 SPEAKERS: <min>-<max>
+SPEAKERS: <min>+
 SPEAKERS: <n>
 SPEAKERS: auto
 
-(`<n>` when the minimum equals the maximum.)
+(`<n>` when the minimum equals the maximum; `<min>+` only with more than 20 people visible or counted. Every
+number is between 1 and 20, the minimum first.)
 
 ---

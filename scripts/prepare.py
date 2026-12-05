@@ -1121,9 +1121,10 @@ def run_prepare(ctx: Ctx, args) -> int:
         need_st = vtt is None or transcript.needs_status(own, given, opts.get("whisper_model"), opts.get("audio_language"))
         st = tx() if need_st else None
         cands = [c["path"] for c in (x["missing"] or {}).get("candidates") or []]
+        # own subtitles of another rendering revision are rendered again from the cache: that needs no status
         tp = transcript.plan(video=video, video_dir=vdir, video_key=vkey, vid=vid, slug=slug, opts=opts,
                              status=st if (vtt is None or (st and st["ok"])) else None, vtt=vtt, candidates=cands,
-                             own=own if (st and st["ok"]) else None)
+                             own=own)
         if (vtt is not None and own is None and transcript.read_note(vtt) is not None
                 and (given is not None or opts.get("whisper_model") or opts.get("audio_language"))):
             ctx.warnings.append(f"{slug}: {Path(vtt).name} was made by the skill but changed since: kept as it is, "

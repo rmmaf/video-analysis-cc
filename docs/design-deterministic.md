@@ -309,12 +309,12 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ## 4. VTT parsing rules (`vtt.py`)
 
 ### Read
-1. Decode bytes as `utf-8-sig`. If that fails, fall back to cp1252 with a warning.
+1. Decode bytes as `utf-8-sig`. If that fails, decode line by line: UTF-8 where the line is valid, cp1252 only where it is not, with a warning that counts those lines (one stray byte does not turn every accent of the file into two characters). A file that starts with a UTF-16 byte order mark, or with `WEBVTT` in UTF-16, is read as UTF-16 (what Windows PowerShell's `>` writes).
 2. Normalize `\r\n` and `\r` to `\n`; NFC-normalize the text.
 3. `WEBVTT` header is optional (warn if missing). Parse a `Language:` header if present.
 
 ### Blocks
-1. Split on blank or whitespace-only lines. Skip `NOTE`, `STYLE` and `REGION` blocks.
+1. Split on empty lines. A whitespace-only line is not empty in WebVTT: inside a cue it belongs to the cue and adds nothing to its text. It ends the block only before a timing line, a cue id followed by its timing line, a `NOTE`, `STYLE` or `REGION` block, or the end of the file, so that files which separate their cues with such lines still parse. Skip `NOTE`, `STYLE` and `REGION` blocks.
 2. Timing regex: `^\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})(.*)$`
    - hours are optional and per cue (treinamento_workshop switches from `59:59.460` to `01:00:00.460`);
    - pad fractions to the right ("5" = 500 ms); `,` is accepted;
@@ -325,7 +325,7 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ### Payload
 1. Speaker:
    - `<v(?:\.[\w.-]+)?\s+([^>]+)>` → speaker. If a cue has several voices, split it into sub-cues with the same times.
-   - Else `^\s*((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\s*:\s*`. `FALANTE_?` occurs 17 times on disk; it maps to tag `S?`.
+   - Else `^\s*(?:\[((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\]|((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?)))\s*:\s*`: `SPEAKER_00: text`, or `[SPEAKER_00]: text` as the WhisperX command line writes it (3.8.6). `FALANTE_?` occurs 17 times on disk; it maps to tag `S?`.
    - No other `Name:` heuristic.
 2. Strip every tag `<[^>]+>`, including `<c.x>`, `<i>`, `<00:00:01.000>` and ruby tags.
 3. `html.unescape` (Teams-like files use `&#233;`, `&#39;`).
@@ -341,10 +341,11 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ### Order
 Stable sort by (start, end, source index); kpi_painel_resumido is non-monotonic.
 
-### Merges (always same speaker, gap ≤ 0.5 s or overlapping)
+### Merges (only with the cue right before, same speaker, gap ≤ 0.5 s or overlapping)
+A cue is compared only with the cue right before it in the sorted order, and only when both have the same speaker (or none). With another speaker's cue in between, nothing merges: in a transcript, the "yes" said again after someone's question is an answer, and merging it into the earlier cue would drop it or move it ahead of the question.
 - **Identical normalized text** → one cue [min start, max end]. kit_escolar has 30 consecutive cues of 20–100 ms with the same sentence.
-- **Rolling caption, prefix growth** → keep the longer text, start = first. aba_pesquisas: "A aba de pesquisas" → "A aba de pesquisas mostra".
-- **2-line scroll** (last line of the earlier cue = first line of the next) → concatenate the remainder.
+- **Rolling caption, prefix growth**, only for cues without a speaker → keep the longer text, start = first. aba_pesquisas: "A aba de pesquisas" → "A aba de pesquisas mostra". Rolling captions carry no speaker; in a transcript with speakers (WhisperX, Teams), a sentence that starts with the words of the one before is another sentence, and both are kept.
+- **2-line scroll** (last line of the earlier cue = first line of the next), only for cues without a speaker → concatenate the remainder.
 - **Different speakers are never merged.** All Teams overlaps on disk are between different speakers (110 in "KPI - Geral", 57 of them nested interjections); keep both.
 
 ### Repairs (mark `approx: true`)

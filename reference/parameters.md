@@ -17,7 +17,7 @@ again.
 | `--webcam-timeline on\|off` | the default `auto` needs nothing. `on`: a webcam on screen only briefly escaped the probe (60 frames); `off`: skip DeepFace in this call | `on`: the full scan even when the probe finds no face (about 24 min per hour of 1080p video); `off`: the webcam only goes through the automatic mask |
 | `--range hh:mm:ss-hh:mm:ss` | only one part matters, or to go deeper into a segment of an earlier run | the first segment of a new video still extracts the whole video (it stays in the cache) |
 | `--max-batches N` | to test the objective before the whole run | partial coverage, stated in the report |
-| `--speakers "SPEAKER_01=Name;…"` | the subtitles have generic labels (WhisperX, or the skill's own transcription) and you know the names | redoes only the subtitles and the batches, without re-extracting frames |
+| `--speakers "SPEAKER_01=Name;…"` | the subtitles have generic labels (WhisperX, or the skill's own transcription) and you know the names. The label is the one in the subtitles, `SPEAKER_01`, also when the file has it in brackets (`[SPEAKER_01]: …`, as the WhisperX command line writes it) | redoes only the subtitles and the batches, without re-extracting frames |
 | `--num-speakers N`, `--whisper-model`, `--audio-language` | a video without subtitles, which the skill transcribes: [below](#local-transcription-a-video-without-subtitles) | the transcription, once per video; another count redoes only the speakers |
 | `--parallel N` | `1` against rate limits; up to 6 with many short videos | — |
 | `--analyst-effort medium` (or `low`) | to save on a simple video, without a dense screen | measured on 14/10 (13 batches, an Excel screen): `medium` cost ~US$ 0.7 less (−13%), but had ~5 p.p. fewer complete facts and ~3 p.p. less precision |
@@ -117,7 +117,7 @@ below are in `TRANSCRIBE_DEFAULTS` (`scripts/va/__init__.py`).
 
 | option | when to use | what it costs |
 |---|---|---|
-| `num_speakers` | always worth giving, and the skill asks for it: it guides pyannote when it splits the voices. `3` when you know it; `2-4` or `4+` when you only know roughly; `1` for a lecture or a monologue (pyannote does not run, and every cue is `SPEAKER_00`); `auto` when nobody knows. The form's `Não sei` gives a range instead: an agent counts the people in 12 screenshots of the video ([`speaker-count.md`](speaker-count.md)): the ones seen speaking are the minimum, the ones in the meeting the maximum | on a transcribed video, another count redoes only the speakers, not the speech: on a CPU, about the length of the video (40% of the whole) |
+| `num_speakers` | always worth giving, and the skill asks for it: it guides pyannote when it splits the voices. `3` when you know it; `2-4` or `4+` when you only know roughly; `1` for a lecture or a monologue (pyannote does not run, and every cue is `SPEAKER_00`); `auto` when nobody knows. The numbers go from 1 to 20: for more people than that, give a minimum (`20+`, or `5+` when only some of them speak). The form's `Não sei` gives a range instead: an agent counts the people in 12 screenshots of the video ([`speaker-count.md`](speaker-count.md)): the ones seen speaking are the minimum, the ones in the meeting the maximum (with more than 20 in the meeting, only the minimum: `4+`) | on a transcribed video, another count redoes only the speakers, not the speech: on a CPU, about the length of the video (40% of the whole) |
 | `whisper_model` | `large-v3` on a CPU when `large-v3-turbo` gets names or technical terms wrong; `medium` or `small` for a quicker, rougher pass; `large-v3-turbo` on an NVIDIA GPU that runs out of memory | another model transcribes the video again; on a CPU, `large-v3` takes two to three times as long as `large-v3-turbo` |
 | `audio_language` | the language came out wrong (a warning says when the detection was not confident), or the video mixes languages and one of them should prevail | transcribes the video again |
 
@@ -159,6 +159,13 @@ video-analysis: {"asr":"…","content_sha1":"…","diar":"…","diarized":true,"
 00:00:01.020 --> 00:00:04.310
 SPEAKER_00: Bom dia, vamos começar pela pauta de hoje.
 ```
+
+In the text of a cue, `&`, `<` and `>` are written as `&amp;`, `&lt;` and `&gt;`, as WebVTT asks, and the
+parser turns them back: a sentence such as "a nota < 5 ou a nota > 9" reaches the batches whole, instead of
+losing what looks like a tag. The `NOTE` also keeps the revision of this format (`render`). Subtitles the
+skill generated with another revision are written again by the next `prepare.py` of that video, from the
+transcription in the cache: nothing is transcribed, and it takes about a second. When the cache cannot give
+them back (`--gc` removed the transcription, for one), or the person edited the file, they stay as they are.
 
 The whole video is transcribed, even with `range`, once: every later run of that video, with any range,
 reuses it. The estimate counts it (`videos[].transcript.estimate_s`) with the cost model in
@@ -316,6 +323,7 @@ subtitles they come from are redone):
 | another `num_speakers`, on a video the skill transcribed | the speakers (on a CPU, about the length of the video), the `.vtt`, subtitles and batches | the speech and the times of its words, frames |
 | `whisper_model`, `audio_language`, on a video the skill transcribed (the one not given, and the `num_speakers`, stay as the `.vtt` was made: no new question about the speakers) | the transcription, the `.vtt`, subtitles and batches | frames |
 | the `.vtt` the skill generated, edited by the person | subtitles and batches; the skill never replaces it again (a call with `num_speakers`, `whisper_model` or `audio_language` keeps it and warns) | frames, the transcription |
+| a version of the skill that writes its `.vtt` another way (the `render` of its `NOTE`), on a video the skill transcribed | the `.vtt`, written again from the transcription in the cache (about a second), subtitles and batches | the transcription, frames |
 | `sensitivity`, `ignore_region`, `ignore_timeline`, a webcam timeline with spans (made, or turned `off`) | frames and batches | subtitles |
 | a webcam timeline without spans (no webcam) | nothing | the whole cache |
 | video moved, renamed or edited | everything (another cache key); the transcription too, if its `.vtt` stayed behind | — |

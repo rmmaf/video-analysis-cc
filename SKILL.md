@@ -58,7 +58,7 @@ script starts, where the restricted mode cannot see them. Paths and the objectiv
 | `--roles agents\|inline` | `roles` | forces the roles mode (without the option, step 2 applies) |
 | `--language xx` | `language` | language of the reports (default: that of the objective; when in doubt, `pt-BR`) |
 | `--speakers "SPEAKER_01=Name;…"` | `speakers` | real names of the speakers in the subtitles |
-| `--num-speakers N` | `num_speakers` | how many people speak, for a video the skill transcribes: `3`, a range `2-4`, a minimum `4+`, `auto`, or `1` (no speaker separation); per video, `v1=3; v2=auto`. Without it, step 4 asks |
+| `--num-speakers N` | `num_speakers` | how many people speak, for a video the skill transcribes: `3`, a range `2-4`, a minimum `4+`, `auto`, or `1` (no speaker separation), with numbers from 1 to 20 (more people than that: a minimum, `20+`); per video, `v1=3; v2=auto`. Without it, step 4 asks |
 | `--whisper-model NAME` | `whisper_model` | Whisper model of the transcription (default `large-v3-turbo` on a CPU and on a Mac, `large-v3` on an NVIDIA GPU) |
 | `--audio-language xx` | `audio_language` | language spoken in the video, for the transcription (default `auto`: detected over the speech); `--language` is the reports' |
 | `--sensitivity low\|normal\|high` | `sensitivity` | `high` catches smaller changes (more frames); `low`, the opposite |
@@ -166,14 +166,17 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
    `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --request "<request>" --speaker-shots v1,v3`
    with the vids answered so (12 screenshots per video, in seconds; the request stays), then, in a single
    message, one Agent per video with the prompt of [`reference/speaker-count.md`](reference/speaker-count.md)
-   and that video's `shots.paths`. Its last line, `SPEAKERS: 4-12` (or `auto`), is the video's value; say it in
-   one line (`Pelas imagens: 4 a 12 pessoas em «<title>»`). Without the Agent tool, `auto`.
+   and that video's `shots.paths`. Its last line, `SPEAKERS: 4-12` (or `3`, `4+`, `auto`), is the video's value;
+   say it in one line (`Pelas imagens: 4 a 12 pessoas em «<title>»`). A value that `num_speakers` does not
+   take (a number outside 1 to 20, the larger number first, anything else) counts as `auto`, as does a reply
+   without that line. Without the Agent tool, `auto`.
 
    Then Read and Write the request again, at the same `<request>`, with `num_speakers` in `# options`:
    `2 pessoas` → `2`, `3 pessoas` → `3`, `4 ou mais` → `4+`, `Não sei` → the value from the images,
-   `Transcrever aqui` → `auto`, "Other" → the text as typed (the parser accepts `2 a 4`, `5 pessoas`…).
-   The same answer for every video: `num_speakers: 3`; different answers: `num_speakers: v1=3; v2=4-12`,
-   by the `vid` of the estimate.
+   `Transcrever aqui` → `auto`, "Other" → the text as typed (the parser accepts `2 a 4`, `5 pessoas`…),
+   except above 20, which the option refuses: write the minimum instead ("25 pessoas" → `20+`,
+   "5 a 30" → `5+`). The same answer for every video: `num_speakers: 3`; different answers:
+   `num_speakers: v1=3; v2=4-12`, by the `vid` of the estimate.
    `Usar a legenda existente` is the consent to rename it: with Bash, `mv -n "<candidate>" "<folder of the
    video>/<name of the video without the extension>.vtt"` (rename the subtitles, never the video, which would
    be extracted again), leave that video out of `num_speakers` and run the estimate again.

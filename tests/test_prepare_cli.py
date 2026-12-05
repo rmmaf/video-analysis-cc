@@ -2397,6 +2397,63 @@ def test_generated_subtitles_stay_the_skills_after_gc(sb, capsys, whisperx):
     assert any("changed since" in w and "settings of the call are ignored" in w for w in env_d["warnings"])
 
 
+def transcribed_by_revision(rev, sb, capsys, monkeypatch) -> Path:
+    """A video the skill transcribed when its renderer was at revision ``rev``; returns the subtitles."""
+    video = bare_video(sb)
+    with monkeypatch.context() as earlier:
+        earlier.setitem(transcript.TRANSCRIBE_DEFAULTS, "render_version", rev)
+        code, _, _ = run_cli(capsys, "--request", write_request(sb, [video], options={"roles": "inline", "num_speakers": "3"}))
+    sidecar = video.with_name("reunião sem legenda.vtt")
+    assert code == 0 and transcript.read_note(sidecar)["render"] == rev
+    return sidecar
+
+
+def test_generated_subtitles_of_another_revision_are_rendered_again(sb, capsys, whisperx, monkeypatch):
+    """An update changed how the skill writes its VTT (the revision in the NOTE's ``render``): subtitles it
+    wrote before, which nobody edited, are rendered again from the transcript in the cache and replaced. Nothing
+    is transcribed, whatever the state of the transcription environment, and the frames stay; from then on
+    they are a file like any other."""
+    sidecar = transcribed_by_revision("r0", sb, capsys, monkeypatch)
+    video, old = sidecar.with_suffix(".mp4"), sidecar.read_bytes()
+    asked = []
+    monkeypatch.setattr(environment, "transcription_status", lambda *a, **k: asked.append(1) or whisperx_ok(
+        ok=False, state="broken", problem="modules", detail="C:/whisperx-env lacks whisperx"))
+    reset_calls(sb)
+    code, est, _ = run_cli(capsys, "--request", write_request(sb, [video], objective="Outra pergunta."), "--estimate")
+    t = est["videos"][0]["transcript"]
+    assert code == 0 and (t["state"], t["path"], t["needs_speakers"]) == ("cached", as_posix(sidecar), False)
+    assert asked == [] and sidecar.read_bytes() == old                         # the estimate changes nothing
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [video], objective="Outra pergunta.",
+                                                              options={"roles": "inline"}))
+    assert code == 0, env
+    assert calls(sb) == ["cues", "batches"] and len(whisperx.runs) == 1        # no transcription; the frames stay
+    t = env["videos"][0]["transcript"]
+    assert (t["state"], t["path"], t["sidecar"], t["speakers"], t["speakers_found"]) == (
+        "cached", as_posix(sidecar), as_posix(sidecar), "3", 2)
+    note = transcript.read_note(sidecar)
+    assert note["render"] == transcript.TRANSCRIBE_DEFAULTS["render_version"] and note["speakers"] == "3"
+    assert sidecar.read_bytes() != old and env["warnings"] == [] and env["videos"][0]["warnings"] == []
+    rv = read_json(Path(env["run_dir"]) / "run.json")["videos"][0]
+    assert rv["vtt_path"] == as_posix(sidecar) and Path(rv["transcript"]["run_copy"]).read_bytes() == sidecar.read_bytes()
+    asked.clear(), reset_calls(sb)
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [video], objective="Terceira pergunta."))
+    assert code == 0 and calls(sb) == [] and asked == [] and len(whisperx.runs) == 1
+    assert env["videos"][0]["transcript"]["state"] == "file" and env["videos"][0]["vtt_path"] == as_posix(sidecar)
+
+
+def test_generated_subtitles_of_another_revision_stay_without_their_transcript(sb, capsys, whisperx, monkeypatch):
+    """The same subtitles after --gc removed the video's cache: there is nothing to render them from, and a
+    new transcription is not worth hours of CPU. They are used as they are."""
+    sidecar = transcribed_by_revision("r0", sb, capsys, monkeypatch)
+    video, old = sidecar.with_suffix(".mp4"), sidecar.read_bytes()
+    code, env, _ = run_cli(capsys, "--gc", "0")
+    assert code == 0 and len(env["gc"]["removed"]) == 1
+    whisperx.statuses.clear()
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [video], objective="Outra pergunta."))
+    assert code == 0 and env["videos"][0]["transcript"]["state"] == "file" and sidecar.read_bytes() == old
+    assert len(whisperx.runs) == 1 and whisperx.statuses == []
+
+
 # --- the speaker count from the images (--speaker-shots; the form's "Não sei") ------------------------------
 
 @pytest.fixture
