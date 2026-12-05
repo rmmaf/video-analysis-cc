@@ -1,7 +1,8 @@
 """Environment checks shared by prepare.py and check_environment.py (design-agentic §7, DL-6,
 DL-13; plan, "Permissions and setup").
 
-- Runtime: Python >= 3.10, ffmpeg and ffprobe on PATH, numpy and Pillow importable.
+- Runtime: Python >= 3.10, ffmpeg and ffprobe >= 5.1 (``VA_FFMPEG`` / ``VA_FFPROBE``, else PATH; on macOS,
+  also Homebrew's folders off PATH), numpy and Pillow >= 9.1 importable. A version that cannot be read passes.
 - Workspace: the central folder is one the skill may use (``workspace_refusal``: not the root of a disk,
   the user's folder, a hidden folder of it, the skill's folder or Claude Code's), and it and its subfolders
   exist (created on demand) and accept writes.
@@ -40,6 +41,7 @@ import importlib.util
 import json
 import os
 import platform
+import posixpath
 import re
 import shutil
 import stat
@@ -62,12 +64,18 @@ __all__ = [
     "workspace_status", "yunet_weights",
     "TORCH_BACKEND_ENV", "WHISPERX_ENV", "diarization_status", "find_uv", "install_transcription", "login_command",
     "nltk_dir", "nvidia_info", "platform_supported", "prepare_punkt", "punkt_complete", "torch_backend",
-    "transcription_status", "whisperx_env_dir", "whisperx_python",
+    "transcription_status", "whisperx_env_dir", "whisperx_python", "BREW_BIN_DIRS", "MIN_VERSIONS", "brew_tool",
+    "linux_packager",
 ]
 
 CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"      # Claude Code's own: where it keeps settings.json, agents and workflows
 CLAUDE_HOME_ENV = "VA_CLAUDE_HOME"
 MIN_PYTHON = (3, 10)
+# the oldest the skill runs with: ffmpeg 5.1 brought the -fps_mode of the extraction, Pillow 9.1 Image.Resampling
+MIN_VERSIONS = {"ffmpeg": (5, 1), "ffprobe": (5, 1), "pillow": (9, 1)}
+# Homebrew's bin folders (Apple silicon, then Intel): a Mac whose shell never ran ``brew shellenv`` has
+# ffmpeg there but not on the PATH Claude Code's shell gets
+BREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 RULE_TOOLS = ("Read", "Edit", "Write")       # order of the 6 rules in the plan
 WORKFLOW_SCRIPT = "video-analysis.js"        # <skill>/workflow/<this> -> <claude home>/workflows/<this>
 MODULES = {"numpy": ("numpy", "numpy"), "pillow": ("PIL", "Pillow")}
@@ -110,44 +118,104 @@ def python_status() -> dict:
             "detail": f"Python {version} ({sys.executable})" if ok else f"Python {version}: the skill needs 3.10 or newer"}
 
 
+def _older(key: str, version: str | None) -> str | None:
+    """The minimum of ``key`` in MIN_VERSIONS ("5.1") when ``version`` is below it; None when it is not, or when
+    no version can be read from it: "4.4.2-0ubuntu0.22.04.1", "n4.4" and Pillow's "9.0.1" can, a build from
+    FFmpeg's git ("N-118234-g…", or a date) cannot, and counts as unknown."""
+    least = MIN_VERSIONS.get(key)
+    m = re.match(r"n?(\d+)\.(\d+)", (version or "").strip())
+    if least and m and (int(m.group(1)), int(m.group(2))) < least:
+        return ".".join(str(n) for n in least)
+    return None
+
+
+def brew_tool(name: str) -> tuple[str, str] | None:
+    """On macOS, ``(path, note)`` of a ``name`` that is in a Homebrew bin folder but not on PATH; ``note`` says
+    how to put Homebrew on PATH. None elsewhere, or when it is not there either."""
+    if sys.platform != "darwin":
+        return None
+    for folder in BREW_BIN_DIRS:
+        cand = os.path.join(folder, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            brew = posixpath.join(folder.replace("\\", "/"), "brew")
+            return cand, (f"found in {folder}, which is not on PATH: add eval \"$({brew} shellenv)\" to ~/.zprofile "
+                          "and reopen Claude Code")
+    return None
+
+
 def tool_status(name: str, timeout: float = 15.0) -> dict:
-    """``ffmpeg`` / ``ffprobe``: on PATH and ``-version`` runs."""
-    path = shutil.which(name)
+    """``ffmpeg`` / ``ffprobe``: the one prepare.py runs (``VA_FFMPEG`` / ``VA_FFPROBE`` when it names a file, as
+    in ffmpeg_io.find_tool; else the PATH; on macOS, also Homebrew's folders off PATH), ``-version`` runs and
+    its version is not older than MIN_VERSIONS (``old``: it is)."""
+    env = os.environ.get("VA_" + name.upper(), "").strip().strip('"')
+    path, note = (env if env and Path(env).is_file() else shutil.which(name)), ""
     if not path:
-        return {"id": name, "ok": False, "version": None, "path": None, "detail": f"{name} is not on PATH"}
+        found = brew_tool(name)
+        if not found:
+            return {"id": name, "ok": False, "old": False, "version": None, "path": None,
+                    "detail": f"{name} is not on PATH"}
+        path, note = found[0], f"; {found[1]}"
     try:
         r = subprocess.run([path, "-hide_banner", "-version"], stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"id": name, "ok": False, "version": None, "path": path, "detail": f"{name} did not run: {exc}"}
+        return {"id": name, "ok": False, "old": False, "version": None, "path": path,
+                "detail": f"{name} did not run: {exc}{note}"}
     first = (r.stdout or r.stderr or "").strip().splitlines()[:1]
     version = first[0].strip() if first else ""
     if r.returncode != 0:
-        return {"id": name, "ok": False, "version": version or None, "path": path,
-                "detail": f"{name} -version exited with {r.returncode}"}
+        return {"id": name, "ok": False, "old": False, "version": version or None, "path": path,
+                "detail": f"{name} -version exited with {r.returncode}{note}"}
     short = re.search(r"version\s+(\S+)", version)
-    return {"id": name, "ok": True, "version": version, "path": path,
-            "detail": f"{name} {short.group(1) if short else version} ({path})"}
+    least = _older(name, short.group(1)) if short else None
+    if least:
+        return {"id": name, "ok": False, "old": True, "version": version, "path": path,
+                "detail": f"{name} {short.group(1)} ({path}): the skill needs {least} or newer{note}"}
+    return {"id": name, "ok": True, "old": False, "version": version, "path": path,
+            "detail": f"{name} {short.group(1) if short else version} ({path}){note}"}
+
+
+def _source_version(spec) -> str | None:
+    """A package's ``__version__`` read as text from its ``_version.py`` (Pillow has one), in a few ms: what
+    importlib.metadata would find by scanning every folder of sys.path."""
+    for folder in spec.submodule_search_locations or ():
+        try:
+            text = (Path(folder) / "_version.py").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"""^__version__\s*=\s*["']([^"']+)["']""", text, re.MULTILINE)
+        if m:
+            return m.group(1)
+    return None
 
 
 def module_status(key: str, version: bool = True) -> dict:
-    """``numpy`` / ``pillow``: importable, with the installed version. ``version=False`` skips the
-    package-metadata lookup (a few hundred ms; prepare.py only needs ok / not ok)."""
+    """``numpy`` / ``pillow``: importable, with the installed version, not older than MIN_VERSIONS (``old``: it
+    is). ``version=False`` skips the package-metadata lookup (a few hundred ms; prepare.py only needs ok / not
+    ok): the minimum is then checked on the package's own _version.py."""
     import_name, dist = MODULES[key]
     try:
         spec = importlib.util.find_spec(import_name)
     except (ImportError, ValueError):
         spec = None
     if spec is None:
-        return {"id": key, "ok": False, "version": None, "detail": f"{dist} is not installed for {sys.executable}"}
+        return {"id": key, "ok": False, "old": False, "version": None,
+                "detail": f"{dist} is not installed for {sys.executable}"}
+    if version:
+        from importlib import metadata  # lazy: only check_environment.py shows the versions
+        try:
+            found = metadata.version(dist)
+        except metadata.PackageNotFoundError:
+            found = "?"
+    else:
+        found = _source_version(spec) if key in MIN_VERSIONS else None
+    least = _older(key, found)
+    if least:
+        return {"id": key, "ok": False, "old": True, "version": found,
+                "detail": f"{dist} {found}: the skill needs {least} or newer"}
     if not version:
-        return {"id": key, "ok": True, "version": None, "detail": dist}
-    from importlib import metadata  # lazy: only check_environment.py shows the versions
-    try:
-        found = metadata.version(dist)
-    except metadata.PackageNotFoundError:
-        found = "?"
-    return {"id": key, "ok": True, "version": found, "detail": f"{dist} {found}"}
+        return {"id": key, "ok": True, "old": False, "version": None, "detail": dist}
+    return {"id": key, "ok": True, "old": False, "version": found, "detail": f"{dist} {found}"}
 
 
 def runtime_problems(need: tuple[str, ...] = ("ffmpeg", "ffprobe", "numpy", "pillow")) -> list[dict]:
@@ -160,6 +228,26 @@ def runtime_problems(need: tuple[str, ...] = ("ffmpeg", "ffprobe", "numpy", "pil
             st["code"] = "missing_ffmpeg" if item in ("ffmpeg", "ffprobe") else "missing_dependency"
             out.append(st)
     return out
+
+
+_PACKAGERS = (("apt", ("debian", "ubuntu")), ("dnf", ("fedora",)), ("pacman", ("arch",)))
+
+
+def linux_packager() -> str | None:
+    """The package manager of this Linux distribution, by /etc/os-release (its ID, then ID_LIKE): ``apt``
+    (Debian, Ubuntu and their derivatives), ``dnf`` (Fedora's family) or ``pacman`` (Arch's); None on another
+    system or distribution. The install hints of the setup name its packages."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        return None
+    for ident in [release.get("ID", "")] + release.get("ID_LIKE", "").split():
+        for packager, family in _PACKAGERS:
+            if ident.strip().lower() in family:
+                return packager
+    return None
 
 
 SKILL_DIR = Path(__file__).resolve().parent.parent.parent   # scripts/va/environment.py -> the skill's folder
@@ -764,21 +852,46 @@ def _run_step(cmd: list[str], timeout: float, env: dict | None = None) -> tuple[
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
+def _remove_new(folder: Path, before: set[str] | None) -> None:
+    """Remove what a failed step made in ``folder``: the folder itself when it did not exist before (``before``
+    is None), else the entries that were not among ``before``."""
+    if before is None:
+        shutil.rmtree(folder, ignore_errors=True)
+        return
+    for entry in list(folder.iterdir()) if folder.is_dir() else []:
+        if entry.name in before:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            try:
+                entry.unlink()
+            except OSError:
+                pass
+
+
 def install_deepface(env_dir: str | os.PathLike | None = None, base_python: str | None = None, runner=None,
                      timeout: float = 1800.0, opener=None) -> dict:
     """Create the DeepFace environment with ``python -m venv`` (``base_python``: the Python that runs this,
     by default), install ``deepface==<WEBCAM_DEFAULTS version>`` in it and download the YuNet weights (a
     damaged copy goes away first), skipping each step already done; then prove it all with a detection,
-    which always runs. When it fails, deepface is reinstalled with its dependencies (``--force-reinstall``:
-    a package that does not load, half an interrupted install) and the detection runs again.
+    which always runs. When it fails, deepface itself is reinstalled (``--force-reinstall --no-deps``: a
+    package that does not load, half an interrupted install; its dependencies are not resolved again) and the
+    detection runs again.
+    Before the environment is created, the base Python must have ensurepip, which venv needs to put pip in it
+    (Debian and Ubuntu ship it apart, in python3-venv): without it, nothing is created. A creation that fails
+    halfway leaves nothing behind (what it made in the folder is removed), and an environment whose Python
+    does not run, or that has no pip (such a creation cut short by an older setup), is removed and created
+    again.
     ``runner(cmd, timeout) -> (returncode, output)`` replaces the subprocess and ``opener`` the download
     (tests). Returns ``{"env", "done", "status"}``; raises SetupError with the end of the output of the
     step that failed."""
     d = deepface_env_dir(env_dir)
     run = runner or _run_step
     version = WEBCAM_DEFAULTS["deepface_version"]
-    pip = [deepface_python(d), "-m", "pip", "install", "--disable-pip-version-check"]
-    check = [deepface_python(d), "-B", "-c", _DEEPFACE_CHECK]
+    base, py = base_python or sys.executable, deepface_python(d)
+    pip = [py, "-m", "pip", "install", "--disable-pip-version-check"]
+    check = [py, "-B", "-c", _DEEPFACE_CHECK]
     done = []
 
     def attempt(cmd: list) -> tuple[int, str]:
@@ -794,9 +907,36 @@ def install_deepface(env_dir: str | os.PathLike | None = None, base_python: str 
             raise SetupError(f"could not {what} (exit {code}): {tail}")
         done.append(what)
 
-    if not deepface_python(d).is_file():
-        step([base_python or sys.executable, "-m", "venv", d], f"create the environment {as_posix(d)}")
-    if deepface_status(d)["problem"] in ("absent", "python", "modules", "version"):
+    venv_cfg = d / "pyvenv.cfg"
+    st = deepface_status(d) if py.is_file() else None
+    if st is not None and st["problem"] in ("python", "modules", "version"):
+        # pip is about to run: an environment without it (Debian's venv stops after making bin/python) or whose
+        # Python does not run cannot be repaired in place
+        no_pip = st["problem"] != "python" and venv_cfg.is_file() and attempt([py, "-m", "pip", "--version"])[0] != 0
+        if st["problem"] == "python" or no_pip:
+            if not venv_cfg.is_file():
+                raise SetupError(f"{as_posix(d)} is not a Python environment: move it away, or point "
+                                 f"{DEEPFACE_ENV} elsewhere")
+            shutil.rmtree(d, ignore_errors=True)
+            done.append(f"remove the environment {as_posix(d)}, "
+                        + ("which had no pip" if no_pip else "whose Python did not run"))
+            st = None
+    if not py.is_file():
+        if d.exists() and any(d.iterdir()) and not venv_cfg.is_file():
+            raise SetupError(f"{as_posix(d)} exists and is not a Python environment: move it away, or point "
+                             f"{DEEPFACE_ENV} elsewhere")
+        if attempt([base, "-c", "import ensurepip"])[0] != 0:
+            raise SetupError(f"{base} has no ensurepip, which python -m venv needs to put pip in the environment: on "
+                             "Debian and Ubuntu it comes in the python3-venv package (sudo apt install python3-venv), "
+                             f"then run it again; nothing was created in {as_posix(d)}")
+        before = {p.name for p in d.iterdir()} if d.is_dir() else None
+        try:
+            step([base, "-m", "venv", d], f"create the environment {as_posix(d)}")
+        except SetupError as exc:
+            _remove_new(d, before)
+            raise SetupError(f"{exc}; what it made in {as_posix(d)} was removed") from None
+        st = None
+    if (st or deepface_status(d))["problem"] in ("absent", "python", "modules", "version"):
         step(pip + [f"deepface=={version}"], f"install deepface {version}")
     weights = weights_state()
     if weights == "damaged":
@@ -807,7 +947,7 @@ def install_deepface(env_dir: str | os.PathLike | None = None, base_python: str 
         done.append("download the YuNet weights")
     code, output = attempt(check)
     if code != 0:
-        step(pip + ["--force-reinstall", f"deepface=={version}"],
+        step(pip + ["--force-reinstall", "--no-deps", f"deepface=={version}"],
              f"reinstall deepface {version}, since DeepFace did not run a detection ({_last_line(output)})")
         step(check, "run a detection with DeepFace after the reinstall")
     return {"env": as_posix(d), "done": done, "status": deepface_status(d)}
@@ -971,9 +1111,9 @@ def gpu_usable(info: dict | None) -> bool:
 
 def torch_backend(gpu: dict | None | bool = False) -> str | None:
     """The PyTorch build to install: VA_TORCH_BACKEND when set; None on macOS (PyPI's build, CPU and Metal);
-    else ``cu128``/``cu126`` by the NVIDIA driver (TRANSCRIBE_DEFAULTS["cuda_backends"]), or ``cpu`` (also for
-    a GPU older than Volta, see gpu_usable). ``gpu``: nvidia_info()'s answer (None: no GPU); left out,
-    nvidia-smi is asked."""
+    else ``cu128``/``cu126`` by the NVIDIA driver and this system's minimums (TRANSCRIBE_DEFAULTS["cuda_backends"]:
+    cu126 from 528 on Windows, from 525 on Linux), or ``cpu`` (also for a GPU older than Volta, see gpu_usable).
+    ``gpu``: nvidia_info()'s answer (None: no GPU); left out, nvidia-smi is asked."""
     forced = os.environ.get(TORCH_BACKEND_ENV, "").strip()
     if forced:
         return forced
@@ -982,7 +1122,7 @@ def torch_backend(gpu: dict | None | bool = False) -> str | None:
     info = nvidia_info() if gpu is False else gpu
     if not gpu_usable(info):
         return "cpu"
-    for min_driver, backend in TRANSCRIBE_DEFAULTS["cuda_backends"]:
+    for min_driver, backend in TRANSCRIBE_DEFAULTS["cuda_backends"].get(sys.platform, []):
         if info["driver_major"] >= min_driver:
             return backend
     return "cpu"
@@ -1165,7 +1305,8 @@ def prepare_punkt(nltk_data: str | os.PathLike, languages: list[str] | None = No
                   force: bool = False) -> str:
     """NLTK's punkt_tab in ``<nltk_data>/tokenizers/punkt_tab``, whole for each language (the notebook's
     preparar_punkt). NLTK's own downloader refuses to run behind some proxies, so the package comes straight
-    from NLTK's repository. The rule is the languages being whole, not the folder existing: an extraction
+    from NLTK's repository, at the commit of TRANSCRIBE_DEFAULTS["punkt_url"], and nothing is written before its
+    SHA-256 is the expected one. The rule is the languages being whole, not the folder existing: an extraction
     cut short stops in alphabetical order. Published by a rename, so the folder is never half there. Returns
     what it did; raises SetupError."""
     import io
@@ -1182,13 +1323,21 @@ def prepare_punkt(nltk_data: str | os.PathLike, languages: list[str] | None = No
         if not has_mark and punkt_complete(punkt, langs):
             mark.touch()
             return "manual installation adopted"
+    url, expected = TRANSCRIBE_DEFAULTS["punkt_url"], TRANSCRIBE_DEFAULTS["punkt_sha256"]
+    by_hand = (f"download {url} by hand (that exact file, whose SHA-256 is {expected}) and extract it in "
+               f"{as_posix(tokenizers)}")
+    try:
+        data = _fetch(url, opener)
+        got = hashlib.sha256(data).hexdigest()
+        if got != expected:
+            raise SetupError(f"the download has SHA-256 {got}, not the expected {expected}")
+    except SetupError as exc:
+        raise SetupError(f"could not prepare NLTK's punkt ({exc}); {by_hand}") from None
     if has_mark:
         mark.unlink()
-    url = TRANSCRIBE_DEFAULTS["punkt_url"]
     shutil.rmtree(tmp, ignore_errors=True)
     tokenizers.mkdir(parents=True, exist_ok=True)
     try:
-        data = _fetch(url, opener)
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             names = z.namelist()
             if any(n.startswith(("/", "\\")) or ".." in Path(n).parts or ":" in n for n in names):
@@ -1206,27 +1355,33 @@ def prepare_punkt(nltk_data: str | os.PathLike, languages: list[str] | None = No
         shutil.rmtree(punkt, ignore_errors=True)
         os.replace(root, punkt)
     except SetupError as exc:
-        raise SetupError(f"could not prepare NLTK's punkt ({exc}); download {url} by hand and extract it in "
-                         f"{as_posix(tokenizers)}") from None
+        raise SetupError(f"could not prepare NLTK's punkt ({exc}); {by_hand}") from None
     except (OSError, zipfile.BadZipFile) as exc:
-        raise SetupError(f"could not prepare NLTK's punkt ({type(exc).__name__}: {exc}); download {url} by hand "
-                         f"and extract it in {as_posix(tokenizers)}") from None
+        raise SetupError(f"could not prepare NLTK's punkt ({type(exc).__name__}: {exc}); {by_hand}") from None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return "downloaded"
 
 
 def _uv_hint() -> str:
+    """How to install uv on this system, for when pip could not (PEP 668 refuses it on Homebrew's Python and on
+    most Linux distributions): never that same pip command again."""
     if sys.platform == "darwin":
         return "install uv with Homebrew (brew install uv) and run it again"
-    return "install uv (winget install --id=astral-sh.uv -e, or python -m pip install --user uv) and run it again"
+    if sys.platform == "win32":
+        return "install uv (winget install --id=astral-sh.uv -e) and run it again"
+    package = {"dnf": "sudo dnf install uv", "pacman": "sudo pacman -S uv"}.get(linux_packager())
+    if package:
+        return f"install uv ({package}) and run it again"
+    return "install uv with its installer (curl -LsSf https://astral.sh/uv/install.sh | sh) and run it again"
 
 
 def install_transcription(env_dir: str | os.PathLike | None = None, runner=None, opener=None, uv: list[str] | None = None,
                           backend: str | None | bool = False, base_python: str | None = None) -> dict:
-    """Create or repair the transcription environment, skipping what is already done: uv (pip's, when it is
-    missing), ``uv venv --python 3.12`` (uv downloads that Python when the machine lacks it: WhisperX needs
-    one older than 3.14), ``uv pip install`` of whisperx and the PyTorch build of this machine
+    """Create or repair the transcription environment, skipping what is already done: uv (pip's, in the version
+    of TRANSCRIBE_DEFAULTS["uv_version"], when it is missing), ``uv venv --python 3.12`` (uv downloads that
+    Python when the machine lacks it: WhisperX needs one older than 3.14), ``uv pip install`` of whisperx and
+    the PyTorch build of this machine
     (``torch_backend``), NLTK's punkt, and then the proof: transcribe.py --check loads the default Whisper
     model, the alignment models of the setup's languages and, with a token, pyannote, downloading them on the
     way. A proof that cannot import whisperx reinstalls it once. ``runner(cmd, timeout) -> (code, output)``,
@@ -1258,8 +1413,9 @@ def install_transcription(env_dir: str | os.PathLike | None = None, runner=None,
 
     uvc = uv if uv is not None else find_uv()
     if uvc is None:
-        step([base_python or sys.executable, "-m", "pip", "install", "--user", "--disable-pip-version-check", "uv"],
-             "install uv (python -m pip install --user uv)", 900.0, hint=_uv_hint())
+        uv_pin = f"uv=={TRANSCRIBE_DEFAULTS['uv_version']}"
+        step([base_python or sys.executable, "-m", "pip", "install", "--user", "--disable-pip-version-check", uv_pin],
+             f"install uv (python -m pip install --user {uv_pin})", 900.0, hint=_uv_hint())
         uvc = [base_python or sys.executable, "-m", "uv"]
     st = transcription_status(d) if py.is_file() else None
     if st is not None and st["problem"] == "python":       # a folder whose Python does not run: start over

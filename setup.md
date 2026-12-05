@@ -54,7 +54,7 @@ person's "yes" (the transcription rows with step 6; the token with step 7; DeepF
 | the saved workflow | `~/.claude/workflows/video-analysis.js` | delete the file |
 | the permission rules for the central folder | `~/.claude/settings.json` | restore `settings.json.bak-<date>` |
 | the transcription environment (WhisperX, PyTorch and NLTK's punkt) | `~/whisperx-env/` | delete the folder |
-| uv, when the machine has none and pip accepts it | the user's Python scripts folder (`pip install --user uv`) | `python -m pip uninstall uv` |
+| uv, when the machine has none and pip accepts it | the user's Python scripts folder (`pip install --user uv==0.13.13`) | `python -m pip uninstall uv` |
 | the Python 3.12 of that environment, which uv downloads when the machine has none | the folder that `uv python dir` prints | `uv python uninstall 3.12` |
 | the packages uv downloaded | the folder that `uv cache dir` prints | `uv cache clean` |
 | the models: Whisper, Portuguese alignment, pyannote | `~/.cache/huggingface/hub/` (or under `HF_HOME`) | delete the `models--*` folders (the cache may hold other programs' models) |
@@ -350,7 +350,8 @@ python "<skill folder>/check_environment.py" --install-transcription
 ```
 
 - Finds **uv** (on PATH, `python -m uv`, or its usual folders: `~/.local/bin`, `~/.cargo/bin`, Homebrew's
-  and WinGet's) and, without it, installs it with `python -m pip install --user uv`. Where pip refuses
+  and WinGet's) and, without it, installs it with `python -m pip install --user uv==0.13.13` (a uv already
+  on the machine is used as it is). Where pip refuses
   (`externally-managed-environment`: macOS with Homebrew and most Linux distributions), the setup stops
   before creating anything and says how to install uv on this system. The person installs it as in step 1
   (`brew install uv`, uv's installer, `sudo dnf install uv` or `sudo pacman -S uv`), and you run it again.
@@ -362,7 +363,8 @@ python "<skill folder>/check_environment.py" --install-transcription
   9xx and 10xx) transcribes on the CPU: the CUDA builds and Whisper's float16 do not support it. The
   variable `VA_TORCH_BACKEND` forces one (`cpu`, `cu126`, `cu128`…).
 - Downloads NLTK's punkt, which the alignment uses, straight from NLTK's repository into the environment
-  (NLTK's own downloader fails behind some proxies).
+  (NLTK's own downloader fails behind some proxies): the zip of a fixed commit, checked by its SHA-256
+  before anything is extracted.
 - Then the **proof**: `scripts/transcribe.py --check` loads the default Whisper model and the Portuguese
   alignment model and, with the token of step 7, pyannote, downloading them on the way. A proof that cannot
   import whisperx reinstalls it once.
@@ -439,8 +441,8 @@ python "<skill folder>/check_environment.py" --install-deepface
   `deepface==0.0.104` in it and downloads the weights of the YuNet face detector (about 230 KB) to
   `~/.deepface/weights/` (or under `DEEPFACE_HOME`), checked by their SHA-256, so that an analysis needs no
   network. A part already in place is skipped, and damaged weights are downloaded again. Then DeepFace runs
-  a detection, always: if it fails, deepface is reinstalled with its dependencies (pip again, several
-  minutes) and the detection runs once more. Running it again therefore repairs an environment that does
+  a detection, always: if it fails, deepface itself is reinstalled, without resolving its dependencies
+  again, and the detection runs once more. Running it again therefore repairs an environment that does
   not work, not only an incomplete one.
 - **Debian and Ubuntu:** `venv` needs the `python3-venv` package. Without it, the setup stops before
   creating the environment and says so: the person runs `sudo apt install python3-venv`, and you run this

@@ -363,7 +363,8 @@ def test_install_deepface_runs_the_missing_steps(tmp_path, monkeypatch, weights)
     r = environment.install_deepface(base_python="C:/Python/python.exe", runner=runner, opener=FakeOpener(WEIGHTS))
     py = str(environment.deepface_python(env_dir))
     check = [py, "-B", "-c", environment._DEEPFACE_CHECK]
-    assert ran == [["C:/Python/python.exe", "-m", "venv", str(env_dir)],
+    assert ran == [["C:/Python/python.exe", "-c", "import ensurepip"],             # venv puts pip in with it
+                   ["C:/Python/python.exe", "-m", "venv", str(env_dir)],
                    [py, "-m", "pip", "install", "--disable-pip-version-check", "deepface==0.0.104"], check]
     assert r["env"] == env_dir.as_posix() and r["status"]["ok"] is True and weights.read_bytes() == WEIGHTS
     assert r["done"] == [f"create the environment {env_dir.as_posix()}", "install deepface 0.0.104",
@@ -390,14 +391,16 @@ def test_install_deepface_replaces_damaged_weights(tmp_path, monkeypatch, weight
 def test_install_deepface_reinstalls_when_the_detection_fails(tmp_path, monkeypatch, weights):
     """Version and weights in place, but DeepFace does not load (a native library, half an interrupted
     install): before, the setup said "already in place" and repaired nothing. Now the detection fails,
-    deepface is reinstalled with its dependencies, and the detection runs again."""
+    deepface itself is reinstalled, and the detection runs again. ``--no-deps``: the repair does not resolve
+    every dependency again, which would bring whatever onnxruntime or OpenCV is newest that day."""
     monkeypatch.setenv("VA_DEEPFACE_ENV", str(tmp_path / "env"))
     monkeypatch.setattr(environment, "deepface_status", lambda env=None: {"ok": True, "problem": None, "detail": "x"})
     environment.deepface_python().parent.mkdir(parents=True)
     environment.deepface_python().write_bytes(b"")
     py = str(environment.deepface_python())
     check = [py, "-B", "-c", environment._DEEPFACE_CHECK]
-    reinstall = [py, "-m", "pip", "install", "--disable-pip-version-check", "--force-reinstall", "deepface==0.0.104"]
+    reinstall = [py, "-m", "pip", "install", "--disable-pip-version-check", "--force-reinstall", "--no-deps",
+                 "deepface==0.0.104"]
     dll = "ImportError: DLL load failed while importing onnxruntime_pybind11_state"
     answers, ran = iter([(1, f"Traceback\n{dll}\n"), (0, "ok"), (0, "ok")]), []
 
@@ -425,3 +428,122 @@ def test_install_deepface_failure_reports_the_end_of_the_output(tmp_path, monkey
         environment.install_deepface(runner=lambda cmd, timeout: (1, "Collecting deepface\n\nERROR: No matching distribution"))
     assert str(exc.value) == ("could not install deepface 0.0.104 (exit 1): Collecting deepface | "
                               "ERROR: No matching distribution")
+
+
+# What Debian's and Ubuntu's venv says when ensurepip, which puts pip in the new environment, is missing
+DEBIAN_SAYS = ("The virtual environment was not created successfully because ensurepip is not\navailable.  On "
+               "Debian/Ubuntu systems, you need to install the python3-venv\npackage using the following command.\n\n"
+               "    apt install python3.12-venv\n\nYou may need to use sudo with that command.  After installing the "
+               "python3-venv\npackage, recreate your virtual environment.\n\nFailing command: {py}\n")
+
+
+class Debian:
+    """A Debian or Ubuntu machine for install_deepface (there is none here: simulated). ``ensurepip``: the
+    module is there (python3-venv installed); ``venv_fails``: ``python -m venv`` fails anyway. That venv makes
+    the environment's Python, pyvenv.cfg and lib/ first, then puts pip in, and when that fails it exits 1 and
+    leaves the half-made folder (seen on Debian). pip and the package are marker files: ``pip`` (pip is in the
+    environment) and ``deepface`` (installed)."""
+
+    def __init__(self, env_dir: Path, ensurepip: bool = True, venv_fails: bool = False):
+        self.env_dir, self.ensurepip, self.venv_fails, self.ran = env_dir, ensurepip, venv_fails, []
+        self.py = environment.deepface_python(env_dir)
+
+    def half_made(self) -> None:
+        self.py.parent.mkdir(parents=True, exist_ok=True)
+        self.py.write_bytes(b"")
+        (self.env_dir / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+        (self.env_dir / "lib").mkdir(exist_ok=True)
+
+    def status(self, env=None) -> dict:
+        if not self.py.is_file():
+            return {"ok": False, "problem": "absent"}
+        if (self.env_dir / "deepface").is_file():
+            return {"ok": True, "problem": None, "detail": "deepface 0.0.104"}
+        return {"ok": False, "problem": "modules", "detail": "lacks deepface, cv2"}
+
+    def __call__(self, cmd, timeout):
+        self.ran.append(cmd)
+        if cmd[1:] == ["-c", "import ensurepip"]:
+            return (0, "") if self.ensurepip else (1, "ModuleNotFoundError: No module named 'ensurepip'")
+        if cmd[1:3] == ["-m", "venv"]:
+            self.half_made()
+            if self.venv_fails or not self.ensurepip:
+                return 1, DEBIAN_SAYS.format(py=f"{self.py} -m ensurepip --upgrade --default-pip")
+            (self.env_dir / "pip").write_bytes(b"")
+            return 0, ""
+        if cmd[:3] == [str(self.py), "-m", "pip"]:
+            if not (self.env_dir / "pip").is_file():
+                return 1, f"{self.py}: No module named pip"
+            if "install" in cmd:
+                (self.env_dir / "deepface").write_bytes(b"")
+            return 0, "ok"
+        return 0, "ok"                                         # the detection
+
+
+@pytest.fixture
+def debian(tmp_path, monkeypatch, weights):
+    env_dir = tmp_path / "user" / "deepface-env"
+    monkeypatch.setenv("VA_DEEPFACE_ENV", str(env_dir))
+    machine = Debian(env_dir)
+    monkeypatch.setattr(environment, "deepface_status", machine.status)
+    return machine
+
+
+def test_install_deepface_without_ensurepip_creates_nothing(debian):
+    """Debian or Ubuntu without python3-venv: the setup stops before creating the environment, and says what
+    to install. It used to start venv, which left a half-made folder behind."""
+    debian.ensurepip = False
+    with pytest.raises(environment.SetupError) as exc:
+        environment.install_deepface(base_python="/usr/bin/python3", runner=debian, opener=no_download)
+    assert str(exc.value).startswith("/usr/bin/python3 has no ensurepip, which python -m venv needs")
+    assert "sudo apt install python3-venv" in str(exc.value)
+    assert debian.ran == [["/usr/bin/python3", "-c", "import ensurepip"]] and not debian.env_dir.exists()
+
+
+def test_install_deepface_removes_a_failed_creation_and_makes_it_again(debian):
+    """A venv that fails halfway: what it made goes away, so the next run (here, once venv works) creates the
+    environment again instead of finding a Python without pip and failing forever."""
+    debian.venv_fails = True
+    with pytest.raises(environment.SetupError) as exc:
+        environment.install_deepface(base_python="/usr/bin/python3", runner=debian, opener=no_download)
+    assert "recreate your virtual environment" in str(exc.value)
+    assert str(exc.value).endswith(f"; what it made in {debian.env_dir.as_posix()} was removed")
+    assert not debian.env_dir.exists()
+    debian.env_dir.mkdir(parents=True)                         # a folder made beforehand stays, empty
+    with pytest.raises(environment.SetupError):
+        environment.install_deepface(base_python="/usr/bin/python3", runner=debian, opener=no_download)
+    assert debian.env_dir.is_dir() and not list(debian.env_dir.iterdir())
+    debian.venv_fails, debian.ran = False, []
+    r = environment.install_deepface(base_python="/usr/bin/python3", runner=debian, opener=no_download)
+    py = str(debian.py)
+    assert debian.ran == [["/usr/bin/python3", "-c", "import ensurepip"],
+                          ["/usr/bin/python3", "-m", "venv", str(debian.env_dir)],
+                          [py, "-m", "pip", "install", "--disable-pip-version-check", "deepface==0.0.104"],
+                          [py, "-B", "-c", environment._DEEPFACE_CHECK]]
+    assert r["done"] == [f"create the environment {debian.env_dir.as_posix()}", "install deepface 0.0.104"]
+    assert r["status"]["ok"] is True
+
+
+def test_install_deepface_makes_again_an_environment_without_pip(debian):
+    """The folder an older setup left on Debian (bin/python and pyvenv.cfg, no pip): every run after
+    ``apt install python3-venv`` failed with "No module named pip". Now it is removed and created again."""
+    debian.half_made()
+    r = environment.install_deepface(base_python="/usr/bin/python3", runner=debian, opener=no_download)
+    py = str(debian.py)
+    assert debian.ran == [[py, "-m", "pip", "--version"],
+                          ["/usr/bin/python3", "-c", "import ensurepip"],
+                          ["/usr/bin/python3", "-m", "venv", str(debian.env_dir)],
+                          [py, "-m", "pip", "install", "--disable-pip-version-check", "deepface==0.0.104"],
+                          [py, "-B", "-c", environment._DEEPFACE_CHECK]]
+    assert r["done"][0] == f"remove the environment {debian.env_dir.as_posix()}, which had no pip"
+    assert r["status"]["ok"] is True and (debian.env_dir / "pip").is_file()
+
+
+def test_install_deepface_refuses_a_folder_that_is_not_an_environment(debian):
+    """Only an environment is removed and made again: a folder of something else stays as it is, and nothing
+    runs in it."""
+    debian.env_dir.mkdir(parents=True)
+    (debian.env_dir / "notas.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(environment.SetupError, match="exists and is not a Python environment"):
+        environment.install_deepface(runner=debian, opener=no_download)
+    assert debian.ran == [] and [p.name for p in debian.env_dir.iterdir()] == ["notas.txt"]

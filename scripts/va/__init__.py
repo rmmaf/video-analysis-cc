@@ -291,8 +291,11 @@ TRANSCRIBE_DEFAULTS = {
     "whisperx_version": "3.8.6",    # the only version prepare.py runs: it is in the transcript's cache key
     # what whisperx 3.8.6 pins; installed explicitly so that --torch-backend routes them to the PyTorch index
     "torch_packages": ["torch==2.8.0", "torchaudio==2.8.0", "torchvision==0.23.0"],
-    # NVIDIA driver -> PyTorch index (the first whose minimum driver the machine meets); below them, cpu
-    "cuda_backends": [[570, "cu128"], [528, "cu126"]],
+    # NVIDIA driver -> PyTorch index (the first whose minimum driver the machine meets), per system (CUDA 12.6 runs
+    # from driver 528 on Windows and from 525 on Linux); below them, cpu
+    "cuda_backends": {"win32": [[570, "cu128"], [528, "cu126"]], "linux": [[570, "cu128"], [525, "cu126"]]},
+    # the uv that the setup installs with pip when the machine has none (one already there is used as it is)
+    "uv_version": "0.13.13",
     # below this compute capability (Maxwell, Pascal: GTX 9xx/10xx) the GPU is not used: PyTorch 2.8's cu128
     # build has no kernels for sm_50-sm_61 and CTranslate2's float16 needs 7.0; keep transcribe.py's in step
     "gpu_min_compute_cap": 7.0,
@@ -307,8 +310,11 @@ TRANSCRIBE_DEFAULTS = {
     "whisper_files": ["model.bin"],
     "setup_languages": ["pt"],
     # NLTK's sentence tokenizer, which the alignment uses: downloaded straight from NLTK's repository (its own
-    # downloader refuses to run behind some proxies), checked per language
-    "punkt_url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/tokenizers/punkt_tab.zip",
+    # downloader refuses to run behind some proxies), at a fixed commit and checked by its SHA-256 (4,319,076
+    # bytes: punkt_tab/<language>/ for 19 languages), then per language
+    "punkt_url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/"
+                 "packages/tokenizers/punkt_tab.zip",
+    "punkt_sha256": "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106",
     "punkt_languages": ["portuguese", "english"],
     "punkt_files": ["collocations.tab", "sent_starters.txt", "abbrev_types.txt", "ortho_context.tab"],
     "batch_size": {"cuda": 16, "cpu": 8},

@@ -1,4 +1,5 @@
-# The pytest suite on Windows, macOS and Linux, and tests/harness.mjs (the workflow, with simulated agents).
+# The pytest suite on Windows, macOS and Linux, tests/harness.mjs (the workflow, with simulated agents), and
+# check_environment.py refusing an ffmpeg older than the minimum.
 # VA_STRICT_SKIPS=1: a test that skips for a reason tests/strict_skips.py does not declare fails the run, so a
 # runner without ffmpeg, x264, Node.js, numpy or Pillow cannot pass for green.
 name: Tests
@@ -133,3 +134,38 @@ jobs:
         run: |
           node --version
           node tests/harness.mjs
+
+  # Ubuntu 22.04's own ffmpeg (4.4.2) is older than the 5.1 the skill needs: the verifier must refuse it. In a
+  # container, so that the job does not depend on how long GitHub keeps the 22.04 runner; root, without sudo.
+  old-ffmpeg:
+    name: Ubuntu 22.04, apt's ffmpeg 4.4 is refused
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install ffmpeg and Python (apt)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ffmpeg python3
+
+      - name: The verifier shows ffmpeg and ffprobe as missing, with the version found and the minimum
+        run: |
+          python3 - <<'EOF'
+          import re, subprocess, sys
+          r = subprocess.run([sys.executable, "check_environment.py"], capture_output=True, text=True)
+          print(r.stdout + r.stderr)
+          for tool in ("ffmpeg", "ffprobe"):
+              first = subprocess.run([tool, "-version"], capture_output=True, text=True).stdout.splitlines()[0]
+              found = re.search(r"version\s+(\S+)", first).group(1)
+              lines = [line for line in r.stdout.splitlines() if line.split()[1:2] == [tool]]
+              if len(lines) != 1 or not lines[0].startswith("[MISSING]"):
+                  sys.exit(f"expected one [MISSING] line for {tool} {found}, got {lines}")
+              if f"{tool} {found}" not in lines[0] or "5.1 or newer" not in lines[0]:
+                  sys.exit(f"the {tool} line does not name {found} and the minimum 5.1: {lines[0]}")
+          if r.returncode != 1:
+              sys.exit(f"check_environment.py exited with {r.returncode}, not 1")
+          EOF

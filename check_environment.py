@@ -30,8 +30,10 @@ above one of these two; and, on macOS and Linux, when a folder name in its path 
 and permissions then come out [MISSING], --apply-permissions writes nothing, and --paths prints "request":
 null with the reason under "error" (exit code 1).
 
-Items: python (3.10+), ffmpeg, ffprobe, numpy, pillow, central-folder, permissions and transcription come
-out [OK] or [MISSING]; agents and workflow come out [OK] or [WARN] (without the copies, the skill runs in
+Items: python (3.10+), ffmpeg and ffprobe (5.1+), numpy, pillow (9.1+), central-folder, permissions and
+transcription come out [OK] or [MISSING] (transcription [WARN] on an Intel Mac, which cannot run it; a
+version that cannot be read counts as new enough); each [MISSING] tool or library names the command that
+installs it on this system; agents and workflow come out [OK] or [WARN] (without the copies, the skill runs in
 inline mode and passes the script inline to the Workflow); speakers comes out [OK] or [WARN] (without a
 Hugging Face token with access to the pyannote model, the subtitles the skill makes do not separate the
 speakers); deepface comes out [OK] or [WARN] (optional: without it, the skill does not mask the webcam over
@@ -49,9 +51,11 @@ cache). It skips what is already there. It takes several GB and can take tens of
 --install-deepface creates %USERPROFILE%\\deepface-env (or the folder in VA_DEEPFACE_ENV) with
 ``python -m venv``, installs deepface==0.0.104 in it and downloads the YuNet weights to
 %USERPROFILE%\\.deepface\\weights (or DEEPFACE_HOME), skipping what is already there (damaged weights are
-downloaded again). Then DeepFace runs a detection, always; if it fails, deepface is reinstalled with its
-dependencies and the detection runs again. The environment takes about 350 MB on disk, and pip can take
-several minutes.
+downloaded again). Then DeepFace runs a detection, always; if it fails, deepface itself is reinstalled
+(its dependencies are not resolved again) and the detection runs again. Without ensurepip (Debian and
+Ubuntu without python3-venv) nothing is created, a creation that fails halfway leaves nothing behind, and an
+environment without pip is made again. The environment takes about 350 MB on disk, and pip can take several
+minutes.
 
 Exit code 0 = ready (a warning does not count), 1 = something is missing, 2 = arguments not accepted. A
 Python older than 3.10 cannot run the checks: with any option, the output is then the python line alone, as
@@ -91,10 +95,6 @@ STEPS = {
     "speakers": "7-speakers",
     "deepface": "8-webcam timeline", "install-deepface": "8-webcam timeline",
 }
-MAC = sys.platform == "darwin"
-HINT_FFMPEG = " (brew install ffmpeg)" if MAC else " (winget install --id Gyan.FFmpeg -e)"
-HINT_LIBS = (" (brew install numpy pillow, or python3 -m pip install numpy Pillow with python.org's Python)" if MAC
-             else " (python -m pip install numpy Pillow)")
 LABEL = {"ok": "[OK]     ", "missing": "[MISSING]", "warn": "[WARN]   "}
 # The Workflow keeps in memory, per session, the saved workflow it has already read: once the file is
 # replaced, the name keeps running the previous version until Claude Code reopens (step 6 of SKILL.md).
@@ -105,6 +105,54 @@ NOTE_WORKFLOW = ("this Claude Code session may keep the previous version of the 
 
 def item(ident: str, state: str, detail: str, **extra) -> dict:
     return {"id": ident, "state": state, "detail": detail, "step": STEPS.get(ident), **extra}
+
+
+def _least(key: str) -> str:
+    return ".".join(str(n) for n in environment.MIN_VERSIONS[key])
+
+
+def ffmpeg_hint(old: bool = False, system: str | None = None) -> str:
+    """The command that installs ffmpeg and ffprobe on this system (``old``: the ones found are older than the
+    minimum): winget on Windows, Homebrew on macOS, the distribution's package on Linux, except where that one
+    is too old (apt's on Ubuntu 22.04 and Debian 11)."""
+    system = system or sys.platform
+    if system == "win32":
+        return " (winget install --id Gyan.FFmpeg -e)"
+    if system == "darwin":
+        return " (brew install ffmpeg)"
+    packager = environment.linux_packager()
+    if old:
+        where = "from outside apt, " if packager == "apt" else ""
+        return (f" (an ffmpeg {_least('ffmpeg')} or newer {where}such as a static build linked from "
+                "https://ffmpeg.org/download.html, in a folder ahead on PATH)")
+    return {"apt": " (sudo apt install ffmpeg)",
+            "dnf": " (sudo dnf install ffmpeg --allowerasing, with RPM Fusion enabled)",
+            "pacman": " (sudo pacman -S ffmpeg)"}.get(packager, " (the ffmpeg package of this distribution)")
+
+
+def libs_hint(old: bool = False, system: str | None = None, exe: str | None = None, own: bool | None = None) -> str:
+    """The command that installs numpy and Pillow (``old``: Pillow is older than the minimum) for the Python
+    being checked: pip on Windows, Homebrew on macOS. On Linux, the distribution's packages when it is the
+    distribution's own Python (``own``: /usr, not a virtual environment), else pip into this one (``exe``: a
+    virtual environment, pyenv's, conda's), which the distribution's packages do not reach."""
+    system = system or sys.platform
+    pillow = f'"Pillow>={_least("pillow")}"'
+    if system == "win32":
+        return f" (python -m pip install --upgrade {pillow})" if old else " (python -m pip install numpy Pillow)"
+    if system == "darwin":
+        return (f" (python3 -m pip install --upgrade {pillow})" if old else
+                " (brew install numpy pillow, or python3 -m pip install numpy Pillow with python.org's Python)")
+    exe = exe or sys.executable or "python3"
+    if own is None:
+        own = sys.prefix == sys.base_prefix == "/usr"
+    if not own:
+        return f' ("{exe}" -m pip install --upgrade {pillow})' if old else f' ("{exe}" -m pip install numpy Pillow)'
+    if old:   # apt's 9.0 on Ubuntu 22.04: pip puts a newer one in the user's folder, ahead of it (setup.md, step 2)
+        return f' (python3 -m pip install --user "numpy>=1.24" {pillow})'
+    return {"apt": " (sudo apt install python3-numpy python3-pil)",
+            "dnf": " (sudo dnf install python3-numpy python3-pillow)",
+            "pacman": " (sudo pacman -S python-numpy python-pillow)"}.get(
+        environment.linux_packager(), " (the numpy and Pillow packages of this distribution)")
 
 
 def line(state: str, ident: str, detail: str, step: str | None) -> str:
@@ -204,13 +252,14 @@ def action_install_transcription() -> dict:
 
 def transcription_item() -> dict:
     """The transcription environment: [OK] when it works and the setup already downloaded the default Whisper
-    model and the Portuguese alignment model; [MISSING] otherwise (without it, every video needs its .vtt)."""
+    model and the Portuguese alignment model; [WARN] on a machine that cannot run it (an Intel Mac: the setup
+    ends without it); [MISSING] otherwise (without it, every video needs its .vtt)."""
     st = environment.transcription_status()
     keys = ("env", "python", "python_version", "version", "expected", "torch", "backend", "device", "gpu",
             "default_model", "token", "models", "nltk_data", "login_command")
     extra = {k: st.get(k) for k in keys}
     if st["state"] == "unsupported":
-        return item("transcription", "missing", st["detail"], **extra), st
+        return item("transcription", "warn", st["detail"], **extra), st
     if st["state"] == "absent":
         return item("transcription", "missing", f"{st['detail']}; without it, every video needs a .vtt of the same "
                     "name (--install-transcription creates it: about 6.5 GB)", **extra), st
@@ -260,11 +309,11 @@ def checks(home: Path, chome: Path) -> list[dict]:
     items.append(item("python", "ok" if py["ok"] else "missing", py["detail"]))
     for name in ("ffmpeg", "ffprobe"):
         st = environment.tool_status(name)
-        hint = "" if st["ok"] else HINT_FFMPEG
+        hint = "" if st["ok"] else ffmpeg_hint(old=bool(st.get("old")))
         items.append(item(name, "ok" if st["ok"] else "missing", st["detail"] + hint))
     for name in ("numpy", "pillow"):
         st = environment.module_status(name)
-        hint = "" if st["ok"] else HINT_LIBS
+        hint = "" if st["ok"] else libs_hint(old=bool(st.get("old")))
         items.append(item(name, "ok" if st["ok"] else "missing", st["detail"] + hint))
     ws = environment.workspace_status(home, create=True, chome=chome)
     items.append(item("central-folder", "ok" if ws["ok"] else "missing", ws["detail"]))

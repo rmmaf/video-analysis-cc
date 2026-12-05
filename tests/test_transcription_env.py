@@ -2,6 +2,7 @@
 interpreter over a fake site-packages on PYTHONPATH, so no WhisperX is needed), the PyTorch build by the NVIDIA
 driver, uv, NLTK's punkt (an in-memory zip) and the installation with a fake runner: nothing is installed or
 downloaded here."""
+import hashlib
 import io
 import json
 import os
@@ -158,11 +159,21 @@ def test_intel_mac_is_unsupported(monkeypatch, env_dir):
 # --- the GPU and the PyTorch build ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("driver, backend", [(581, "cu128"), (570, "cu128"), (566, "cu126"), (528, "cu126"),
-                                             (472, "cpu")])
+                                             (527, "cpu"), (472, "cpu")])
 def test_torch_backend_by_driver(monkeypatch, driver, backend):
     monkeypatch.delenv("VA_TORCH_BACKEND", raising=False)
     monkeypatch.setattr(E.sys, "platform", "win32")
     assert E.torch_backend({"driver_major": driver, "vram_mb": 8000}) == backend
+
+
+@pytest.mark.parametrize("driver, backend", [(570, "cu128"), (566, "cu126"), (528, "cu126"), (525, "cu126"),
+                                             (524, "cpu"), (470, "cpu")])
+def test_torch_backend_by_driver_on_linux(monkeypatch, driver, backend):
+    """CUDA 12.6 runs from driver 525 on Linux (528 on Windows): the 525 to 527 drivers of Ubuntu 22.04 used to
+    get the CPU build."""
+    monkeypatch.delenv("VA_TORCH_BACKEND", raising=False)
+    monkeypatch.setattr(E.sys, "platform", "linux")
+    assert E.torch_backend({"driver_major": driver, "vram_mb": 12288, "compute_cap": 8.6}) == backend
 
 
 @pytest.mark.parametrize("cc, driver, backend", [(6.1, 581, "cpu"), (5.2, 581, "cpu"), (6.0, 570, "cpu"),
@@ -223,14 +234,21 @@ def test_find_uv(monkeypatch, tmp_path):
 # --- NLTK's punkt ---------------------------------------------------------------------------------------------
 
 def punkt_zip(languages=("portuguese", "english"), extra=()) -> bytes:
+    """A stand-in for NLTK's punkt_tab.zip; the same bytes on every call (a fixed date in each entry), so a test
+    can make its SHA-256 the expected one (``trust``)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for lang in languages:
             for f in PUNKT_FILES:
-                z.writestr(f"punkt_tab/{lang}/{f}", "x")
+                z.writestr(zipfile.ZipInfo(f"punkt_tab/{lang}/{f}", date_time=(2024, 1, 2, 3, 4, 6)), "x")
         for name in extra:
-            z.writestr(name, "x")
+            z.writestr(zipfile.ZipInfo(name, date_time=(2024, 1, 2, 3, 4, 6)), "x")
     return buf.getvalue()
+
+
+def trust(monkeypatch, data: bytes) -> None:
+    """Make ``data`` the punkt package the setup expects (TRANSCRIBE_DEFAULTS["punkt_sha256"])."""
+    monkeypatch.setitem(TRANSCRIBE_DEFAULTS, "punkt_sha256", hashlib.sha256(data).hexdigest())
 
 
 class Opener:
@@ -247,6 +265,7 @@ class Opener:
 
 def test_punkt_download_reuse_and_manual(tmp_path, monkeypatch):
     monkeypatch.setattr(E.time, "sleep", lambda s: None)
+    trust(monkeypatch, punkt_zip())
     nd = tmp_path / "nltk_data"
     op = Opener(ConnectionResetError("reset"), punkt_zip())
     assert E.prepare_punkt(nd, opener=op) == "downloaded" and op.calls == 2     # a reset connection: tried again
@@ -262,8 +281,10 @@ def test_punkt_download_reuse_and_manual(tmp_path, monkeypatch):
     (punkt_zip(languages=("portuguese",)), "lacks portuguese, english whole"),
     (punkt_zip(extra=("../fora.txt",)), "paths outside its folder"),
     (b"not a zip", "BadZipFile"),
-])
-def test_punkt_refuses_bad_packages(tmp_path, data, needle):
+], ids=["one-language", "path-outside", "not-a-zip"])
+def test_punkt_refuses_bad_packages(tmp_path, monkeypatch, data, needle):
+    """Packages with the expected SHA-256 (made so here) that are still not usable."""
+    trust(monkeypatch, data)
     nd = tmp_path / "nltk_data"
     punkt_tree(nd / "tokenizers" / "punkt_tab", languages=("portuguese",))   # an older, partial install
     (nd / "tokenizers" / "punkt_tab" / ".complete").touch()
@@ -271,6 +292,29 @@ def test_punkt_refuses_bad_packages(tmp_path, data, needle):
         E.prepare_punkt(nd, opener=Opener(data))
     assert needle in str(exc.value) and "download https://raw.githubusercontent.com/nltk/nltk_data" in str(exc.value)
     assert not (nd / "tokenizers" / "punkt_tab.downloading").exists() and not (tmp_path / "fora.txt").exists()
+
+
+def test_punkt_is_pinned_and_checked_by_its_hash(tmp_path, monkeypatch):
+    """The package comes from a fixed commit of NLTK's repository, not from a branch that moves, and bytes with
+    another SHA-256 are refused before anything is written: no folder is left. The error still says how to do
+    it by hand, with that exact file."""
+    url, expected = TRANSCRIBE_DEFAULTS["punkt_url"], TRANSCRIBE_DEFAULTS["punkt_sha256"]
+    assert url == ("https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/"
+                   "packages/tokenizers/punkt_tab.zip")
+    assert expected == "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106"
+    nd = tmp_path / "nltk_data"
+    data = punkt_zip()                                 # whole, but not the package the setup checked
+    got = hashlib.sha256(data).hexdigest()
+    op = Opener(data)
+    with pytest.raises(E.SetupError) as exc:
+        E.prepare_punkt(nd, opener=op)
+    assert op.calls == 1 and not nd.exists()
+    assert f"the download has SHA-256 {got}, not the expected {expected}" in str(exc.value)
+    assert str(exc.value).endswith(f"download {url} by hand (that exact file, whose SHA-256 is {expected}) and "
+                                   f"extract it in {(nd / 'tokenizers').as_posix()}")
+    trust(monkeypatch, data)                           # the expected bytes pass
+    assert E.prepare_punkt(nd, opener=Opener(data)) == "downloaded"
+    assert E.punkt_complete(nd / "tokenizers" / "punkt_tab")
 
 
 # --- the installation ------------------------------------------------------------------------------------------
@@ -382,21 +426,45 @@ def test_install_proof_failure(machine):
 
 
 def test_install_without_uv(machine, env_dir, monkeypatch):
-    """No uv anywhere: pip installs it for this Python, and ``python -m uv`` runs it."""
+    """No uv anywhere: pip installs it for this Python, in the version the setup was checked with, and
+    ``python -m uv`` runs it."""
     monkeypatch.setattr(E, "find_uv", lambda: None)
-    E.install_transcription(runner=machine, backend="cpu", base_python="C:/Py/python.exe")
-    assert machine.cmds[0] == ["C:/Py/python.exe", "-m", "pip", "install", "--user", "--disable-pip-version-check", "uv"]
+    r = E.install_transcription(runner=machine, backend="cpu", base_python="C:/Py/python.exe")
+    assert TRANSCRIBE_DEFAULTS["uv_version"] == "0.13.13"
+    assert machine.cmds[0] == ["C:/Py/python.exe", "-m", "pip", "install", "--user", "--disable-pip-version-check",
+                               "uv==0.13.13"]
     assert machine.cmds[1][:4] == ["C:/Py/python.exe", "-m", "uv", "venv"]
+    assert r["done"][0] == "install uv (python -m pip install --user uv==0.13.13)"
 
 
 def test_install_uv_refused_points_to_the_package_manager(machine, monkeypatch):
     monkeypatch.setattr(E, "find_uv", lambda: None)
+    monkeypatch.setattr(E.sys, "platform", "linux")
+    monkeypatch.setattr(E, "linux_packager", lambda: "apt")
 
     def runner(cmd, timeout):
         return 1, "error: externally-managed-environment\n"
     with pytest.raises(E.SetupError) as exc:
         E.install_transcription(runner=runner, backend="cpu")
-    assert "externally-managed-environment" in str(exc.value) and "install uv" in str(exc.value)
+    assert "externally-managed-environment" in str(exc.value)
+    hint = str(exc.value).split("externally-managed-environment; ", 1)[1]
+    assert hint == "install uv with its installer (curl -LsSf https://astral.sh/uv/install.sh | sh) and run it again"
+
+
+@pytest.mark.parametrize("system, packager, hint", [
+    ("win32", None, "install uv (winget install --id=astral-sh.uv -e) and run it again"),
+    ("darwin", None, "install uv with Homebrew (brew install uv) and run it again"),
+    ("linux", "apt", "install uv with its installer (curl -LsSf https://astral.sh/uv/install.sh | sh) and run it again"),
+    ("linux", None, "install uv with its installer (curl -LsSf https://astral.sh/uv/install.sh | sh) and run it again"),
+    ("linux", "dnf", "install uv (sudo dnf install uv) and run it again"),
+    ("linux", "pacman", "install uv (sudo pacman -S uv) and run it again"),
+])
+def test_uv_hint_per_system(monkeypatch, system, packager, hint):
+    """When pip could not install uv (PEP 668), the hint names this system's way: never winget on Linux, and
+    never the pip command that just failed."""
+    monkeypatch.setattr(E.sys, "platform", system)
+    monkeypatch.setattr(E, "linux_packager", lambda: packager)
+    assert E._uv_hint() == hint and "pip" not in hint
 
 
 def test_install_replaces_an_environment_whose_python_does_not_run(machine, env_dir):
