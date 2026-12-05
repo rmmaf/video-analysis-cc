@@ -1,6 +1,6 @@
 {
  "schema": "va.baseline-summary/1",
- "origin": "prior-art frames.py run of 2026-09-29 (docs/prior-art/resumos/*.json, rodar_frames.log, complemento.json, indice_janelas.json)",
+ "origin": "frames.py run of 2026-09-29 (the September prototype, not part of this repository): its JSON summaries, rodar_frames.log, complemento.json and indice_janelas.json",
  "method": "2 fps, 480x270 gray decision, global hot mask, >0.8% px with |diff|>18 vs last kept; second full-res MJPEG pass (q:v 3); 50-frame/600 s windows, tail <12 merged",
  "runtime_note": "runtime_s = wall time of frames.py per video (both decodes + alignment); qa_1405 ran alone, the other six ran 3 at a time (ProcessPoolExecutor max_workers=3), so their numbers include contention",
  "complement_note": "complement_* = windows of 50 frames re-run because the Sonnet analyst skipped frames (lesson 1: 17-38 frames missing per window)",
