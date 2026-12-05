@@ -380,7 +380,7 @@ Run from the skill folder (on Windows, `python` instead of `python3`):
 
 ```bash
 python3 -B -m pytest -q                  # unit tests and synthetic videos
-python3 -B -m pytest -q --run-real       # includes the real videos of tests/fixtures.json
+python3 -B -m pytest -q --run-real       # includes your own recordings (tests/fixtures.local.json)
 python3 -B -m pytest -q --run-slow       # includes the performance tests
 python3 tests/check_run.py <run_dir>     # checks a finished run
 node tests/harness.mjs                   # optional: the workflow, with simulated agents (Node.js 24)
@@ -416,9 +416,14 @@ node tests/harness.mjs                   # optional: the workflow, with simulate
 - The transcription tests (`test_transcript.py`, `test_transcription_env.py`, `test_transcribe_script.py`
   and the transcription part of `test_prepare_cli.py`) need neither WhisperX nor a network: a fake
   `transcribe.py`, fake environments and an in-memory punkt stand in for them.
-- `tests/test_vtt.py` and `tests/test_data_files.py` read real subtitle excerpts that are kept out of git
-  (see [Data and privacy](#data-and-privacy)). In a fresh clone, the tests that need those files are
-  skipped.
+- The subtitle snippets in `tests/data/vtt/` are synthetic and committed, so `tests/test_vtt.py` and
+  `tests/test_data_files.py` run in a fresh clone.
+- `--run-real` and `--run-slow` use your own recordings, which stay out of git (see
+  [Data and privacy](#data-and-privacy)). `tests/fixtures.json` shows the format with made-up entries and
+  lists the ids the tests look up, each with the kind of recording its tests expect and its acceptance
+  limits. Copy it to `tests/fixtures.local.json` and list your videos and subtitles under those ids.
+  Excerpts of real subtitles go to `tests/local/`: the tests parse every `.vtt` there. A test whose file,
+  entry or video is missing is skipped, and `-rs` shows the reason.
 
 ## Troubleshooting
 
@@ -453,9 +458,11 @@ Symptoms, causes and fixes, including permissions, agents, Workflow and the setu
 - The agents do not copy sensitive values that appear on the screen or in the speech, such as a password,
   token, key, connection string, CPF, phone number or personal e-mail. They record only that the data
   appeared, in which frame and at what time.
-- The real meeting excerpts used in the tests are kept out of git by `.gitignore`: the subtitles in
-  `tests/data/vtt/`, except the synthetic `edge_cases.vtt`. They exist only on the original machine; the
-  rule is in [`tests/data/vtt/README.md`](tests/data/vtt/README.md).
+- Real recordings stay out of git. The subtitle snippets in `tests/data/vtt/` are synthetic (invented
+  sentences, names and ids) and `tests/fixtures.json` only shows a format. What the tests use from real
+  recordings stays on your machine, in two places that `.gitignore` covers: the list of your videos in
+  `tests/fixtures.local.json` and the excerpts of your subtitles in `tests/local/`. The rule is in
+  [`tests/data/vtt/README.md`](tests/data/vtt/README.md), and `tests/test_data_files.py` checks it.
 - `.gitattributes` turns off line-ending conversion for the `.vtt` files, which the tests read byte by byte.
 
 ## Known limitations

@@ -1,10 +1,11 @@
-"""va.vtt: the cues stage (spec section 4) on the real snippets of tests/data/vtt, synthetic
-payloads and, with --run-real, the full VTTs of tests/fixtures.json."""
+"""va.vtt: the cues stage (spec section 4) on the synthetic snippets of tests/data/vtt, inline
+payloads and, with --run-real, the full VTTs of tests/fixtures.local.json and the excerpts of
+real subtitles in tests/local."""
 import json
 
 import pytest
 
-from conftest import DATA_DIR
+from conftest import DATA_DIR, LOCAL_DIR, REAL_FIXTURE_IDS
 from va import CUES_DEFAULTS
 from va.common import s_to_ms
 from va.contracts import check_cues
@@ -84,6 +85,7 @@ def test_cp1252_fallback_equals_utf8_text():
     assert any("cp1252" in w for w in cp["warnings"])
     assert not any("cp1252" in w for w in utf8["warnings"])
     assert "botão" in cp["cues"][2]["text"]
+    assert "menu… deixa" in cp["cues"][4]["text"]  # byte 0x85: an ellipsis in cp1252, a control character in latin-1
 
 
 # --- the four styles -----------------------------------------------------------------------------
@@ -93,13 +95,13 @@ def test_whisperx_prefixes_and_speakers_by_first_appearance():
     assert check_cues(doc) == []
     assert doc["vtt"]["style"] == "whisperx" and doc["vtt"]["language"] == "pt"
     assert [(s["tag"], s["name"]) for s in doc["speakers"]] == [("S1", "SPEAKER_01"), ("S2", "SPEAKER_00")]
-    assert doc["stats"]["raw"] == doc["stats"]["kept"] == 25
-    assert doc["cues"][0]["text"] == "Olá, pessoal, neste vídeo a gente vai ver o passo a passo para subir uma VM."
+    assert doc["stats"]["raw"] == doc["stats"]["kept"] == 12
+    assert doc["cues"][0]["text"] == "Oi, turma, hoje a gente vai montar a planilha de presença da oficina."
     assert not any(c["text"].startswith("SPEAKER") for c in doc["cues"])
     texts = [c["text"] for c in doc["cues"]]
-    i = texts.index("Depois eu")  # a sentence split across speakers is never merged
+    i = texts.index("Aí depois eu")  # a sentence split across speakers is never merged
     assert doc["cues"][i]["spk"] == "S2" and doc["cues"][i + 1]["spk"] == "S1"
-    assert doc["cues"][i + 1]["text"].startswith("clicar aqui")
+    assert doc["cues"][i + 1]["text"].startswith("marca um xis")
 
 
 def test_whisperx_falante_unknown_and_long_cue_split():
@@ -107,16 +109,16 @@ def test_whisperx_falante_unknown_and_long_cue_split():
     assert check_cues(doc) == []
     tags = by_tag(doc)
     assert tags["S?"]["name"] == "FALANTE_?" and tags["S?"]["cues"] == 1
-    assert [s["tag"] for s in doc["speakers"]] == ["S1", "S2", "S3", "S?"]
+    assert [s["tag"] for s in doc["speakers"]] == ["S1", "S2", "S?", "S3"]  # S? takes no number
     assert doc["stats"]["split_long"] == 1
-    chunks = [c for c in doc["cues"] if c["src"] == [12]]  # the 26.4 s unpunctuated cue
+    chunks = [c for c in doc["cues"] if c["src"] == [7]]  # the 24.8 s unpunctuated cue
     assert len(chunks) >= 3 and all(c["approx"] and c["spk"] == "S1" for c in chunks)
-    assert chunks[0]["start"] == 217.755 and chunks[-1]["end"] == 244.147
+    assert chunks[0]["start"] == 206.455 and chunks[-1]["end"] == 231.275
     for a, b in zip(chunks, chunks[1:]):
         assert a["end"] == b["start"]
     assert all(4.0 <= c["end"] - c["start"] <= 12.0 for c in chunks)
     joined = " ".join(c["text"] for c in chunks)
-    assert joined.startswith("dentro da própria planilha") and joined.endswith("que fica aqui na página")
+    assert joined.startswith("e aí o que eu fiz foi") and joined.endswith("a cada quinze dias")
 
 
 def test_teams_voices_ids_and_overlaps():
@@ -124,13 +126,13 @@ def test_teams_voices_ids_and_overlaps():
     assert check_cues(doc) == []
     assert doc["vtt"]["style"] == "teams"
     names = [s["name"] for s in doc["speakers"]]
-    assert names[:2] == ["Marcos Andrade Lima Junior", "Tiago Nunes Prado"]
+    assert names[:2] == ["Ana Exemplo Souza", "Bruno Modelo Lima"]
     c0 = doc["cues"][0]
-    assert (c0["start"], c0["end"], c0["spk"], c0["text"], c0["utt"]) == (3.65, 4.53, "S1", "Conferir a lista.", 6)
-    multi = next(c for c in doc["cues"] if c["text"].startswith("a lista ela é"))
-    assert multi["text"] == "a lista ela é quantas linhas você já entregou até agora e quantas ainda faltam marcar"
-    assert multi["utt"] == 9 and multi["spk"] == "S2"
-    assert [c["utt"] for c in doc["cues"]][:6] == [6, 7, 8, 9, 9, 18]
+    assert (c0["start"], c0["end"], c0["spk"], c0["text"], c0["utt"]) == (2.15, 3.41, "S1", "Vamos conferir a agenda.", 3)
+    multi = next(c for c in doc["cues"] if c["text"].startswith("ficou para as dez"))
+    assert multi["text"] == "ficou para as dez e a de quarta eu ainda preciso confirmar com o pessoal da outra sala"
+    assert multi["utt"] == 6 and multi["spk"] == "S2"
+    assert [c["utt"] for c in doc["cues"]][:6] == [3, 4, 5, 6, 6, 11]
     # overlaps between different speakers are kept (cues 1/2 of the snippet)
     a, b = doc["cues"][0], doc["cues"][1]
     assert b["start"] < a["end"] and a["spk"] != b["spk"]
@@ -142,7 +144,8 @@ def test_teams_like_without_ids_decodes_entities():
     doc = parse("teams_like_entities.vtt")
     assert check_cues(doc) == []
     text = " ".join(c["text"] for c in doc["cues"])
-    assert "Como fica, nesse exemplo, a tabela" in text and "Campanhas" in text and "Right." in text
+    assert "Você já abriu a planilha de horários?" in text and "É lá que estão as alterações." in text
+    assert "um copo d'água" in text
     assert "&#" not in text and doc["vtt"]["style"] == "teams"
     assert all(c["utt"] is None for c in doc["cues"])
 
@@ -152,18 +155,23 @@ def test_plain_without_speakers():
     assert check_cues(doc) == []
     assert doc["vtt"]["style"] == "plain" and doc["speakers"] == []
     assert all(c["spk"] is None for c in doc["cues"])
-    assert rows(doc)[:2] == [(0.0, 3.66, None, "que já abre ela"), (3.66, 4.64, None, "tu abre essa planilha")]
+    assert rows(doc)[:2] == [(0.0, 2.84, None, "então a gente começa pela lista"),
+                             (2.84, 4.62, None, "você abre a planilha da turma")]
 
 
 def test_no_hours_and_hour_switch():
     doc = parse("nohours_plain.vtt")
     assert check_cues(doc) == []
-    assert rows(doc)[0] == (1.68, 3.94, None, "Qual ponto a gente precisa conferir juntos?")
+    assert rows(doc)[0] == (1.25, 3.6, None, "Que horas começa a aula de amanhã?")
+    assert rows(doc)[-1] == (61.6, 63.05, None, "Combinado, até amanhã.")  # "01:01.600 --> 01:03.050"
     doc = parse("hourswitch.vtt")
+    assert check_cues(doc) == []
     starts = [c["start"] for c in doc["cues"]]
-    assert 3599.04 in starts and 3600.46 in starts and starts == sorted(starts)
-    i = starts.index(3599.04)
-    assert doc["cues"][i]["text"] == "Certo?" and doc["cues"][i + 1]["text"] == "Tá?"
+    assert 3598.55 in starts and 3600.35 in starts and starts == sorted(starts)
+    i = starts.index(3598.55)
+    assert doc["cues"][i]["text"] == "Fechou?" and doc["cues"][i + 2]["text"] == "Tá bom?"
+    # the cue in between has no hours in its start and hours in its end: "59:59.300 --> 01:00:00.350"
+    assert rows(doc)[i + 1] == (3599.3, 3600.35, None, "Vamos para o intervalo.")
 
 
 # --- merges and repairs -------------------------------------------------------------------------------
@@ -171,49 +179,55 @@ def test_no_hours_and_hour_switch():
 def test_stutter_identical_cues_merge_and_long_cue_splits():
     doc = parse("stutter_dupes.vtt")
     assert check_cues(doc) == []
-    assert doc["stats"]["merged_dupes"] == 29
-    merged = [c for c in doc["cues"] if c["text"] == "Deixa eu conferir se sobrou algum item nessa pasta dela."]
+    assert doc["stats"]["merged_dupes"] == 11
+    merged = [c for c in doc["cues"] if c["text"] == "Vou abrir a agenda."]
     assert len(merged) == 1
-    assert (merged[0]["start"], merged[0]["end"]) == (1046.24, 1047.78) and len(merged[0]["src"]) == 30
+    assert (merged[0]["start"], merged[0]["end"]) == (760.1, 761.0) and len(merged[0]["src"]) == 12
+    assert not merged[0]["approx"]  # the run keeps its real end: 19 chars in 0.9 s is not too fast
     assert doc["stats"]["split_long"] == 1
-    long_parts = [c for c in doc["cues"] if c["src"] == [35]]
+    long_parts = [c for c in doc["cues"] if c["src"] == [16]]
     assert len(long_parts) >= 2 and all(c["approx"] for c in long_parts)
 
 
 def test_longest_whisper_merge_is_split_into_short_chunks():
     raw = (VTT_DIR / "long_single_cue.vtt").read_text(encoding="utf-8")
-    original = raw.split("00:07:42.540 --> 00:11:26.280\n", 1)[1].split("\n\n", 1)[0]
+    original = raw.split("00:06:15.300 --> 00:07:43.620\n", 1)[1].split("\n\n", 1)[0]
     doc = parse("long_single_cue.vtt")
     chunks = [c for c in doc["cues"] if c["src"] == [2]]
-    assert len(chunks) >= 20
+    assert len(chunks) >= 10
     assert " ".join(c["text"] for c in chunks) == " ".join(original.split())
     durations = [c["end"] - c["start"] for c in chunks]
     assert max(durations) <= 16.0 and min(durations) >= 3.0
-    assert chunks[0]["start"] == 462.54 and chunks[-1]["end"] == 686.28
+    assert chunks[0]["start"] == 375.3 and chunks[-1]["end"] == 463.62
 
 
 def test_nonmonotonic_and_end_before_start():
     doc = parse("long_nonmonotonic.vtt")
     assert check_cues(doc) == []
     assert doc["stats"]["nonmonotonic"] == 1 and doc["stats"]["split_long"] == 1
-    fixed = next(c for c in doc["cues"] if c["text"].startswith("Até mais, gente."))
-    # end < start -> start + 0.5 s; then 59 chars in 0.5 s is too fast -> extended to the next start
-    assert (fixed["start"], fixed["end"], fixed["approx"]) == (149.02, 151.46, True)
-    assert any("end before start" in w for w in doc["warnings"])
+    fixed = next(c for c in doc["cues"] if c["text"].startswith("Até a próxima aula, pessoal"))
+    # end < start -> start + 0.5 s; then 62 chars in 0.5 s is too fast -> extended to the next start
+    assert (fixed["start"], fixed["end"], fixed["approx"]) == (70.3, 72.8, True)
+    assert any("end before start" in w and "#6" in w for w in doc["warnings"])
     starts = [(c["start"], c["end"]) for c in doc["cues"]]
     assert starts == sorted(starts)
+    i = doc["cues"].index(fixed)  # cue 7 of the file starts earlier, so it comes first
+    assert doc["cues"][i - 1]["src"] == [7] and fixed["src"] == [6]
 
 
 def test_rolling_caption_and_fast_cues():
     doc = parse("rolling_fast.vtt")
     assert check_cues(doc) == []
     first = doc["cues"][0]
-    assert (first["start"], first["end"], first["text"], first["src"]) == (0.0, 13.56, "A aba de pesquisas mostra", [1, 2])
-    assert doc["stats"]["merged_rolling"] == 1
-    fast = next(c for c in doc["cues"] if c["src"] == [12])  # 175 chars in 0.82 s
-    assert fast["approx"] and fast["start"] == 70.54 and fast["end"] == 71.86  # extended to the next start
-    tiny = next(c for c in doc["cues"] if c["src"] == [13])  # "Correto." lasting 0.02 s
-    assert tiny["approx"] and tiny["end"] == round(71.86 + 8 / 15, 3)
+    assert (first["start"], first["end"], first["text"], first["src"]) == (
+        0.0, 4.9, "A agenda da turma fica nesta aba", [1, 2, 3])
+    assert doc["stats"]["merged_rolling"] == 2
+    fast = next(c for c in doc["cues"] if c["src"] == [7])  # 114 chars in 0.65 s
+    assert fast["approx"] and fast["start"] == 20.4 and fast["end"] == 21.7  # extended to the next start
+    tiny = next(c for c in doc["cues"] if c["src"] == [8])  # "Certo." lasting 0.02 s
+    assert tiny["approx"] and tiny["end"] == round(21.7 + 6 / 15, 3)
+    third = next(c for c in doc["cues"] if c["src"] == [9])  # 57 chars in 0.7 s; the next cue starts at 27.2 s
+    assert third["approx"] and third["end"] == round(23.0 + 57 / 15, 3)
     assert doc["stats"]["extended_fast"] >= 3
 
 
@@ -308,8 +322,8 @@ def test_language_header_wins():
 
 def test_run_cues_stage_writes_deterministic_json(tmp_path):
     src = VTT_DIR / "teams_voices_ids.vtt"
-    a = run_cues_stage(src, {}, tmp_path / "a", 398.784)
-    b = run_cues_stage(src, effective_cue_params(), tmp_path / "b", 398.784)
+    a = run_cues_stage(src, {}, tmp_path / "a", 45.0)
+    b = run_cues_stage(src, effective_cue_params(), tmp_path / "b", 45.0)
     assert a == b
     data = (tmp_path / "a" / "cues.json").read_bytes()
     assert data == (tmp_path / "b" / "cues.json").read_bytes()
@@ -319,17 +333,13 @@ def test_run_cues_stage_writes_deterministic_json(tmp_path):
     assert doc["schema"] == "va.cues/1" and doc["parser_version"] == "vtt-1.0"
     assert doc["vtt"]["path"].endswith("/tests/data/vtt/teams_voices_ids.vtt") and "\\" not in doc["vtt"]["path"]
     assert len(doc["vtt"]["sha1"]) == 40
-    assert check_cues(doc, 398.784) == []
+    assert check_cues(doc, 45.0) == []
 
 
-# --- real VTTs (tests/fixtures.json) ---------------------------------------------------------------------
-
-FIXTURE_NAMES = ["resenha_qa_1405", "prazo_real_entregas", "meta_entrega", "subindo_primeira_vm", "painel_demo",
-                 "aba_pesquisas"]
-
+# --- real VTTs (tests/fixtures.local.json and tests/local, both git-ignored) ----------------------------
 
 @pytest.mark.real
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
+@pytest.mark.parametrize("name", REAL_FIXTURE_IDS)
 def test_real_vtt_parses_cleanly(name, real_fixture, tmp_path):
     fx = real_fixture(name)
     exp = fx["expect"]
@@ -358,7 +368,22 @@ def test_real_aba_pesquisas_rolling_merged_and_fast_cues_approx(real_fixture, tm
     fx = real_fixture("aba_pesquisas")
     doc = run_cues_stage(fx["vtt"], {}, tmp_path, fx["expect"]["duration_s"])
     assert doc["stats"]["merged_rolling"] >= fx["expect"]["rolling_merges_min"]
-    assert doc["cues"][0]["text"] == "A aba de pesquisas mostra" and doc["cues"][0]["src"] == [1, 2]
+    assert doc["cues"][0]["src"] == [1, 2]  # the rolling caption at the start: cue 1 grows into cue 2
     assert doc["stats"]["extended_fast"] >= fx["expect"]["fast_cues_min"]
     fast = next(c for c in doc["cues"] if 12 in c["src"])
     assert fast["approx"] and fast["end"] > 71.36
+
+
+@pytest.mark.real
+def test_real_local_excerpts_parse_cleanly():
+    """Excerpts of real subtitles are kept in tests/local (never in tests/data/vtt, which is
+    committed): each one must parse into a valid, deterministic cues document."""
+    files = sorted(p for p in LOCAL_DIR.rglob("*") if p.suffix.lower() == ".vtt") if LOCAL_DIR.is_dir() else []
+    if not files:
+        pytest.skip("no .vtt in tests/local (optional: excerpts of your own subtitles, ignored by git)")
+    for path in files:
+        data = path.read_bytes()
+        doc = parse_vtt_bytes(data, path=path)
+        assert check_cues(doc) == [], path.name
+        assert doc["cues"] and doc["stats"]["kept"] == len(doc["cues"]), path.name
+        assert parse_vtt_bytes(data, path=path) == doc, path.name

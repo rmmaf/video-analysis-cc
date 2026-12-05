@@ -1,169 +1,83 @@
 {
  "schema": "va.fixtures/1",
- "note": "Real videos and VTTs on this machine only. 'video' and 'vtt' are globs whose wildcards (* ?) may appear only in the last component (needed for the curly apostrophe U+2019 and the NFD file names). Tests marked 'real' skip when a file is missing. 'expect' holds probed facts (ffprobe 8.1, 2026-10-06) and the acceptance limits of design-deterministic.md section 9 and plan.md (Verification 3).",
- "fixtures": {
+ "note": "Format only: the two entries of 'fixtures' are made up and point to no file. The tests marked 'real' and 'slow' read tests/fixtures.local.json, which git ignores and has this same format: copy this file to it and list the recordings of your own machine in 'fixtures', under the ids of 'ids'. A test whose file, entry or video is missing is skipped.",
+ "fields": {
+  "video, vtt": "absolute paths with forward slashes and the same file name but for the extension; they may be globs, with the wildcards (* ?) only in the last component (useful for a curly apostrophe or a decomposed accent in a file name)",
+  "optional": "true for a recording the acceptance does not depend on (aba_pesquisas); a missing file skips its tests either way",
+  "expect": "what the tests compare against. Every entry needs the probed facts duration_s, width, height, analysis_size, output_size, slug, raw_cues, cue_style, vtt_newline, vtt_bom and speakers (and has_falante: true when the subtitles have a FALANTE_? cue), plus the limits that 'ids' gives for its id",
+  "kind, notes": "for the reader, like the other facts of the second example",
+  "ids": "for each id the tests look up: the recording its tests were written for, and the acceptance limits of docs/design-deterministic.md section 9 to copy into the 'expect' of its entry"
+ },
+ "ids": {
   "resenha_qa_1405": {
-   "video": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/01.Arquitetura/3.QA/Resenha - Plano de Aulas dos QA*-20260303_140517-Grava*o de Reuni*o.mp4",
-   "vtt": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/01.Arquitetura/3.QA/Resenha - Plano de Aulas dos QA*-20260303_140517-Grava*o de Reuni*o.vtt",
-   "optional": false,
-   "kind": "Teams meeting recording with screen share, presenter cam and participant column (right of x=0.83); WhisperX VTT",
-   "notes": "file names are NFD (decomposed c-cedilla and a-tilde) and contain U+2019; folder has a double space; regression baseline of the September run",
-   "baseline": "data/baseline/qa_1405.json",
-   "expect": {
-    "duration_s": 544.512,
-    "width": 1920,
-    "height": 1080,
-    "fps_nominal": 16,
-    "fps_avg": 16.001,
-    "codec": "h264",
-    "b_frames": false,
-    "analysis_size": [640, 360],
-    "output_size": [1568, 882],
-    "slug": "resenha-plano-de-aulas-20260303-140517",
-    "raw_cues": 155,
-    "cue_style": "whisperx",
-    "vtt_newline": "LF",
-    "vtt_bom": false,
-    "speakers": 7,
-    "has_falante": true,
-    "frames_min": 50,
-    "frames_max": 128,
-    "baseline_frames": 128,
-    "baseline_recall_min": 0.9,
-    "baseline_tolerance_s": 2.0,
-    "max_realtime_factor": 0.06
-   }
+   "recording": "Teams meeting recording (1080p, 16 fps) with a shared screen, the presenter's camera and a column of participants at the right (x > 0.83); WhisperX VTT with a FALANTE_? cue. tests/data/baseline/qa_1405.json was measured on it, so only that recording passes the regression test",
+   "expect": {"has_falante": true, "frames_min": 50, "frames_max": 128, "baseline_recall_min": 0.9, "baseline_tolerance_s": 2.0, "max_realtime_factor": 0.06}
   },
   "prazo_real_entregas": {
-   "video": "C:/Users/joana/Downloads/prazo_real_entregas.mp4",
-   "vtt": "C:/Users/joana/Downloads/prazo_real_entregas.vtt",
-   "optional": false,
-   "kind": "meeting recording (Teams-like H.264 Constrained Baseline); plain VTT without speakers",
-   "notes": "used by the end-to-end run of plan.md (Verification 6)",
-   "expect": {
-    "duration_s": 441.2165,
-    "width": 1920,
-    "height": 1080,
-    "fps_nominal": 16,
-    "fps_avg": 16.001,
-    "codec": "h264",
-    "b_frames": false,
-    "analysis_size": [640, 360],
-    "output_size": [1568, 882],
-    "slug": "prazo-real-entregas",
-    "raw_cues": 98,
-    "cue_style": "plain",
-    "vtt_newline": "LF",
-    "vtt_bom": false,
-    "speakers": 0,
-    "max_frames_per_min": 15,
-    "max_jpeg_bytes": 500000
-   }
+   "recording": "meeting recording (1080p, 16 fps, no B-frames); plain VTT without speakers. Also the video of the determinism and warm-cache tests",
+   "expect": {"max_frames_per_min": 15, "max_jpeg_bytes": 500000}
   },
   "meta_entrega": {
-   "video": "C:/Users/joana/Documents/norte/KPI/kpi_arquivos/meta_entrega.mp4",
-   "vtt": "C:/Users/joana/Documents/norte/KPI/kpi_arquivos/meta_entrega.vtt",
-   "optional": false,
-   "kind": "Teams meeting; Teams VTT (CRLF, UUID cue ids, multi-line <v>, overlaps between speakers)",
-   "notes": "byte-identical copy of the VTT: C:/Users/joana/Downloads/Painéis Gerais - KPI (Leitura de painéis).vtt",
-   "expect": {
-    "duration_s": 398.784,
-    "width": 1920,
-    "height": 1080,
-    "fps_nominal": 16,
-    "fps_avg": 16.001,
-    "codec": "h264",
-    "b_frames": false,
-    "analysis_size": [640, 360],
-    "output_size": [1568, 882],
-    "slug": "meta-entrega",
-    "raw_cues": 156,
-    "cue_style": "teams",
-    "vtt_newline": "CRLF",
-    "vtt_bom": false,
-    "speakers": 3,
-    "min_speakers": 2,
-    "raw_overlapping_pairs": 44
-   }
+   "recording": "Teams meeting recording; Teams VTT (CRLF, cue ids, <v> voices over more than one line) with at least 30 overlaps between different speakers",
+   "expect": {"min_speakers": 2}
   },
   "subindo_primeira_vm": {
-   "video": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/02. Conteúdos/01.Interno/Datalake/Subindo sua primeira VM.mov",
-   "vtt": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/02. Conteúdos/01.Interno/Datalake/Subindo sua primeira VM.vtt",
+   "recording": "screen recording in a .mov (3024x1964, 60 fps, B-frames), in a folder with accents in its name and listed without wildcards; WhisperX VTT",
+   "expect": {"max_frames_per_min": 20}
+  },
+  "painel_demo": {
+   "recording": "meeting captured at 1080p60 (B-frames), about 28 minutes; WhisperX VTT. The performance fixture: the warm-cache test also reads its max_warm_cache_s",
+   "expect": {"max_realtime_factor": 0.15, "max_decode_multiple": 1.8, "max_decode_overhead_s": 15.0, "max_warm_cache_s": 2.0, "max_rss_mb": 400}
+  },
+  "aba_pesquisas": {
+   "recording": "optional. Meeting recording with a plain VTT that starts with a rolling caption (cue 1 grows into cue 2) and whose cue 12 is too fast to read",
+   "expect": {"rolling_merges_min": 1, "fast_cues_min": 1}
+  }
+ },
+ "fixtures": {
+  "aula_exemplo": {
+   "video": "/home/ana/videos/Aula de exemplo.mp4",
+   "vtt": "/home/ana/videos/Aula de exemplo.vtt",
    "optional": false,
-   "kind": "screen recording (Retina 3024x1964, 60 fps, B-frames); WhisperX VTT",
-   "notes": "accents in the folder name (NFC on disk)",
    "expect": {
-    "duration_s": 186.748333,
-    "width": 3024,
-    "height": 1964,
-    "fps_nominal": 60,
-    "fps_avg": 59.952,
-    "codec": "h264",
-    "b_frames": true,
-    "analysis_size": [552, 360],
-    "output_size": [1568, 1018],
-    "slug": "subindo-sua-primeira-vm",
-    "raw_cues": 50,
+    "duration_s": 600.0,
+    "width": 1920,
+    "height": 1080,
+    "analysis_size": [640, 360],
+    "output_size": [1568, 882],
+    "slug": "aula-de-exemplo",
+    "raw_cues": 120,
     "cue_style": "whisperx",
     "vtt_newline": "LF",
     "vtt_bom": false,
     "speakers": 2,
-    "max_frames_per_min": 20
+    "max_frames_per_min": 15
    }
   },
-  "painel_demo": {
-   "video": "C:/Users/joana/Videos/painel_demo.mp4",
-   "vtt": "C:/Users/joana/Videos/painel_demo.vtt",
-   "optional": false,
-   "kind": "meeting captured at 1080p60 (H.264 High, B-frames); WhisperX VTT; performance fixture",
-   "notes": "a byte-identical VTT also exists in C:/Users/joana/Downloads/painel_demo.vtt",
-   "expect": {
-    "duration_s": 1683.9,
-    "width": 1920,
-    "height": 1080,
-    "fps_nominal": 60,
-    "fps_avg": 60.0,
-    "codec": "h264",
-    "b_frames": true,
-    "analysis_size": [640, 360],
-    "output_size": [1568, 882],
-    "slug": "painel-demo",
-    "raw_cues": 449,
-    "cue_style": "whisperx",
-    "vtt_newline": "LF",
-    "vtt_bom": false,
-    "speakers": 7,
-    "max_realtime_factor": 0.15,
-    "max_decode_multiple": 1.8,
-    "max_decode_overhead_s": 15.0,
-    "max_warm_cache_s": 2.0,
-    "max_rss_mb": 400
-   }
-  },
-  "aba_pesquisas": {
-   "video": "C:/Users/joana/Videos/aba_pesquisas.mp4",
-   "vtt": "C:/Users/joana/Videos/aba_pesquisas.vtt",
+  "reuniao_exemplo": {
+   "video": "C:/Users/ana/Videos/Reuni*o de exemplo-20260105_100000-Grava*o de Reuni*o.mp4",
+   "vtt": "C:/Users/ana/Videos/Reuni*o de exemplo-20260105_100000-Grava*o de Reuni*o.vtt",
    "optional": true,
-   "kind": "meeting captured at 1080p60 (H.264 High, B-frames); plain VTT with rolling captions",
-   "notes": "rolling caption at the start (cue 1 -> 2); fastest long cue is 175 chars in 0.82 s (cue 12), not 220 chars as the spec says",
+   "kind": "Teams meeting recording; Teams VTT (CRLF, cue ids, <v> voices)",
+   "notes": "made-up entry; the globs stand for the accented letters, which may be decomposed (NFD) in the file name",
    "expect": {
-    "duration_s": 2509.333333,
+    "duration_s": 1800.0,
     "width": 1920,
     "height": 1080,
-    "fps_nominal": 60,
-    "fps_avg": 60.0,
+    "fps_nominal": 16,
+    "fps_avg": 16.0,
     "codec": "h264",
-    "b_frames": true,
+    "b_frames": false,
     "analysis_size": [640, 360],
     "output_size": [1568, 882],
-    "slug": "aba-pesquisas",
-    "raw_cues": 826,
-    "cue_style": "plain",
-    "vtt_newline": "LF",
+    "slug": "reuniao-de-exemplo-20260105-100000",
+    "raw_cues": 300,
+    "cue_style": "teams",
+    "vtt_newline": "CRLF",
     "vtt_bom": false,
-    "speakers": 0,
-    "rolling_merges_min": 1,
-    "fast_cues_min": 1
+    "speakers": 3,
+    "has_falante": false,
+    "min_speakers": 2
    }
   }
  }
