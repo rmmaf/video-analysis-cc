@@ -50,7 +50,7 @@ import urllib.request
 from pathlib import Path
 
 from . import TRANSCRIBE_DEFAULTS, WEBCAM_DEFAULTS, WHISPER_MODELS, WORKSPACE_DIRS
-from .common import as_posix, atomic_write_bytes, path_id
+from .common import as_posix, atomic_write_bytes, is_appledouble, path_id
 
 __all__ = [
     "CLAUDE_CONFIG_ENV", "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError",
@@ -518,7 +518,10 @@ def merge_permissions(settings_path: str | os.PathLike, rules: list[str], now: f
 # --- agents -----------------------------------------------------------------------------------------
 
 def role_files(skill_dir: str | os.PathLike) -> list[Path]:
-    return sorted((Path(skill_dir) / "agents").glob("*.md"), key=lambda p: p.name.lower())
+    """The skill's roles: ``<skill>/agents/*.md``, without the AppleDouble files that macOS leaves next to
+    them on some disks (``._<name>.md``): those are not roles, and are neither checked nor installed."""
+    return sorted((p for p in (Path(skill_dir) / "agents").glob("*.md") if not is_appledouble(p.name)),
+                  key=lambda p: p.name.lower())
 
 
 def agents_status(skill_dir: str | os.PathLike, chome: str | os.PathLike | None = None) -> dict:

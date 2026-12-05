@@ -1352,6 +1352,86 @@ def test_backslash_in_a_name_is_an_input_error_before_any_stage(sb, capsys):
     assert calls(sb) == ["cues", "frames", "batches"]
 
 
+def test_a_folder_the_system_refuses_to_read_is_permission_denied(sb, capsys, monkeypatch):
+    """The privacy protection of macOS, or a folder without the read permission anywhere. It was "folder
+    without videos", "nothing at this path" or a video without subtitles (which goes to the transcription);
+    it is an error of its own, which names the folder and says what to do, before any stage."""
+    folder = sb.vids / "Downloads"
+    video = fake_video(folder / "aula.mp4")
+    fake_vtt(folder / "aula.vtt")
+    lone = fake_video(folder / "sem legenda.mp4")
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) == str(folder):
+            raise PermissionError(1, "Operation not permitted")   # EPERM, in the words of macOS
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    expected = prepare.permission_denied([(str(folder), "Operation not permitted")]).detail
+    assert expected.startswith(f"cannot read the folder {folder} (the system says: Operation not permitted). ")
+    for videos in ([folder], [folder / "*.mp4"], [folder / "outra aula.mp4"], [lone], [video, lone]):
+        req = write_request(sb, videos)
+        for extra in (["--estimate"], []):
+            code, env, err = run_cli(capsys, "--request", req, *extra)
+            assert code == 2 and env["ok"] is False and env["error"]["code"] == "permission_denied", env
+            assert env["error"]["detail"] == expected and env["folders"] == [as_posix(folder)]
+            assert env["videos"] == [] and env["workflow_args"] is None
+            assert env["run_dir"] is None and "run_dir:" not in err
+        assert not req.exists() and (sb.requests / "request.error.md").exists()   # consumed by the prepare only
+    assert calls(sb) == [] and not any((sb.home / "runs").iterdir()) and not any((sb.home / "cache").iterdir())
+    # the video by its name, with subtitles of the same name: nothing needs the listing
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [video]))
+    assert code == 0 and env["videos"][0]["vtt_path"] == as_posix(folder / "aula.vtt")
+    assert calls(sb) == ["cues", "frames", "batches"]
+
+
+def test_permission_denied_says_what_to_do_on_each_system():
+    assert prepare.EXIT["permission_denied"] == 2
+    mac = prepare.permission_denied([("/Users/ana/Downloads", "Operation not permitted")], macos=True)
+    assert mac.code == "permission_denied" and mac.extra == {"folders": ["/Users/ana/Downloads"]}
+    assert mac.detail.startswith("cannot read the folder " + os.path.normpath("/Users/ana/Downloads") +
+                                 " (the system says: Operation not permitted). On macOS this is usually ")
+    assert "System Settings → Privacy & Security → Files & Folders (or Full Disk Access)" in mac.detail
+    assert "reopen" in mac.detail and "move the videos" in mac.detail
+    twice = [("/home/ana/videos", "Permission denied"), ("/srv/aulas", ""), ("/home/ana/videos", "Permission denied")]
+    other = prepare.permission_denied(twice, macos=False)
+    assert other.detail.startswith("cannot read the folders " + os.path.normpath("/home/ana/videos") +
+                                   " (the system says: Permission denied); " + os.path.normpath("/srv/aulas") + ". Give ")
+    assert "macOS" not in other.detail and "System Settings" not in other.detail
+    assert other.extra == {"folders": ["/home/ana/videos", "/srv/aulas"]}        # each folder once
+
+
+def test_appledouble_files_in_a_folder_are_not_videos_of_the_run(sb, capsys):
+    """A folder that lived on an exFAT or network disk used with a Mac has "._aula.mp4" and "._aula.vtt",
+    metadata of macOS. The first was a video that failed (exit code 4, and the real one became v2, aula-2)."""
+    folder = sb.vids / "disco externo"
+    video = fake_video(folder / "aula.mp4")
+    fake_vtt(folder / "aula.vtt")
+    for name in ("._aula.mp4", "._aula.vtt"):
+        (folder / name).write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ")
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [folder]))
+    assert code == 0 and env["errors"] == []
+    assert [(v["vid"], v["slug"], v["video_path"]) for v in env["videos"]] == [("v1", "aula", as_posix(video))]
+    assert env["videos"][0]["vtt_path"] == as_posix(folder / "aula.vtt")
+
+
+def test_videos_whose_names_differ_only_in_case_are_both_prepared(sb, capsys):
+    """Linux: Aula.mp4 and aula.mp4 are two files. Only one of them was prepared, and nothing said so."""
+    folder = sb.vids / "caixa"
+    upper = fake_video(folder / "Aula.mp4", n_frames=12)
+    if (folder / "aula.mp4").exists():
+        pytest.skip("this file system does not tell Aula.mp4 from aula.mp4 (Windows, macOS): one file, one video")
+    lower = fake_video(folder / "aula.mp4", n_frames=30, duration_s=441.25)
+    fake_vtt(folder / "Aula.vtt")
+    fake_vtt(folder / "aula.vtt")
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [folder]))
+    assert code == 0 and env["errors"] == []
+    assert [(v["slug"], v["video_path"], v["vtt_path"], v["n_frames"]) for v in env["videos"]] == [
+        ("aula", as_posix(upper), as_posix(folder / "Aula.vtt"), 12),
+        ("aula-2", as_posix(lower), as_posix(folder / "aula.vtt"), 30)]
+
+
 def test_environment_missing_exit_3(sb, capsys, monkeypatch):
     monkeypatch.setattr(environment, "runtime_problems", lambda need=(): [
         {"id": "ffmpeg", "ok": False, "code": "missing_ffmpeg", "detail": "ffmpeg não está no PATH"}])

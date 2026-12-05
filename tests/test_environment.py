@@ -384,6 +384,21 @@ def test_agents_status_and_install(homes, skill_dir):
     assert A.install_agents(skill_dir, chome)["copied"] == ["video-analysis-analyst.md"]
 
 
+def test_agents_leave_the_appledouble_files_out(homes, tmp_path):
+    """A skill folder that went through an exFAT or network disk on a Mac has a "._<role>.md" next to each
+    role: metadata of macOS, which is not a role. It is neither checked nor installed."""
+    user, chome, ws = homes
+    skill = tmp_path / "skill"
+    (skill / "agents").mkdir(parents=True)
+    (skill / "agents" / "analyst.md").write_text("# analyst\n", encoding="utf-8")
+    (skill / "agents" / "._analyst.md").write_bytes(b"\x00\x05\x16\x07")
+    assert [p.name for p in A.role_files(skill)] == ["analyst.md"]
+    assert [f["name"] for f in A.agents_status(skill, chome)["files"]] == ["analyst.md"]
+    assert A.install_agents(skill, chome)["copied"] == ["analyst.md"]
+    assert [p.name for p in (chome / "agents").iterdir()] == ["analyst.md"]
+    assert A.agents_status(skill, chome)["current"]
+
+
 # --- saved workflow ------------------------------------------------------------------------------------
 
 def test_workflow_status_and_install(homes, skill_dir):

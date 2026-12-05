@@ -68,7 +68,12 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** the privacy protection of macOS. The Desktop, Documents and Downloads folders, iCloud Drive,
   external drives and network volumes can only be read by an app the person allowed: the terminal, or the
   Claude app, that runs Claude Code. Without that permission, reading the folder fails with "Operation not
-  permitted", and `prepare.py` says that it cannot read the folder.
+  permitted", and `prepare.py` says that it cannot read the folder: `permission_denied` (exit code 2), with
+  the folder in the `detail` and in `folders`. It is never reported as a folder without videos, nor as a
+  video without subtitles. Subtitles with the name of the video are still found in a folder that lets its
+  files be read and only refuses to be listed.
+- **On Windows and Linux:** a folder without read permission for the user gives the same error, and the
+  `detail` asks for that permission instead.
 - **What to do:** the person allows the app in System Settings → Privacy & Security → Files & Folders (or
   Full Disk Access) and reopens it; or moves the videos to a folder outside the protected ones, such as a
   new folder in the home. Then repeat the call.
