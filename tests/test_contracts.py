@@ -29,10 +29,10 @@ def frames_doc():
         "frames_dir": "C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/frames-8c41d2e0",
         "params": {"t_lo": 16},
         "frames": [
-            frame(1, 0.0, 10.0, 0.5, 1, "first", "F0001_000000.jpg", frac=1.0),
-            frame(2, 10.0, 15.5, 11.0, 22, "settled", "F0002_000011.jpg"),
-            frame(3, 15.5, 22.0, 19.5, 39, "motion", "F0003_000019.jpg"),
-            frame(4, 22.0, 30.0, 23.0, 46, "final", "F0001_000000.jpg", same_as="F0001"),
+            frame(1, 0.0, 10.0, 0.75, 1, "first", "F0001_000000.jpg", frac=1.0),
+            frame(2, 10.0, 15.5, 11.25, 22, "settled", "F0002_000011.jpg"),
+            frame(3, 15.5, 22.0, 19.75, 39, "motion", "F0003_000019.jpg"),
+            frame(4, 22.0, 30.0, 23.25, 46, "final", "F0001_000000.jpg", same_as="F0001"),
         ],
         "n_unique": 3,
         "hot_segments": [{"start": 0.0, "end": 30.0, "frac": 0.034, "bbox": [0.83, 0.11, 0.17, 0.17], "cells": ""}],
@@ -125,7 +125,7 @@ def test_frames_more_than_9999_use_five_digits():
     n = 10001
     doc["range"], doc["n_samples"], doc["video"]["duration_s"] = [0.0, float(n)], 2 * n, float(n)
     doc["frames"] = [{**doc["frames"][1], "id": f"F{i:05d}", "file": f"F{i:05d}_{(i - 1) // 3600:02d}{(i - 1) % 3600 // 60:02d}{(i - 1) % 60:02d}.jpg",
-                      "start": float(i - 1), "end": float(i), "captured_at": float(i - 1), "sample": 2 * (i - 1),
+                      "start": float(i - 1), "end": float(i), "captured_at": i - 0.75, "sample": 2 * (i - 1),
                       "same_as": None} for i in range(1, n + 1)]
     doc["n_unique"] = n
     assert K.check_frames(doc) == []
@@ -135,8 +135,8 @@ def test_frames_more_than_9999_use_five_digits():
     (lambda d: d["frames"][1].update(start=10.5), ["gap"]),
     (lambda d: d["frames"][2].update(start=15.0), ["overlap"]),
     (lambda d: d["frames"][2].update(id="F0004"), ["sequential"]),
-    (lambda d: d["frames"][1].update(captured_at=15.5, sample=31), ["must be < end"]),
-    (lambda d: d["frames"][1].update(captured_at=9.5, sample=19), ["captured_at 9.5 < start 10.0"]),
+    (lambda d: d["frames"][1].update(captured_at=15.75, sample=31), ["must be < end"]),
+    (lambda d: d["frames"][1].update(captured_at=9.75, sample=19), ["captured_at 9.75 < start 10.0"]),
     (lambda d: d["frames"][3].update(same_as="F0004"), ["does not reference an earlier frame"]),
     (lambda d: d["frames"][3].update(same_as="F0009"), ["does not reference an earlier frame"]),
     (lambda d: d["frames"][3].update(file="F0004_000023.jpg"), ["revisit file"]),
@@ -145,7 +145,8 @@ def test_frames_more_than_9999_use_five_digits():
     (lambda d: d["frames"][0].update(start=0.5), ["first start 0.5 != range start 0.0"]),
     (lambda d: d["frames"][2].update(kind="scroll"), ["kind 'scroll'"]),
     (lambda d: d.update(n_unique=4), ["n_unique"]),
-    (lambda d: d["frames"][1].update(sample=21), ["sample/sample_fps"]),
+    (lambda d: d["frames"][1].update(sample=21), ["captured_at 11.25 != range start + (sample + 0.5)/sample_fps = 10.750"]),
+    (lambda d: d["frames"][1].update(captured_at=11.0), ["captured_at 11.0 != range start + (sample + 0.5)/sample_fps"]),
     (lambda d: d["frames"][1].update(sample=60), ["n_samples"]),
     (lambda d: d["frames"][1].update(captured_at=11.0004), ["more than 3 decimals"]),
     (lambda d: d["frames"][1]["change"].update(bbox=[0, 0, 2, 1]), ["change.bbox"]),

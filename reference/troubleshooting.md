@@ -133,7 +133,10 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 
 - **Cause:** a corrupted file, one without a video track, or one still being downloaded or recorded. The
   reason is in `errors` and in the log. A `detail` that starts with `transcription:` is the local
-  transcription of that video ("Local transcription", below).
+  transcription of that video ("Local transcription", below). One with `the video stops at … of …` is a
+  file cut short (a download, a copy or a recording that did not finish): its picture stops before the
+  end that the file announces, and ffmpeg reported a read or decode error or the file lacks video
+  packets that its header announces. A complete copy of the file fixes it.
 - **What to do:** say which video and why, in one sentence, and ask whether to go on with the others.
   Their run is ready: `run.json` written and `workflow_args` in the JSON (step 6 of `SKILL.md`, with that
   JSON). The request file became `<name>.error.md`, with a copy in the run folder.
@@ -306,8 +309,9 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 
 ### High-density warning: too many frames per minute
 
-- **Cause:** more than 12 frames/min in the video, or more than 30 in any one minute. Usually a region
-  that changes by itself escaped the automatic mask: webcam, clock, animation, notification.
+- **Cause:** more than 12 frames/min in the video, or more than 30 in any one minute (only in a video or
+  segment of 60 s or more). Usually a region that changes by itself escaped the automatic mask: webcam,
+  clock, animation, notification.
 - **What to do:** if the warning brings a suggested region to ignore, offer to repeat with
   `--ignore-region x,y,w,h` (in the request, `ignore_region`). Without a suggestion,
   `--sensitivity low`. The subtitles come from the cache; the frames are extracted again. Details in
@@ -355,9 +359,24 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** the hot-region mask caught a long animation of the screen itself; it shows in the warnings.
 - **What to do:** manual only: `--hot-mode off` on the prepare command line.
 
+### `the video track ends at …` warning
+
+- **Cause:** the picture ends cleanly before the end that the file announces for it: a container whose
+  tracks do not tell their own duration gives the longer audio's.
+- **What to do:** nothing: the last frame covers the rest, and the speech there is kept. If the video
+  should be longer, the file was cut short: copy it again.
+
+### `the file grew while it was being read` warning
+
+- **Cause:** a WebM or MKV without a duration in its header (written live, by a browser or a recorder)
+  that was still being recorded: only the part that existed when it was probed was analysed.
+- **What to do:** run again when the recording is finished.
+
 ### The subtitles cover less than half of the video, or go past the end
 
-- **Cause:** subtitles of another video, or a Teams transcript that started after the recording.
+- **Cause:** subtitles of another video, or a Teams transcript that started after the recording. (When
+  the audio goes on for 1 s or more after the picture, the video ends with the audio: its last speech is
+  not past the end.)
 - **What to do:** check that it is the right `.vtt`. To shift all the cues: `--vtt-offset SEC` on the
   prepare command line (manual use).
 

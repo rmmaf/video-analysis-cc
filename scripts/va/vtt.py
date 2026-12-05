@@ -75,6 +75,7 @@ _FLOAT_KEYS = ("offset_s", "min_duration_s", "end_before_start_s", "merge_gap_s"
                "warn_coverage_below")
 _BOOL_KEYS = ("merge_identical", "merge_rolling", "merge_scroll")
 _WARN_EXAMPLES = 3
+_AUDIO_TAIL_MS = 1000    # probe.AUDIO_TAIL_MIN_S: an audio tail shorter than this does not stretch the timeline
 
 
 # --- parameters ------------------------------------------------------------------------------
@@ -586,6 +587,8 @@ def parse_vtt_bytes(data: bytes, params: dict | None = None, *, duration_s: floa
             if dur_ms is not None:
                 if s >= dur_ms:
                     w.count("past_end", f"#{src} {fmt_hms(s / 1000)}")
+                    if s >= dur_ms + _AUDIO_TAIL_MS:
+                        w.count("past_end_far")
                     continue
                 e = min(e, dur_ms)
             cues.append(_Cue(s, e, spk, kind, lines, [src], utt, (src, v, 0)))
@@ -670,8 +673,11 @@ def _render_warnings(w: _Warnings, cues: list[_Cue], dur_ms: int | None, p: dict
         out.append(f"subtitles: {n['before_start']} cue(s) before the start of the video dropped "
                    f"(offset {p['offset_s']:g} s)")
     if n.get("past_end") and dur_ms is not None:
+        # an offset is the likely cause only for a cue well past the end: one that starts within the second
+        # after it is the last speech of an audio track a little longer than the video
+        hint = "; you may need --vtt-offset" if n.get("past_end_far") else ""
         out.append(f"subtitles: {n['past_end']} cue(s) start after the end of the video ({fmt_hms(dur_ms / 1000)}) "
-                   f"and were dropped; you may need --vtt-offset{w.ex('past_end')}")
+                   f"and were dropped{hint}{w.ex('past_end')}")
     if not cues:
         out.append("subtitles: no cues in the subtitles")
     elif dur_ms:

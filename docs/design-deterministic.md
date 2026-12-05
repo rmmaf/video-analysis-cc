@@ -16,7 +16,7 @@ I have what I need. My recommendations rest on measurements I took on this machi
 |---|---|
 | **Two decodes run in lockstep, not one after the other.** Decoder A sends 640×360 gray rawvideo to the analyzer. Decoder B sends MJPEG at output size to a small Python buffer ("spool"). Python writes only the selected JPEGs. | On a 180 s Teams 1080p/16fps clip: gray pass 3.2–3.7 s; MJPEG@2fps pass 3.6 s. A raw RGB pipe at 1568 px costs 7.5 s, and downscaling in numpy costs 5.9 ms per frame (rejected). A single-pass "packed planes" variant took 7.1 s on Teams and 21.6 s vs two passes at 27.5 s on 60 fps, but it removes the lookahead the hot mask needs. Running both decoders at once gives roughly single-pass wall time and keeps a 30 s lookahead with bounded memory. |
 | `-skip_frame:v noref` on both decoders (input option, `:v` is required) | painel_demo (High profile, B-frames): 11.7 s → 8.1 s per 120 s; Retina .mov: 9.7 s → 6.9 s per 60 s. It skips only non-reference frames, so image quality is unchanged. No effect on Teams files (Constrained Baseline). Without `:v`, the aac decoder rejects the option and ffmpeg fails. |
-| `fps=fps=S:start_time=0:round=near` as the sampling grid | showinfo confirms `pts_time = n/S` exactly on the 16 fps VFR fixture, and also with `-ss 100 -t 10` (pts restart at 0). Timestamps are VFR-safe with no stderr parsing. Sample time is t_k = range_start + k/S. |
+| `fps=fps=S:start_time=0:round=near` as the sampling grid | showinfo confirms `pts_time = n/S` exactly on the 16 fps VFR fixture, and also with `-ss 100 -t 10` (pts restart at 0). Timestamps are VFR-safe with no stderr parsing. Sample time is t_k = range_start + k/S, and the intervals are cut there. Its image is not the one at t_k: with `round=near`, output k is the last source frame whose time rounds to k or less, i.e. the last one before range_start + (k + 0.5)/S. Measured on clips whose frames carry their own number: at S = 2, sample k shows frame 15k + 7 of a 30 fps clip (0.233 s after k/S) and 30k + 14 of a 60 fps one, the same rule holds at 25 fps, at S = 1, 2.5 and 4, and after `-ss`. So `captured_at` is range_start + (k + 0.5)/S: never before the image, and at most one source frame after it (a few with B-frames, which `-skip_frame noref` drops). The samples, the frames and the intervals are what they were with the old stamp k/S. |
 | No per-frame seeking and no hardware decode | Keyframe intervals are 6 s (Teams), 4 s (painel_demo), ~1 s (.mov), so seeking costs about as much as decoding everything. d3d11va took ~110 s per 120 s (slower). |
 | Default sample rate 2 fps (same as the baseline); 4 fps available as an option | Decode-bound either way (gray@2 ≈ gray@4). 2 fps keeps the per-sample MJPEG and Python cost low. |
 | Output: `scale=OW:OH:flags=lanczos` then `-c:v mjpeg -q:v 3` | At 1568×882: 161 KB average (4:2:0), 192 KB with 4:4:4. Color error vs raw RGB is 1.66, so color range is correct with the default pixel format. Always below the 500 KB re-encode limit. |
@@ -158,7 +158,9 @@ python calibrate.py VIDEO [--start --end] [--set k=v ...] [--grid "k=v1,v2;k2=..
 
 ### 3.1 Pipeline per video
 
-**Probe.** Call ffprobe to get duration, displayed width/height (after SAR and rotation), fps, VFR flag, codec, `has_b_frames`, and the first video stream that is not `attached_pic`.
+**Probe.** Call ffprobe to get duration, displayed width/height (after SAR and rotation; ffprobe writes the SAR as `4:3`), fps, VFR flag, codec, `has_b_frames`, and the first video stream that is not `attached_pic`.
+
+Two durations. `video_duration_s` is the video track's: the stream's own, else its `DURATION` tag (Matroska), else the container's (`duration_from`: `stream`, `tag`, `format`). A WebM or MKV written live (a browser's MediaRecorder, a recorder still running) has none of them: a second ffprobe pass reads the packets after a seek to the end (`-read_intervals 9999999%`; all of them if that brings no video) and takes the end of the last one (`packets`). Measured on a 2 h, 1.9 GB WebM: 0.6–1.6 s, against 2.4–3.3 s to list every video packet. `duration_s` is the timeline's, the one the range, the frames and the cues follow: the same, unless the audio goes on for 1 s or more after the video, and then it ends with the audio (the last frame covers the tail; its cues are kept).
 
 **Analysis size:**
 - AH = min(360, floor(H/8)·8);
@@ -186,7 +188,8 @@ ffmpeg -hide_banner -nostdin -loglevel error -skip_frame:v noref [-ss S -t D] -i
 3. Push the gray frame into the analyzer, which decides sample a = r − H with H = 30 s × S lookahead.
 4. The JPEG spool keeps samples [a − settle_pairs − 1, r], about 60–70 JPEGs (~12 MB).
 5. On commit with captured sample c, write `spool[c]` to disk as-is (no re-encode).
-6. At EOF, assert count(B) == count(A). On a mismatch, or if B dies, finish A and then run B again sequentially. Any still-missing selected sample is repaired with `-ss t -frames:v 1`.
+6. At EOF, assert count(B) == count(A). On a mismatch, or if B dies, finish A and then run B again sequentially. Any still-missing selected sample is repaired with `-ss t -frames:v 1` behind the same `fps` filter, which gives the same image.
+7. End check: when A stops 1 s or more before the end of the video track (`video_duration_s`, within the range), the file is cut short if ffmpeg says so (a non-zero exit code or anything in its log, which only takes errors) or if it holds fewer video packets than its header announces (`ffprobe -count_packets`): the video fails. Measured with ffmpeg 6.1: it exits 0 on every truncated file; a faststart MP4 cut mid-packet logs `partial file`, an MKV or WebM `File ended prematurely`, but an MP4 cut exactly between two packets logs nothing (340 of 600 packets readable). Otherwise the track just ends early (an MKV whose tracks have no duration of their own gives the audio's): a warning, and the last frame covers the rest. A file measured from its packets that yields more samples than the probe saw grew while being read: a warning that it is probably still being recorded.
 
 **Safety net:** if a JPEG is larger than 480 KB, re-encode it with Pillow at q=85 and mark `reencoded: true`.
 
@@ -275,15 +278,15 @@ commit(c, start, kind):
 
 **Intervals:**
 - `start` = first detection of the change (sample time);
-- `captured_at` = the representative sample;
-- `end` = next frame's `start`; the last `end` = range end, i.e. min(duration, `--end`).
+- `captured_at` = the instant of the representative sample c's image: range_start + (c + 0.5)/S, capped at the range end (section 0, the sampling grid);
+- `end` = next frame's `start`; the last `end` = range end, i.e. min(duration, `--end`), where the duration is the timeline's (3.1, Probe).
 - Invariants: contiguous over [range_start, range_end], and start ≤ captured_at < end (the last frame may have captured_at ≤ end). Times are handled internally as integer milliseconds; JSON uses seconds with 3 decimals.
 
 ### 3.5 Density warnings and suggested ignore regions
 
-- Warn when frames/min > 12 overall, or > 30 in any 60 s window.
+- Over a range of 60 s or more, warn when frames/min > 12 overall, or > 30 in any 60 s window (a rate per minute means nothing on a shorter clip: its one frame of 4 s is 15/min).
 - **Suggestion:** cluster the change bboxes of kept frames that are ≤ 25% of the frame (IoU ≥ 0.5, deterministic order). If a cluster explains ≥ 30% of frames and ≥ 10 frames, suggest `--ignore-region` = cluster union bbox + 1 cell, rounded to 2 decimals.
-- Also warn about: camera-like segments; > 600 frames (estimated image tokens); VTT covering < 50% of the duration; cues past the end (maybe needs `--vtt-offset`).
+- Also warn about: camera-like segments; > 600 frames (estimated image tokens); VTT covering < 50% of the duration; cues past the end (maybe needs `--vtt-offset`, suggested only when one starts 1 s or more after the end); a video track that ends early, a file still being recorded (3.1, step 7).
 
 ### 3.6 Defaults
 
@@ -399,7 +402,7 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
  "range":[0.0,544.512],"sample_fps":2.0,"n_samples":1089,"analysis_size":[640,360],"output_size":[1568,882],
  "frames_dir":"C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/frames-8c41d2e0",
  "params":{"...all effective dedup+output params...":0},
- "frames":[{"id":"F0001","file":"F0001_000000.jpg","start":0.0,"end":2.0,"captured_at":0.5,"sample":1,
+ "frames":[{"id":"F0001","file":"F0001_000000.jpg","start":0.0,"end":2.0,"captured_at":0.75,"sample":1,
             "kind":"first","same_as":null,"change":{"frac":1.0,"bbox":[0,0,1,1],"blobs":0},
             "hot_frac":0.0,"bytes":51392,"tokens":1792}],
  "n_unique":97,

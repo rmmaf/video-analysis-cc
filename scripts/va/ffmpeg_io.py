@@ -81,6 +81,9 @@ def input_args(src: str | os.PathLike, *, skip_noref: bool = True, start_s: floa
 
 
 def _fps_filter(fps: float) -> str:
+    """The sampling grid. With round=near, output k is the last source frame whose time rounds to k or
+    less: the last one before (k + 0.5) / fps seconds after the start. Measured on a clip of numbered
+    frames (30 fps, fps=2): sample k shows frame 15 k + 7. extract.py stamps the images accordingly."""
     return f"fps=fps={fmt_fps(fps)}:start_time=0:round=near"
 
 
@@ -125,11 +128,19 @@ def split_cmd(src, stream: int, fps: float, aw: int, ah: int, ow: int, oh: int, 
         "-f", "image2", "-start_number", "0", spool_pattern]
 
 
-def seek_jpeg_cmd(src, stream: int, t_s: float, ow: int, oh: int, q: int, *, flags: str = "lanczos") -> list[str]:
-    """Last-resort repair of one missing JPEG: accurate seek to t and encode one frame."""
-    return [find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{t_s:.3f}",
-            "-i", os.fspath(src), "-map", f"0:v:{stream}", "-an", "-sn", "-dn", "-frames:v", "1",
-            "-vf", _jpeg_chain(ow, oh, flags), "-c:v", "mjpeg", "-q:v", str(int(q)), "-f", "image2pipe", "-"]
+def seek_jpeg_cmd(src, stream: int, t_s: float, ow: int, oh: int, q: int, *, flags: str = "lanczos",
+                  grid_fps: float | None = None, skip_noref: bool = False) -> list[str]:
+    """One JPEG by an accurate seek to t: the frame shown at t. With ``grid_fps`` (the last-resort
+    repair of a missing JPEG), the frame that the sampling grid gives for the sample at t instead: the
+    same filter from t on, so the same image as in the other passes (measured on a numbered clip)."""
+    chain = _jpeg_chain(ow, oh, flags)
+    if grid_fps:
+        chain = f"{_fps_filter(grid_fps)},{chain}"
+    head = [find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error"]
+    if skip_noref:
+        head += ["-skip_frame:v", "noref"]
+    return head + ["-ss", f"{t_s:.3f}", "-i", os.fspath(src), "-map", f"0:v:{stream}", "-an", "-sn", "-dn",
+                   "-frames:v", "1", "-vf", chain, "-c:v", "mjpeg", "-q:v", str(int(q)), "-f", "image2pipe", "-"]
 
 
 def start(cmd: list[str], log_path: str | os.PathLike | None, *, stdout=subprocess.PIPE) -> subprocess.Popen:

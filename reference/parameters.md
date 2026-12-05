@@ -202,6 +202,14 @@ Each frame stores `start` (when the change began), `captured_at` (the instant of
 start of the next one). The intervals are contiguous and cover the whole video; a cue belongs to the frame
 whose interval it crosses.
 
+The end of the video is the end of its picture, or of its audio when the audio goes on for 1 s or more
+after the picture: the last frame then covers that tail, and the speech in it is kept. When the picture
+stops 1 s or more before the end that the file announces for it, the video fails (exit code 4) if ffmpeg
+reported a read or decode error or if the file holds fewer video packets than its header announces: the
+file was cut short (a download, a copy or a recording that did not finish). Otherwise the track just ends
+early, and the last frame covers the rest, with a warning. A WebM or MKV without a duration in its header
+(written live, by a browser or a recorder) is measured from its packets.
+
 ## Comparison and sensitivity
 
 | parameter | normal | low | high | what it is |
@@ -275,7 +283,7 @@ The warnings come out in English, in `videos[].warnings` of the `prepare.py` JSO
 earlier, Portuguese version of the skill stored in the cache stay in Portuguese until the frames or
 subtitles they come from are redone):
 
-- **Density**, above 12 frames/min in the video or 30 in any one minute:
+- **Density**, in a video or segment of 60 s or more, above 12 frames/min or 30 in any one minute:
   `high density: 14.2 frames/min in the video (limit 12); suggested region to ignore: 0.80,0.75,0.20,0.25
   (explains 45% of the frames)`, or, without a region,
   `…; no recurring region to ignore (if there are redundant frames: sensitivity low)`.
@@ -289,7 +297,14 @@ subtitles they come from are redone):
   if a panel of the screen dropped out of the comparison, use --hot-mode off`.
 - **Cost**, more than 600 frames: `N frames: high image cost (~Nk tokens for images alone)`.
 - **Subtitles**, with the prefix `subtitles:`: cues that cover less than 50% of the video, cues after the
-  end (you may need `--vtt-offset SEC`, on the command line), invalid times, empty subtitles.
+  end (`you may need --vtt-offset` when one starts 1 s or more after it; `--vtt-offset SEC` is on the
+  command line), invalid times, empty subtitles.
+- **End of the video**: `the video track ends at …, N s before the end that the file announces (…); the
+  last frame covers the rest`. A video cut short fails instead: `the video stops at … of …: … (a
+  truncated, incomplete or damaged file)`.
+- **Recording in progress**, a file without a duration in its header that grew while the frames were
+  extracted: `the file grew while it was being read (…): only the first … were analysed; run again when
+  the recording is finished`.
 
 ## What each change redoes
 
