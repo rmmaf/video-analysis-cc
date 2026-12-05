@@ -616,7 +616,9 @@ def analyze_video(src: str | os.PathLike, info: VideoInfo, params: dict | None =
 def gray_stream_cache(src: str | os.PathLike, info: VideoInfo, params: dict | None, cache_dir: str | os.PathLike,
                       key: str) -> np.ndarray:
     """Pass A decoded once into ``cache_dir/<key>-<fps>-<range>-<aw>x<ah>.npy`` (a memmap) and
-    reused by calibrate.py / explain.py to replay the Analyzer without decoding again."""
+    reused by calibrate.py / explain.py to replay the Analyzer without decoding again. ``key``
+    is all that ties the entry to the file: pass the video key of the cache (``cache.video_key``:
+    slug + fingerprint), never the name alone."""
     import json as _json
     p = effective_frame_params(params)
     aw, ah = analysis_size(info, p)

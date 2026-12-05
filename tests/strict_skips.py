@@ -37,6 +37,7 @@ DECLARED_SKIPS: list[tuple[str, str, frozenset[str] | None]] = [
     ("another system", r"the hidden attribute of a folder is Windows'", _UNIX),
     ("another system", r"Windows has no SIGTERM a program can catch.*", _WINDOWS),
     ("another system", r"Windows has no permission bits on folders: .*", _WINDOWS),
+    ("another system", r"on Windows no file name can have a control character below U\+0020: .*", _WINDOWS),
     ("another system", r"this file system does not tell Aula\.mp4 from aula\.mp4 \(Windows, macOS\): one file, one video",
      frozenset({"win32", "darwin"})),
     # the suite run as root (never in the CI): the permission bits do not stop it

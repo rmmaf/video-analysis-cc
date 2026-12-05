@@ -268,7 +268,7 @@ shape is detected.
 | parameter | value | what it is | on the command line |
 |---|---|---|---|
 | frames per batch | up to 20 (preferred cut from 12 on) | analyst reliability: in windows of 50 it skipped 17 to 38 frames | `--batch-frames` |
-| speech per batch | 8,000 distinct characters | a single frame above that becomes an `over_budget` batch | `--batch-text` |
+| speech per batch | 8,000 distinct characters | a single frame above that becomes an `over_budget` batch; so can the last batch (tail, below) | `--batch-text` |
 | batch duration | 900 s (15 min) | — | `--batch-span` |
 | soft cuts | on | `--no-soft-cuts` always cuts at the limit | `--no-soft-cuts` |
 
@@ -276,7 +276,12 @@ shape is detected.
   change (+3), no cue crossing the cut (+2), silence of ±1 s (+1), previous frame lasting 30 s or more
   (+1). Tie: the latest cut.
 - **Tail.** A last batch with fewer than 8 frames merges into the previous one if the total stays at 25 or
-  fewer; otherwise the two are split down the middle.
+  fewer; otherwise the two are split down the middle. This rule counts frames only, so the batch it leaves
+  at the end can pass the speech limit: it holds at most the speech of the two batches it came from, up to
+  twice the limit (16,000 characters with the default; more only when a single frame is above the limit on
+  its own). Nothing is cut: the batch is marked `over_budget` and the video gets the warning
+  `batches: Bxxx has N characters of speech (limit 8000)`. The duration can pass its limit the same way (up
+  to 30 min); it has no flag and no warning.
 - **`batch_images`.** A revisit counts toward the cap of 20 frames, but is not an image to open when the
   original is in the same batch. That is why the Workflow checks `frames_seen` against `batch_images`, not
   against the number of frames.

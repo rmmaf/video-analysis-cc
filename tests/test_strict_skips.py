@@ -37,6 +37,8 @@ from conftest import TESTS_DIR
      "another system"),
     ("this file system does not tell Aula.mp4 from aula.mp4 (Windows, macOS): one file, one video", "linux", None),
     ("this file system has no hard links", "linux", None),
+    ("on Windows no file name can have a control character below U+0020: the line and paragraph separators are "
+     "tried", "win32", "another system"),
     # what the CI has, so a skip for it means tests that did not run
     ("needs ffmpeg and ffprobe on PATH", "linux", None),
     ("needs ffmpeg", "win32", None),
