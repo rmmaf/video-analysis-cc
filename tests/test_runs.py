@@ -1,8 +1,12 @@
 """va.runs: request.md (and the old names), options, run folders, resume (DL-11), size estimate (DL-12),
 workflow_args."""
+import calendar
+import hashlib
 import inspect
+import os
 import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -356,6 +360,240 @@ def test_old_function_names_still_work(tmp_path):
     p.write_text("dois", encoding="utf-8")
     assert consume_pedido(pedido=p, run_dir=run, ok=False, copy_to_run=True) == ped_dir / "pedido.erro.md"
     assert (run / "request.md").read_text(encoding="utf-8") == "dois" and not p.exists()
+
+
+# --- one request file per call --------------------------------------------------------------------------
+
+GENERATED = "request-20261006T153012Z-0a1b2c.md"     # a name of new_request_path, made up for the tests
+
+
+def _link(link: Path, target: Path) -> bool:
+    """A symbolic link, where the system lets the tests create one (Windows may not)."""
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
+def _aged(path: Path, days: float, now: float) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_dir():
+        path.write_text("x", encoding="utf-8")
+    os.utime(path, (now - days * 86400, now - days * 86400))
+    return path
+
+
+def test_new_request_path_is_new_for_each_call(tmp_path):
+    home = tmp_path / "home"
+    now = calendar.timegm((2026, 10, 6, 15, 30, 12))                     # the stamp is UTC, whatever the machine's zone
+    paths = [R.new_request_path(home, now=now) for _ in range(4)]
+    assert len(set(paths)) == 4                                          # the 6 hex digits, from secrets
+    for p in paths:
+        assert p.parent == home / "requests" and re.fullmatch(r"request-20261006T153012Z-[0-9a-f]{6}\.md", p.name)
+        assert R.is_generated_request(p.name)
+    assert R.is_generated_request(R.new_request_path(home).name)         # and with the clock of the machine
+    assert not home.exists()                                             # a path only: nothing is created
+
+
+@pytest.mark.parametrize("name, generated", [
+    (GENERATED, True),
+    ("request.md", False), ("pedido.md", False), ("request-.md", False), ("", False),
+    ("request-20261006T153012Z-0a1b2c.error.md", False),     # one whose prepare failed is not a request to run
+    ("request-20261006T153012Z-0A1B2C.md", False),           # the hex digits are lowercase
+    ("request-20261006T153012Z-0a1b2.md", False), ("request-20261006T153012Z-0a1b2c3.md", False),
+    ("request-20261006T153012Z-0a1b2g.md", False), ("request-20261006T153012-0a1b2c.md", False),
+    ("request-2026106T153012Z-0a1b2c.md", False), ("request-20261006t153012z-0a1b2c.md", False),
+    ("request-２０２６１００６T153012Z-0a1b2c.md", False),        # other digits of Unicode are not these
+    ("Request-20261006T153012Z-0a1b2c.md", False), ("request-20261006T153012Z-0a1b2c.MD", False),
+    ("request-20261006T153012Z-0a1b2c.md ", False), ("request-20261006T153012Z-0a1b2c.md\n", False),
+    (" request-20261006T153012Z-0a1b2c.md", False), ("request-20261006T153012Z-0a1b2c.md.bak", False),
+    ("request-20261006T153012Z-0a1b2c.txt", False), ("request-20261006T153012Z-0a1b2c", False),
+    ("requests/request-20261006T153012Z-0a1b2c.md", False),  # a name, not a path
+    ("../request-20261006T153012Z-0a1b2c.md", False),
+])
+def test_is_generated_request(name, generated):
+    assert R.is_generated_request(name) is generated
+
+
+def test_in_requests_goes_by_the_real_path(tmp_path):
+    home = tmp_path / "home"
+    req = home / "requests"
+    (req / "sub").mkdir(parents=True)
+    (home / "runs").mkdir()
+    inside = req / GENERATED
+    assert R.in_requests(home, inside) and R.in_requests(home, str(inside))     # it need not exist
+    assert R.in_requests(home, req / "sub" / ".." / GENERATED)                 # a ".." that leads back in
+    assert R.in_requests(home, home / "runs" / ".." / "requests" / GENERATED)
+    for outside in (req / "sub" / GENERATED,                                     # only directly inside
+                    req / ".." / "runs" / GENERATED, req / ".." / GENERATED, home / GENERATED, req,
+                    home / "requests-2" / GENERATED, tmp_path / "requests" / GENERATED):
+        assert not R.in_requests(home, outside), outside
+    assert not R.in_requests(tmp_path / "another-home", inside)
+    # a link counts as what it leads to: the file, and the folder
+    target = tmp_path / "elsewhere.md"
+    target.write_text("x", encoding="utf-8")
+    if not _link(req / "request-20261006T153012Z-ffffff.md", target):
+        return
+    assert not R.in_requests(home, req / "request-20261006T153012Z-ffffff.md")
+    assert _link(tmp_path / "door", req) and R.in_requests(home, tmp_path / "door" / GENERATED)
+    assert _link(tmp_path / "home-2", home) and R.in_requests(tmp_path / "home-2", inside)
+    assert _link(req / "way-out", tmp_path) and not R.in_requests(home, req / "way-out" / GENERATED)
+
+
+def test_load_request_reads_the_file_once(tmp_path, monkeypatch):
+    p = tmp_path / GENERATED
+    raw = REQUEST.encode("utf-8")
+    p.write_bytes(raw)
+    reads, read_bytes = [], Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (reads.append(self), read_bytes(self))[1])
+    req, data, sha = R.load_request(p)
+    assert reads == [p]
+    assert req == R.parse_request(REQUEST) and data == raw and sha == hashlib.sha256(raw).hexdigest()
+    assert R.read_request(p) == req                                              # the older name: the parsed part
+    with pytest.raises(R.RunError) as exc:
+        R.load_request(tmp_path / "missing.md")
+    assert exc.value.code == "invalid_request"
+
+
+def test_settle_request_success_and_failure(tmp_path):
+    req_dir, run = tmp_path / "requests", tmp_path / "runs" / "r1"
+    req_dir.mkdir()
+    run.mkdir(parents=True)
+    p, failed = req_dir / GENERATED, req_dir / GENERATED.replace(".md", ".error.md")
+    sha = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
+    # success: the run's copy comes from the bytes that were read, and the file goes away
+    p.write_bytes(b"um")
+    assert R.settle_request(p, b"um", sha(b"um"), run, ok=True) is None
+    assert not p.exists() and (run / "request.md").read_bytes() == b"um" and not list(req_dir.iterdir())
+    # failure: renamed next to it, over an older one; no copy without a run that can go on
+    failed.write_bytes(b"antigo")
+    p.write_bytes(b"dois")
+    assert R.settle_request(p, b"dois", sha(b"dois"), run, ok=False) is None
+    assert not p.exists() and failed.read_bytes() == b"dois" and (run / "request.md").read_bytes() == b"um"
+    assert R.settle_request(p, b"dois", sha(b"dois"), None, ok=False) is None    # gone already: nothing to settle
+    # a failure that left a usable run (exit code 4): renamed, and copied to the run
+    p.write_bytes(b"tres")
+    assert R.settle_request(p, b"tres", sha(b"tres"), run, ok=False, copy_to_run=True) is None
+    assert failed.read_bytes() == b"tres" and (run / "request.md").read_bytes() == b"tres"
+    assert sorted(f.name for f in req_dir.iterdir()) == [failed.name]
+    assert not list(run.glob(".*.tmp"))
+    # the names of before: request.md -> request.error.md, pedido.md -> pedido.erro.md
+    for name, renamed in (("request.md", "request.error.md"), ("pedido.md", "pedido.erro.md")):
+        (req_dir / name).write_bytes(b"x")
+        assert R.settle_request(req_dir / name, b"x", sha(b"x"), None, ok=False) is None
+        assert (req_dir / renamed).read_bytes() == b"x" and not (req_dir / name).exists()
+
+
+def test_settle_request_leaves_a_changed_or_foreign_file_alone(tmp_path):
+    req_dir, run = tmp_path / "requests", tmp_path / "runs" / "r1"
+    req_dir.mkdir()
+    run.mkdir(parents=True)
+    p = req_dir / GENERATED
+    first = hashlib.sha256(b"first").hexdigest()
+    p.write_bytes(b"second")                             # written again after prepare.py read "first"
+    for ok in (True, False):
+        note = R.settle_request(p, b"first", first, run, ok=ok, copy_to_run=True)
+        assert note.startswith(f"the request file {as_posix(p)} changed after it was read: it was left as it is")
+        assert "kept in the run folder as request.md" in note
+        assert p.read_bytes() == b"second" and [f.name for f in req_dir.iterdir()] == [GENERATED]
+        assert (run / "request.md").read_bytes() == b"first"          # the run keeps what the call used
+    note = R.settle_request(p, b"first", first, None, ok=False)
+    assert "changed after it was read" in note and "request.md" not in note.replace(GENERATED, "")
+    # a file that is not the skill's (owned=False: outside <home>/requests): the copy only, never touched
+    other = tmp_path / "elsewhere" / "my request.md"
+    other.parent.mkdir()
+    other.write_bytes(b"x")
+    x = hashlib.sha256(b"x").hexdigest()
+    assert R.settle_request(other, b"x", x, run, ok=True, owned=False) is None
+    assert other.read_bytes() == b"x" and (run / "request.md").read_bytes() == b"x"
+    assert R.settle_request(other, b"x", x, None, ok=False, owned=False) is None
+    assert [f.name for f in other.parent.iterdir()] == ["my request.md"] and other.read_bytes() == b"x"
+
+
+def test_prune_requests_only_old_generated_files_of_the_folder(tmp_path):
+    home, now = tmp_path / "home", time.time()
+    req = home / "requests"
+    stale = _aged(req / "request-20260101T000000Z-aaaaaa.md", 8, now)
+    stale_failed = _aged(req / "request-20260101T000000Z-bbbbbb.error.md", 7.1, now)
+    current = _aged(req / "request-20260101T000000Z-dddddd.md", 30, now)       # the request of this call
+    kept = [current,
+            _aged(req / "request-20260101T000000Z-cccccc.md", 6.9, now),       # not old enough
+            _aged(req / "request.md", 30, now), _aged(req / "request.error.md", 30, now),
+            _aged(req / "pedido.md", 30, now), _aged(req / "notes.md", 30, now),
+            _aged(req / "request-20260101T000000Z-AAAAAA.md", 30, now),        # not a generated name
+            _aged(req / "request-20260101T000000Z-aaaaaa.md.bak", 30, now),
+            _aged(req / "old" / "request-20260101T000000Z-eeeeee.md", 30, now),  # not directly inside
+            _aged(home / "runs" / "request-20260101T000000Z-ffffff.md", 30, now),
+            _aged(tmp_path / "request-20260101T000000Z-111111.md", 30, now)]
+    folder = req / "request-20260101T000000Z-121212.md"                         # a folder with a generated name
+    folder.mkdir()
+    kept.append(_aged(folder, 30, now))
+    target = _aged(tmp_path / "target.md", 30, now)
+    if _link(req / "request-20260101T000000Z-131313.md", target):               # a link: not a regular file
+        kept += [req / "request-20260101T000000Z-131313.md", target]
+    assert R.prune_requests(home, keep=current) == [stale.name, stale_failed.name]
+    assert not stale.exists() and not stale_failed.exists() and all(os.path.lexists(p) for p in kept)
+    assert R.prune_requests(home, keep=current) == []
+    # the limit is 7 days, from ``now``; without ``keep``, the old request of the call goes too
+    assert R.REQUEST_MAX_AGE_DAYS == 7
+    assert R.prune_requests(home, now=now + 86400) == [kept[1].name, current.name]
+    assert R.prune_requests(tmp_path / "no-such-home") == []
+
+
+@pytest.mark.parametrize("ref, whole", [
+    ("20261006-153012-prazo-real-entregas", True), ("20261006-153012-video-2", True), ("20261006-153012-a", True),
+    ("latest", False), ("ultimo", False), ("", False), ("20261006", False), ("20261006-153012", False),
+    ("20261006-153012-", False), ("20261006-153012-Prazo", False), ("2026-10-06-153012-prazo", False),
+    ("20261006-153012-prazo/", False), ("20261006-153012-prazo/../x", False), ("../20261006-153012-prazo", False),
+    ("/home/ana/video-analysis/runs/20261006-153012-prazo", False),
+    ("C:/Users/ana/video-analysis/runs/20261006-153012-prazo", False),
+    ("C:\\Users\\ana\\video-analysis\\runs\\20261006-153012-prazo", False),
+    ("20261006-153012-prazo\n", False), (" 20261006-153012-prazo", False), ('"20261006-153012-prazo"', False),
+    ("20261006-153012-prazo.", False), ("20261006-153012-prazo;id", False), ("$(id)", False),
+    ("20261006-153012-$(id)", False), ("２０２６１００６-153012-prazo", False),
+])
+def test_is_run_id(ref, whole):
+    assert R.is_run_id(ref) is whole
+
+
+def _run_names(**changes) -> tuple[list, list]:
+    v = {"vid": "v1", "video_key": "aula-1a2b3c4d", "keys": {"cues": "cues-00aa11bb", "frames": "frames-22cc33dd",
+                                                          "batches": "batches-44ee55ff"}}
+    ov = {"out_dir": "/home/ana/video-analysis/runs/20261006-153012-aula/v1"}
+    for field, value in changes.items():
+        if field == "out_dir":
+            ov["out_dir"] = value
+        elif field.startswith("keys."):
+            v["keys"] = {**v["keys"], field[5:]: value}
+        else:
+            v[field] = value
+    return [v], [ov]
+
+
+def test_check_run_names_accepts_what_prepare_writes():
+    R.check_run_names(*_run_names())
+    R.check_run_names(*_run_names(out_dir="C:/Users/ana/video-analysis/runs/20261006-153012-aula/aula-de-hoje"))
+    R.check_run_names(*_run_names(vid=None))                 # a run older than the vid
+    videos, old = _run_names()
+    del videos[0]["vid"]
+    R.check_run_names(videos, old)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("video_key", "../../outside"), ("video_key", ".."), ("video_key", "a/b"), ("video_key", "a\\b"),
+    ("video_key", "/home/ana/Documents"), ("video_key", "C:/Users/ana/Documents"), ("video_key", ""),
+    ("video_key", ".hidden"), ("video_key", "aula 1"), ("video_key", "aula\n"), ("video_key", 7), ("video_key", None),
+    ("keys.frames", "../frames-22cc33dd"), ("keys.cues", "/tmp/x"), ("keys.batches", "a/../../b"), ("keys.frames", ["x"]),
+    ("vid", "../v1"), ("vid", "v1/../../x"), ("vid", ""), ("vid", 1),
+    ("out_dir", "/home/ana/video-analysis/runs/20261006-153012-aula/.."), ("out_dir", ".."), ("out_dir", "/"),
+    ("out_dir", ""), ("out_dir", "."), ("out_dir", "/home/ana/video-analysis/runs/20261006-153012-aula/.git"),
+])
+def test_check_run_names_refuses_what_is_not_a_plain_name(field, value):
+    """run.json is a file anyone allowed to write in the central folder can change, and a resume builds from
+    these fields the folders it deletes and writes: none may lead out of the folder it belongs to."""
+    with pytest.raises(ValueError, match=re.escape(field)):
+        R.check_run_names(*_run_names(**{field: value}))
 
 
 # --- resume -------------------------------------------------------------------------------------------

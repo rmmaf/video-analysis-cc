@@ -3,14 +3,11 @@ name: video-analysis
 description: 'Analyses videos frame by frame against the subtitles for an objective given in the call: screen recordings, recorded meetings (Teams, Zoom) and lectures with slides. Without a same-name .vtt, it transcribes the video locally with WhisperX, asking how many people speak. Extracts only the unique frames (cursor motion does not count), aligns each with the speech and launches a Workflow in which an Opus curator plans the batches and a Sonnet analyst reads each one, in sequence; one report per video and, with two or more, a combined one. Use when asked to analyse, summarize, audit or extract steps, decisions, errors or evidence from a video (.mp4, .mkv, .mov, .webm) or a folder of videos, "frame a frame", "contra a legenda" or "contra a transcrição", or what appears on screen when something is said, and to resume an interrupted analysis (`resume`, `retomar`). With `setup`, prepares the machine: ffmpeg, Python, transcription, agents, workflow, permissions. Do not write an ad hoc frame script: use this skill.'
 argument-hint: "<video(s) or folder> <objective> [--max-batches N] [--range hh:mm:ss-hh:mm:ss] [--num-speakers N] | resume [run_id] | setup"
 allowed-tools:
-  - Bash(python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" *)
-  - Bash(python "${CLAUDE_SKILL_DIR}/check_environment.py" *)
-  - Bash(python "${CLAUDE_SKILL_DIR}/verificar_ambiente.py" *)
-  - Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/prepare.py" *)
-  - Bash(python3 "${CLAUDE_SKILL_DIR}/check_environment.py" *)
-  - Bash(python3 "${CLAUDE_SKILL_DIR}/verificar_ambiente.py" *)
-  - Write(~/video-analysis/requests/*)
-  - Write(~/video-analysis/pedidos/*)
+  - Bash(python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill *)
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill *)
+  - Bash(python "${CLAUDE_SKILL_DIR}/check_environment.py" --skill *)
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/check_environment.py" --skill *)
+  - Edit(~/video-analysis/requests/*)
 ---
 
 # Frame-by-frame video analysis against the subtitles
@@ -43,7 +40,12 @@ The argument reaches the end of the skill as `ARGUMENTS: …`. A request to "con
 Every command of this skill goes through the **Bash** tool, the one the skill pre-approves (never
 PowerShell), with `python` on Windows (there, `python3` is the Microsoft Store shortcut) and `python3` on
 macOS and Linux (there, `python` may not exist, or may be another Python). The examples below use
-`python`: on macOS and Linux, write `python3`.
+`python`: on macOS and Linux, write `python3`. Write each command as it is here: the script, `--skill`
+right after it, then only the options shown. The skill pre-approves only that form, the restricted mode of
+`prepare.py` and `check_environment.py`, which accepts only what this flow uses and refuses the rest
+(exit code 2, `invalid_usage`; [`reference/contracts.md`](reference/contracts.md), section 2). Never add
+`$(…)`, backquotes, variables or redirections (`>`, `2>`) to them: the shell resolves those before the
+script starts, where the restricted mode cannot see them. Paths and the objective go in the request file.
 
 | option | in `request.md` | effect |
 |---|---|---|
@@ -91,15 +93,24 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
 2. **Roles.** `agents` if `video-analysis-curator` and `video-analysis-analyst` appear in the list of
    available agent types; otherwise `inline`, which works the same and spends a little more per agent.
    The user's `--roles` option prevails.
-3. **Request.** With Write, save `<home>/requests/request.md`, where `<home>` is the central folder
-   (**Files** section) with `/`, such as `C:/Users/<user>/video-analysis` on Windows,
-   `/Users/<user>/video-analysis` on macOS or `/home/<user>/video-analysis` on Linux. Take it from the `home` that
-   `prepare.py` or `check_environment.py` already printed in this conversation; otherwise run
-   `python "${CLAUDE_SKILL_DIR}/check_environment.py" --paths` (instant: it checks nothing) and use its
-   `home`. If the file exists, read it first (Write requires it). The objective goes in verbatim, with quotes and line breaks: nothing
-   goes through the shell. In `# options`, with the keys of the table above: `roles` always, `language` if
-   the objective is not in Portuguese, and only the other options given (`num_speakers` only when the
-   user said it: otherwise step 4 asks, when a video needs it).
+3. **Request.** Get a request file of its own for this analysis, with this command (instant: it checks
+   nothing), once per new analysis:
+
+   ```bash
+   python "${CLAUDE_SKILL_DIR}/check_environment.py" --skill --paths
+   ```
+
+   It prints `home`, the central folder (**Files** section) with `/`, such as
+   `C:/Users/<user>/video-analysis` on Windows, `/Users/<user>/video-analysis` on macOS or
+   `/home/<user>/video-analysis` on Linux, and `request`, a new path at each call:
+   `<home>/requests/request-<date>T<time>Z-<6 hex>.md`. That path, `<request>` below, belongs to this
+   analysis only: another session, or another analysis in this one, gets another. With exit code 1,
+   `request` is null and `error` says why the central folder cannot be used: give the reason and offer
+   `/video-analysis setup`. With Write, save the request at `<request>` (a new file: no Read first). The
+   objective goes in verbatim, with quotes and line breaks: nothing goes through the shell. In
+   `# options`, with the keys of the table above: `roles` always, `language` if the objective is not in
+   Portuguese, and only the other options given (`num_speakers` only when the user said it: otherwise
+   step 4 asks, when a video needs it).
 
    ```
    # videos
@@ -119,10 +130,11 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
 4. **Estimate:**
 
    ```bash
-   python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --request "<home>/requests/request.md" --estimate
+   python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --request "<request>" --estimate
    ```
 
-   The estimate does not consume the request; an error here is handled as in step 5.
+   `<request>` is the `request` of step 3, the same in steps 4 and 5. The estimate does not consume the
+   request; an error here is handled as in step 5.
    - **Subtitles.** Each video's `transcript.state` says where its subtitles come from: `file` (the `.vtt`
      of the same name), `cached` (transcribed before; only rendered again), `pending` (it will be
      transcribed in step 5, the whole video even with `--range`) or `choice` (no `.vtt` of the same name,
@@ -151,22 +163,29 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
      already gave.
 
    `Não sei` → **the count from the images**: run
-   `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --request "<home>/requests/request.md" --speaker-shots v1,v3`
+   `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --request "<request>" --speaker-shots v1,v3`
    with the vids answered so (12 screenshots per video, in seconds; the request stays), then, in a single
    message, one Agent per video with the prompt of [`reference/speaker-count.md`](reference/speaker-count.md)
    and that video's `shots.paths`. Its last line, `SPEAKERS: 4-12` (or `auto`), is the video's value; say it in
    one line (`Pelas imagens: 4 a 12 pessoas em «<title>»`). Without the Agent tool, `auto`.
 
-   Then Read and Write the request again with `num_speakers` in `# options`: `2 pessoas` → `2`,
-   `3 pessoas` → `3`, `4 ou mais` → `4+`, `Não sei` → the value from the images, `Transcrever aqui` →
-   `auto`, "Other" → the text as typed (the parser accepts `2 a 4`, `5 pessoas`…). The same answer for every
-   video: `num_speakers: 3`; different answers: `num_speakers: v1=3; v2=4-12`, by the `vid` of the estimate.
+   Then Read and Write the request again, at the same `<request>`, with `num_speakers` in `# options`:
+   `2 pessoas` → `2`, `3 pessoas` → `3`, `4 ou mais` → `4+`, `Não sei` → the value from the images,
+   `Transcrever aqui` → `auto`, "Other" → the text as typed (the parser accepts `2 a 4`, `5 pessoas`…).
+   The same answer for every video: `num_speakers: 3`; different answers: `num_speakers: v1=3; v2=4-12`,
+   by the `vid` of the estimate.
    `Usar a legenda existente` is the consent to rename it: with Bash, `mv -n "<candidate>" "<folder of the
    video>/<name of the video without the extension>.vtt"` (rename the subtitles, never the video, which would
    be extracted again), leave that video out of `num_speakers` and run the estimate again.
 5. **Prepare.** The same command without `--estimate`, with `timeout` 600000 (or in the background, as in
-   step 4). The last line of stdout is a JSON (fields in [`reference/contracts.md`](reference/contracts.md));
-   the request moves to the run folder.
+   step 4):
+
+   ```bash
+   python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --request "<request>"
+   ```
+
+   The last line of stdout is a JSON (fields in [`reference/contracts.md`](reference/contracts.md)); the
+   run folder keeps a copy of the request, as `request.md`, and the request file is deleted.
    - exit code other than 0, or `ok: false` → state the problem in one sentence, by exit code:
      - `2` input, by `error.code`: `missing_vtt` → per item of `missing_vtt`, the candidates and the
        suggested rename from the `detail` (`Rename-Item` on Windows, `mv -n` on macOS and Linux; the user
@@ -176,7 +195,8 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
        says why): the rename or a `.vtt` only. `video_not_found` → confirm the path (a `detail` that
        starts with `on macOS and Linux` is a `\` in the name of the file or of a folder: the person renames
        it); `run_too_large` (more than 800 agents) → propose `--range` or `--max-batches`; invalid request
-       or option → fix the request.
+       or option → fix the request; `invalid_usage` starting with `--skill:` → a command not written as in
+       this file: write it as here.
      - `3` environment (ffmpeg, Python, numpy, Pillow; the transcription environment, when a video has no
        subtitles; with `webcam_timeline: on`, the DeepFace environment): offer `/video-analysis setup`.
      - `4` a video failed: say which one (`errors`; a `detail` that starts with `transcription:` is its
@@ -187,9 +207,11 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
      - `1` internal error of `prepare.py`: give the `detail` and the log in `logs/`; do not try to work
        around it.
 
-     An error in step 5 (not in 4) renames the request to `request.error.md`: to retry, write it again.
-     The exception is an error found before any video is looked at (in the request itself, in an option,
-     or `workspace_not_writable`): the request stays as `request.md`, so read it before writing it again.
+     An error in step 5 (not in 4) renames the request to `<request>` with `.error.md` in place of `.md`
+     (with exit code 4, the run folder also keeps a copy): to retry, write it again at `<request>`. The
+     exception is an error found before any video is looked at (in the request itself, in an option, in
+     the command, or `workspace_not_writable`): the request stays at `<request>`, so read it before
+     writing it again.
    - `env.permissions_ok: false` → warn that every frame read will ask for permission and offer the
      setup before launching.
    - `estimate.agents` above 80 → give the batches, the agents and the approximate duration (≈ 4 min per
@@ -245,15 +267,16 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
 
 ## Resume
 
-Which run: the run_id the user gave; otherwise, the `run_id` (or the `run_dir`) that `prepare.py` returned
-in this conversation. With neither of the two, or if the user asked for the most recent one (`latest`),
-be careful: the user runs several sessions, and the most recent one may come from **any** of them. Find
-it with Glob in `<home>/runs/*/run.json`, `<home>` as in step 3: the one whose folder has the greatest
-name, which starts with `YYYYMMDD-HHMMSS`. Confirm the run_id with the user and only then run with that
-id: `--resume` already changes the run's files.
+Which run: the run_id the user gave; otherwise, the `run_id` that `prepare.py` returned in this
+conversation (the name of the folder of its `run_dir`). With neither of the two, or if the user asked for
+the most recent one (`latest`), be careful: the user runs several sessions, and the most recent one may
+come from **any** of them. Find it with Glob in `<home>/runs/*/run.json`, `<home>` as in step 3: the one
+whose folder has the greatest name, which starts with `YYYYMMDD-HHMMSS`. Confirm the run_id with the user
+and only then run with that id: `--resume` already changes the run's files. With `--skill`, `--resume`
+takes only a run_id, never `latest` or a path.
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --resume <run_id> --roles inline
+python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --resume <run_id> --roles inline
 ```
 
 Replace `inline` with the mode from step 2 and add `--max-batches N` and `--curation plan|batches` only if
@@ -263,26 +286,32 @@ report; a video with a finished `relatorio.md` is left out.
 
 ## Setup
 
-Follow [`setup.md`](setup.md). The verifier is at the root of the skill; always run it with this prefix,
-which the skill pre-approves, plus the options the setup indicates (`--json`, `--install-agents`,
-`--apply-permissions`, `--install-transcription`, `--install-deepface`):
+Follow [`setup.md`](setup.md). The verifier is at the root of the skill. Its check runs with this
+command, which the skill pre-approves, plus `--json` when the setup asks for the machine format (with
+`--skill`, nothing else is accepted):
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/check_environment.py"
+python "${CLAUDE_SKILL_DIR}/check_environment.py" --skill
 ```
 
-`--install-agents`, `--apply-permissions`, `--install-transcription` and `--install-deepface` change files
-outside the central folder: only after the "yes". `--install-transcription` downloads about 6.5 GB: always
-with `run_in_background`.
+The four actions (`--install-agents`, `--apply-permissions`, `--install-transcription` and
+`--install-deepface`) change files outside the central folder. Ask the person first and, only after the
+"yes", run the action's command as `setup.md` writes it: **without** `--skill`, which refuses them. Such
+a command is not pre-approved, so Claude Code also asks the person before it runs: that is on purpose, a
+confirmation the skill cannot give itself. `--install-transcription` downloads about 6.5 GB: always with
+`run_in_background`.
 
 ## Files
 
 Central folder (`<home>`): `~/video-analysis/` (on Windows, `C:\Users\<user>\video-analysis\`), or the
-folder in `VIDEO_ANALYSIS_HOME`; the `home` of `check_environment.py --paths` gives its concrete path.
+folder in `VIDEO_ANALYSIS_HOME`; the `home` of `check_environment.py --skill --paths` gives its concrete
+path. It is never the user's folder or a folder above it, a hidden folder of it (`~/.ssh`, `~/.config`…),
+`~/Library`, the skill's folder or Claude Code's: the scripts refuse those.
 `cache/<slug>-<fp8>/` (subtitles, frames, batches, the webcam timeline, the local transcription and the
 screenshots of the speaker count, reused across runs) · `runs/<YYYYMMDD-HHMMSS>-<slug>/` (combined
 `relatorio.md`, with 2+ videos; per video, `v1/relatorio.md`, `v2/…`, with ledger, prompts and batch
-reports) · `requests/` · `roles/` · `logs/`. The `.vtt` the skill generates goes next to the video, only
-when there is none there. Formats and paths:
+reports) · `requests/` (one request file per analysis, deleted when its prepare succeeds) · `roles/` ·
+`logs/`. The `.vtt` the skill generates goes next to the video, only when there is none there. Formats and
+paths:
 [`reference/contracts.md`](reference/contracts.md). Errors and warnings:
 [`reference/troubleshooting.md`](reference/troubleshooting.md).

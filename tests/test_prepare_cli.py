@@ -1,13 +1,17 @@
 """prepare.py end to end with simulated stages: envelope, exit codes, request consumption, run
 scaffolding, cache hits, estimate, resume (DL-11), size guard (DL-12), roles/env, trecho, gc, a
 real spawn ProcessPool run (--jobs 2) in a subprocess, and one run of the real stages on a synthetic
-video (prepare, then resume).
+video (prepare, then resume). --skill, the restricted mode that SKILL.md pre-approves, with every command
+SKILL.md writes, and one request file per call.
 
 The fake stage functions below are driven by a JSON spec written inside each fake "video" file:
 {"duration_s", "n_frames", "revisit_every", "fail": "probe|frames|batches", "interrupt"}.
 """
+import importlib.util
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,8 +23,8 @@ from types import SimpleNamespace
 import pytest
 
 import prepare
-from conftest import isolate_home
-from va import environment, cache, contracts, transcript
+from conftest import isolate_home, tree_snapshot
+from va import environment, cache, contracts, runs, transcript
 from va.common import as_posix, read_json, write_json
 
 NFD = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
@@ -713,11 +717,14 @@ def test_estimate_does_not_consume_and_reports_hits(sb, capsys):
 
 def test_old_names_still_work(sb, capsys):
     """The names of before the rename (pedidos/pedido.md, --pedido, # objetivo, # opcoes, and the option
-    keys and values in Portuguese) give the same run as the English ones."""
+    keys and values in Portuguese) give the same run as the English ones. The old folder is not
+    <home>/requests, so its request is read and left where it is; a pedido.md inside <home>/requests still
+    fails into pedido.erro.md."""
     legacy = write_request(sb, [sb.v2], OBJ, {"papeis": "inline", "max_lotes": "todos", "curadoria": "lotes",
                                               "esforco_analista": "medio", "idioma": "pt-BR", "sensibilidade": "alta"},
                            legacy=True)
     assert legacy == sb.pedidos / "pedido.md"
+    text = legacy.read_bytes()
     code, old, _ = run_cli(capsys, "--pedido", legacy)
     assert code == 0, old
     code, new, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], OBJ, {
@@ -734,13 +741,22 @@ def test_old_names_still_work(sb, capsys):
         assert (run_dir / "request.md").read_text(encoding="utf-8").startswith("# videos")
         assert not (run_dir / "pedido.md").exists()
         assert read_json(run_dir / "run.json")["request"] == as_posix(run_dir / "request.md")
-    assert not legacy.exists() and not list(sb.pedidos.iterdir())
-    # the old name fails into pedido.erro.md, as before
+    assert (old_dir / "request.md").read_bytes() == text
+    # outside <home>/requests a request is never renamed or deleted, on success or on failure
+    assert legacy.read_bytes() == text and [p.name for p in sb.pedidos.iterdir()] == ["pedido.md"]
     legacy = write_request(sb, [sb.vids / "nao existe.mp4"], legacy=True)
+    text = legacy.read_bytes()
     code, env, _ = run_cli(capsys, "--pedido", legacy)
+    assert code == 2 and env["error"]["code"] == "video_not_found" and env["warnings"] == []
+    assert legacy.read_bytes() == text and [p.name for p in sb.pedidos.iterdir()] == ["pedido.md"]
+    assert not list(sb.requests.iterdir())
+    # inside <home>/requests, the old name fails into pedido.erro.md, as before
+    inside = sb.requests / "pedido.md"
+    inside.write_bytes(text)
+    code, env, _ = run_cli(capsys, "--pedido", inside)
     assert code == 2 and env["error"]["code"] == "video_not_found"
-    assert not legacy.exists() and (sb.pedidos / "pedido.erro.md").read_text(encoding="utf-8").startswith("# videos")
-    assert not sb.requests.exists() or not list(sb.requests.iterdir())
+    assert [p.name for p in sb.requests.iterdir()] == ["pedido.erro.md"]
+    assert (sb.requests / "pedido.erro.md").read_bytes() == text
 
 
 def test_old_option_names_still_work(sb, capsys):
@@ -769,6 +785,444 @@ def test_old_option_names_still_work(sb, capsys):
     code, env, _ = run_cli(capsys, "--retomar", "ultimo", "--papeis", "inline", "--curadoria", "plano")
     assert code == 0 and env["mode"] == "resume" and env["run_id"] == new["run_id"]
     assert env["workflow_args"]["options"]["curation"] == "plan"
+
+
+# --- --skill: the restricted mode that SKILL.md pre-approves, and one request file per call ---------------------
+
+# Every option of the parser, by what --skill as the first argument does with it. A new option goes into one of
+# the three sets (and, when the skill's flow needs it, into prepare.SKILL_OPTIONS), or the first test fails.
+SKILL_ALLOWED = {"--request", "--pedido", "--estimate", "--estimar", "--speaker-shots", "--resume", "--retomar",
+                 "--jobs", "--quiet", "--ascii"}
+SKILL_RESUME_ONLY = {"--roles", "--papeis", "--max-batches", "--max-lotes", "--parallel", "--paralelo",
+                     "--analyst-effort", "--esforco-analista", "--curator-effort", "--esforco-curador", "--curation",
+                     "--curadoria"}
+SKILL_REFUSED = {
+    "-h", "--help", "--skill",                                  # --skill: the first argument, and never again
+    "--home", "--json-out", "--gc", "--force", "--ignore-agent-limit", "--forcar", "--debug", "--run",
+    "--objective-file", "--objetivo-arquivo", "--objective", "--objetivo", "--vtt", "--skip-missing", "--recursive",
+    # the request options: in a new analysis they are lines of the request
+    "--language", "--idioma", "--range", "--trecho", "--speakers", "--speaker-names", "--falantes", "--sensitivity",
+    "--sensibilidade", "--ignore-region", "--ignorar-regiao", "--ignore-timeline", "--ignorar-linha-do-tempo",
+    "--webcam-timeline", "--linha-do-tempo-webcam", "--num-speakers", "--num-falantes", "--whisper-model",
+    "--modelo-whisper", "--audio-language", "--idioma-audio",
+    # manual use
+    "--start", "--end", "--vtt-offset", "--sample-fps", "--settle", "--max-settle-wait", "--motion-interval",
+    "--motion-max-interval", "--cursor-size", "--hot-mode", "--no-revisit", "--max-edge", "--jpeg-q", "--sequential",
+    "--batch-frames", "--batch-text", "--batch-span", "--no-soft-cuts"}
+RUN_ID = "20261006-153012-aula"          # the shape of a run_id, for the refusals that come before any run is looked up
+
+
+def parser_options() -> dict:
+    return {name: action for action in prepare.build_parser()._actions for name in action.option_strings}
+
+
+def skill_request(sb, videos, objective="Explique o que aparece na tela.", options=None) -> Path:
+    """A request at a path that check_environment.py --skill --paths gives, as SKILL.md step 3 writes it."""
+    path = runs.new_request_path(sb.home)
+    write_request(sb, videos, objective, options).rename(path)
+    return path
+
+
+def refused_by_skill(sb, capsys, *argv) -> dict:
+    """prepare.py --skill <argv>, which must be refused: exit code 2, invalid_usage in the JSON of the contract,
+    and nothing created, moved, deleted or written in the sandbox (central folder, user's folder, videos)."""
+    before = tree_snapshot(sb.tmp)
+    code, env, err = run_cli(capsys, "--skill", *argv)
+    assert code == 2 and [k for k in env if k != "error"] == ENVELOPE_KEYS and env["ok"] is False, env
+    assert env["error"]["code"] == "invalid_usage" and env["error"]["detail"].startswith("--skill: "), env
+    assert env["run_dir"] is None and env["json_path"] is None and "run_dir:" not in err
+    assert tree_snapshot(sb.tmp) == before
+    return env
+
+
+def _link(link: Path, target: Path) -> bool:
+    """A symbolic link, where the system lets the tests create one (Windows may not)."""
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
+def test_skill_mode_classifies_every_option():
+    options = parser_options()
+    assert set(options) == SKILL_ALLOWED | SKILL_RESUME_ONLY | SKILL_REFUSED, \
+        "put the new option in SKILL_ALLOWED, SKILL_RESUME_ONLY or SKILL_REFUSED"
+    assert not SKILL_ALLOWED & SKILL_REFUSED and not SKILL_RESUME_ONLY & SKILL_REFUSED and not SKILL_ALLOWED & SKILL_RESUME_ONLY
+    assert [a.dest for a in prepare.build_parser()._actions if not a.option_strings] == ["inputs"]   # refused too
+    for table, names in ((prepare.SKILL_OPTIONS, SKILL_ALLOWED), (prepare.RESUME_OPTIONS, SKILL_RESUME_ONLY)):
+        assert {name for group in table for name in group} == names
+        for group, takes in table.items():
+            action = options[group[0]]
+            assert set(group) == set(action.option_strings)           # all the names of the option, and only them
+            assert action.dest == group[0][2:].replace("-", "_")      # what skill_check tells parse_args
+            assert takes == {0: False, "?": None, None: True}[action.nargs], group
+
+
+@pytest.mark.parametrize("option", sorted(SKILL_REFUSED | {"INPUT"}))
+def test_skill_mode_refuses_every_other_option(sb, capsys, option):
+    req = skill_request(sb, [sb.v1])
+    target = sb.user / ".bashrc"
+    target.write_text("# the person's own\n", encoding="utf-8")
+    if option == "INPUT":                                      # a video on the command line: it goes in the request
+        lines = [["--request", req, sb.v2], [sb.v2, "--request", req, "--estimate"], ["--resume", RUN_ID, sb.v2]]
+    else:
+        value = [] if parser_options()[option].nargs == 0 else [target]
+        lines = [["--request", req, option, *value], [option, *value, "--request", req, "--estimate"],
+                 ["--resume", RUN_ID, option, *value]]
+        if value:
+            lines.append(["--request", req, f"{option}={target}"])
+    for argv in lines:
+        assert "is not accepted" in refused_by_skill(sb, capsys, *argv)["error"]["detail"]
+    assert req.exists() and target.read_text(encoding="utf-8") == "# the person's own\n"
+
+
+@pytest.mark.parametrize("argv", [
+    ["--req", "{R}"], ["--request", "{R}", "--est"], ["--res", "{ID}"],               # argparse takes a unique start
+    ["--request", "{R}", "--json-o", "{X}"], ["--request", "{R}", "--json", "{X}"], ["--request", "{R}", "--js={X}"],
+    ["--request", "{R}", "--h"], ["--request", "{R}", "--ho", "{X}"], ["--resume", "{ID}", "--gc"],
+    ["--request", "{R}", "--estimate", "--estimate"], ["--request", "{R}", "--pedido", "{R}"],        # each once
+    ["--resume", "{ID}", "--roles", "inline", "--papeis", "agents"],
+    ["--request", "{R}", "--estimate=1"], ["--request", "{R}", "--quiet=yes"], ["--request=", "--estimate"],
+    ["--request"], ["--request", "--estimate"], ["--request", "-{R}"], ["--resume", "--home", "{X}"],
+    ["--resume=--home={X}"], ["--request", "{R}", "--jobs", "-1"], ["--request", "{R}", "--jobs"],
+    ["--"], ["--request", "{R}", "--"], ["--", "--request", "{R}"], ["--request", "{R}", "--", "--home", "{X}"],
+    ["--request", "{R}", "--roles", "inline"], ["--request", "{R}", "--max-batches=1"],     # only with --resume
+    ["--REQUEST", "{R}"], ["-request", "{R}"], ["--request ", "{R}"], [" --request", "{R}"], ["--request {R}"],
+    [""], ["{R}"], ["--request", "{R}", "@args.txt"], ["--request", "{R}", "-q"],
+])
+def test_skill_mode_takes_its_options_letter_by_letter(sb, capsys, argv):
+    """Abbreviations, = forms, "--", repeats and values that look like options: all refused before argparse,
+    which would take an abbreviation such as --json-o for --json-out, and a bare word for a video."""
+    req = skill_request(sb, [sb.v1])
+    refused_by_skill(sb, capsys, *[a.format(R=req, ID=RUN_ID, X=sb.user / ".bashrc") for a in argv])
+
+
+@pytest.mark.parametrize("argv", [
+    ["--request", "{R}", "--skill"], ["--estimate", "--skill", "--request", "{R}"], ["--json-out", "{X}", "--skill"],
+    ["--ski", "--request", "{R}"], ["--skil", "--home", "{X}", "--gc"], ["--s", "--request", "{R}"],
+    ["--skill=1", "--request", "{R}"], ["--SKILL", "--request", "{R}"], ["-skill", "--request", "{R}"],
+])
+def test_skill_is_the_first_argument_or_an_error(sb, capsys, argv):
+    """A command that only looks like the pre-approved one must not run as if --skill were not in it."""
+    req = skill_request(sb, [sb.v1])
+    before = tree_snapshot(sb.tmp)
+    code, env, _ = run_cli(capsys, *[a.format(R=req, X=sb.user / ".bashrc") for a in argv])
+    assert code == 2 and env["error"]["code"] == "invalid_usage" and env["json_path"] is None, env
+    assert tree_snapshot(sb.tmp) == before
+
+
+def test_skill_mode_runs_the_flow(sb, capsys, shots):
+    """What SKILL.md runs, with the Portuguese names and the = forms too: estimate, speaker shots, prepare,
+    resume. The request is read and left by the first two, and deleted by the prepare, whose run keeps it;
+    generated request files older than 7 days go, and no other file of requests/ is touched."""
+    req = skill_request(sb, [sb.v1, sb.v2])
+    now = time.time()
+    old = sb.requests / "request-20260101T000000Z-0a0b0c.md"
+    old.write_text("# videos\n", encoding="utf-8")
+    fixed = write_request(sb, [sb.v2])                                    # request.md: manual use, never pruned
+    for p in (old, fixed):
+        os.utime(p, (now - 8 * 86400, now - 8 * 86400))
+    data = req.read_bytes()
+    code, env, _ = run_cli(capsys, "--skill", "--request", req, "--estimate")
+    assert code == 0 and env["mode"] == "estimate" and req.read_bytes() == data and not old.exists()
+    code, env, _ = run_cli(capsys, "--skill", f"--pedido={req}", "--estimar", "--quiet", "--ascii", "--jobs", "1")
+    assert code == 0 and env["mode"] == "estimate" and req.read_bytes() == data
+    code, env, _ = run_cli(capsys, "--skill", "--request", req, "--speaker-shots", "v2")
+    assert code == 0 and env["mode"] == "speaker_shots" and shots == ["prazo_real_entregas.mp4"], env
+    code, env, _ = run_cli(capsys, "--skill", "--request", req, "--speaker-shots")
+    assert code == 0 and len(shots) == 3 and req.read_bytes() == data
+    code, env, _ = run_cli(capsys, "--skill", "--request", req, "--jobs=1")
+    assert code == 0 and env["mode"] == "prepare", env
+    run_dir = Path(env["run_dir"])
+    assert not req.exists() and (run_dir / "request.md").read_bytes() == data
+    assert sorted(p.name for p in sb.requests.iterdir()) == ["request.md"] and fixed.read_text(encoding="utf-8")
+    code, env, _ = run_cli(capsys, "--skill", "--resume", run_dir.name, "--roles", "inline", "--max-batches", "1",
+                           "--curation", "batches", "--parallel=2", "--analyst-effort", "medium", "--curator-effort",
+                           "low", "--jobs", "1", "--quiet")
+    assert code == 0 and env["mode"] == "resume" and env["run_id"] == run_dir.name, env
+    assert env["workflow_args"]["options"] == {"max_batches": 1, "max_parallel_videos": 2, "analyst_effort": "medium",
+                                               "curator_effort": "low", "curation": "batches"}
+    code, env, _ = run_cli(capsys, "--skill", f"--retomar={run_dir.name}", "--papeis", "inline", "--max-lotes", "todos",
+                           "--curadoria", "plano", "--paralelo", "1", "--esforco-analista", "high", "--esforco-curador",
+                           "high", "--ascii")
+    assert code == 0 and env["workflow_args"]["options"] == {
+        "max_batches": None, "max_parallel_videos": 1, "analyst_effort": "high", "curator_effort": "high", "curation": "plan"}
+
+
+def test_skill_mode_request_is_a_generated_file_of_the_requests_folder(sb, capsys):
+    """By its real path: a regular file directly inside <home>/requests, with the name check_environment.py
+    --skill --paths makes, and not a link. A ".." that leads back in is the same file."""
+    good = skill_request(sb, [sb.v1])
+    name = good.name
+    places = [sb.home / "runs" / name, sb.tmp / name, sb.requests / "sub" / name, sb.user / ".ssh" / name]
+    for p in places:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(good, p)
+    failed = sb.requests / name.replace(".md", ".error.md")
+    shutil.copy(good, failed)
+    folder = runs.new_request_path(sb.home)
+    folder.mkdir()
+    refused = [write_request(sb, [sb.v1]), *places, failed, folder, sb.requests / ".." / name,
+               sb.requests / "sub" / ".." / ".." / "runs" / name]
+    if not (sb.requests / name.upper()).exists():                  # where the case counts, another name
+        refused.append(sb.requests / name.upper())
+    outside, inside = runs.new_request_path(sb.home), runs.new_request_path(sb.home)
+    if _link(outside, sb.tmp / name):                                # a link out of the folder
+        assert _link(inside, good)                                   # and one to another request of the folder
+        refused += [outside, inside]
+        door = sb.tmp / "door"
+        assert _link(door, sb.user / ".ssh")
+        refused.append(door / name)
+    for path in refused:
+        for extra in (["--estimate"], []):
+            detail = refused_by_skill(sb, capsys, "--request", path, *extra)["error"]["detail"]
+            assert detail.startswith("--skill: --request takes only the request file that check_environment.py "
+                                     "--skill --paths named for this call") and as_posix(sb.requests) in detail
+    code, env, _ = run_cli(capsys, "--skill", "--request", sb.requests / "sub" / ".." / name, "--estimate")
+    assert code == 0 and env["mode"] == "estimate"
+    # without --skill (manual use, which Claude Code asks about), the same files are read, and left alone
+    for path in (sb.tmp / name, sb.user / ".ssh" / name):
+        code, env, _ = run_cli(capsys, "--request", path)
+        assert code == 0 and path.read_bytes() == good.read_bytes()
+
+
+def test_skill_mode_resume_takes_only_a_run_id(sb, capsys):
+    code, env, _ = run_cli(capsys, "--skill", "--request", skill_request(sb, [sb.v2]))
+    assert code == 0
+    run_dir = Path(env["run_dir"])
+    for ref in ("latest", "ultimo", "último", env["run_dir"], str(run_dir), f"{sb.home}/runs/../runs/{run_dir.name}",
+                f"../runs/{run_dir.name}", f"{run_dir.name}/", f"{run_dir.name}/../{run_dir.name}", run_dir.name.upper(),
+                f"$(touch {sb.tmp / 'MARK'})", f"{run_dir.name};id", f" {run_dir.name}", "20261006"):
+        assert "--resume takes only a run_id" in refused_by_skill(sb, capsys, "--resume", ref)["error"]["detail"], ref
+    code, env, _ = run_cli(capsys, "--skill", "--resume", run_dir.name)
+    assert code == 0 and env["run_id"] == run_dir.name
+    code, env, _ = run_cli(capsys, "--resume", "latest")                 # outside the restricted mode, as before
+    assert code == 0 and env["run_id"] == run_dir.name
+
+
+def test_abuse_json_out_to_an_arbitrary_file(sb, capsys):
+    """The first step of the chain that made the restricted mode necessary: prepare.py --resume x --json-out
+    ~/.claude/settings.json, under the pre-approved prefix, replaced the person's settings (their deny rules)
+    with the error JSON, and --json-out ~/.bashrc made a shell script of it; folders were created on the way.
+    With --skill the command is refused whole and the file is not touched."""
+    settings = sb.chome / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"permissions": {"deny": ["Bash(rm *)"]}, "env": {"X": "1"}}), encoding="utf-8")
+    bashrc = sb.user / ".bashrc"
+    bashrc.write_text("alias ll='ls -l'\n", encoding="utf-8")
+    req = skill_request(sb, [sb.v1])
+    for target in (settings, bashrc, sb.user / "novo" / "sub" / "arquivo.txt"):
+        for argv in (["--resume", "inexistente", "--json-out", target], ["--resume", RUN_ID, f"--json-out={target}"],
+                     ["--request", req, "--estimate", "--json-out", target], ["--json-out", target, "--request", req],
+                     ["--request", req, "--json-o", target], ["--request", req, "--json", target]):
+            refused_by_skill(sb, capsys, *argv)
+    assert json.loads(settings.read_text(encoding="utf-8"))["permissions"] == {"deny": ["Bash(rm *)"]}
+    assert not (sb.user / "novo").exists()
+
+
+def test_abuse_request_with_a_command_in_an_option_and_json_out(sb, capsys):
+    """The second route of the chain, with no special character on the command line: a request written
+    through the pre-approved rule of requests/, with "language: $(touch …)", then --json-out to a shell's
+    start-up file, which the error JSON (it repeats the value) turned into a script. With --skill, --json-out
+    is refused; the error of the request goes to stdout only, and the request stays for the next Write."""
+    mark = sb.tmp / "MARK"
+    req = skill_request(sb, [sb.v1], options={"roles": "inline", "language": f"$(touch {mark})"})
+    bashrc = sb.user / ".bashrc"
+    bashrc.write_text("alias ll='ls -l'\n", encoding="utf-8")
+    refused_by_skill(sb, capsys, "--request", req, "--json-out", bashrc)
+    refused_by_skill(sb, capsys, "--request", req, f"--json-out={bashrc}", "--estimate")
+    before = tree_snapshot(sb.tmp)
+    for extra in (["--estimate"], []):
+        code, env, _ = run_cli(capsys, "--skill", "--request", req, *extra)
+        assert code == 2 and env["error"]["code"] == "invalid_option" and f"$(touch {mark})" in env["error"]["detail"]
+        assert env["json_path"] is None and tree_snapshot(sb.tmp) == before
+    assert bashrc.read_text(encoding="utf-8") == "alias ll='ls -l'\n" and not mark.exists()
+
+
+@pytest.mark.parametrize("where", [".ssh", ".config/video-analysis", ".", "Library/video-analysis"])
+def test_skill_mode_refuses_a_central_folder_no_mode_accepts(sb, capsys, monkeypatch, where):
+    """VIDEO_ANALYSIS_HOME is the person's setting, so the restricted mode follows it, and the folders that no
+    mode accepts stop the call before anything is created: the user's folder, a hidden folder of it,
+    ~/Library. The request stays where it is."""
+    home = Path(os.path.normpath(sb.user / where))
+    monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(home))
+    req = runs.new_request_path(home)
+    req.parent.mkdir(parents=True)
+    req.write_text(f"# videos\n{as_posix(sb.v1)}\n\n# objective\nx\n\n# options\nroles: inline\n", encoding="utf-8")
+    before = tree_snapshot(sb.tmp)
+    for argv in (["--skill", "--request", req, "--estimate"], ["--skill", "--request", req],
+                 ["--skill", "--resume", RUN_ID], ["--request", req], ["--gc", "0"]):
+        code, env, err = run_cli(capsys, *argv)
+        assert code == 3 and env["error"]["code"] == "workspace_not_writable", (argv, env)
+        assert env["error"]["detail"].startswith(f"the central folder cannot be used: {as_posix(home)} ")
+        assert env["json_path"] is None and "run_dir:" not in err
+    assert tree_snapshot(sb.tmp) == before and calls(sb) == []
+
+
+def test_two_requests_at_once_do_not_touch_each_other(sb, capsys, monkeypatch):
+    """Two sessions, each with the request file check_environment.py --skill --paths gave it. B writes its
+    request while A's prepare runs, and A estimates after B wrote: A's run is A's request, and B's file
+    stays until B's own prepare. With one fixed request.md, A's run got B's request and B's prepare
+    failed with "request file not found"."""
+    a = skill_request(sb, [sb.v1], "Objetivo da sessão A")
+    a_bytes = a.read_bytes()
+    b = runs.new_request_path(sb.home)
+    assert b != a and not b.exists()
+    code, _, _ = run_cli(capsys, "--skill", "--request", a, "--estimate")
+    assert code == 0
+    discover, written = prepare.discover_pairs, []
+
+    def b_writes_meanwhile(ctx, args, entries):
+        if not written:                                      # session B, in the middle of A's prepare
+            written.append(skill_request(sb, [sb.v2], "Objetivo da sessão B").rename(b))
+            assert run_cli(capsys, "--skill", "--request", b, "--estimate")[0] == 0
+        return discover(ctx, args, entries)
+
+    monkeypatch.setattr(prepare, "discover_pairs", b_writes_meanwhile)
+    code, env_a, _ = run_cli(capsys, "--skill", "--request", a)
+    assert code == 0 and written and not [w for w in env_a["warnings"] if "request" in w], env_a
+    run_a = Path(env_a["run_dir"])
+    assert (run_a / "request.md").read_bytes() == a_bytes and "Objetivo da sessão A" in (run_a / "objective.md").read_text(encoding="utf-8")
+    assert not a.exists() and b.read_text(encoding="utf-8").count("Objetivo da sessão B") == 1
+    b_bytes = b.read_bytes()
+    code, env_b, _ = run_cli(capsys, "--skill", "--request", b)
+    assert code == 0 and not [w for w in env_b["warnings"] if "request" in w] and env_b["run_id"] != env_a["run_id"]
+    run_b = Path(env_b["run_dir"])
+    assert (run_b / "request.md").read_bytes() == b_bytes and "Objetivo da sessão B" in (run_b / "objective.md").read_text(encoding="utf-8")
+    assert [v["slug"] for v in env_b["workflow_args"]["videos"]] == ["prazo-real-entregas"]
+    assert not b.exists() and not list(sb.requests.iterdir())
+
+
+def test_request_changed_during_its_prepare_is_left_alone(sb, capsys, monkeypatch):
+    """The request is read once: the run is made from those bytes and keeps them, and the file, written again
+    meanwhile, is neither deleted (success) nor renamed (failure): a warning says so."""
+    discover, rewritten = prepare.discover_pairs, []
+
+    def rewrite(ctx, args, entries):
+        rewritten.append(ctx.request.read_bytes())
+        ctx.request.write_bytes(rewritten[-1].replace("Objetivo lido".encode(), "Objetivo novo".encode()))
+        return discover(ctx, args, entries)
+
+    monkeypatch.setattr(prepare, "discover_pairs", rewrite)
+    req = skill_request(sb, [sb.v2], "Objetivo lido")
+    first = req.read_bytes()
+    code, env, _ = run_cli(capsys, "--skill", "--request", req)
+    assert code == 0 and rewritten == [first], env
+    run_dir = Path(env["run_dir"])
+    assert (run_dir / "request.md").read_bytes() == first and "Objetivo lido" in (run_dir / "objective.md").read_text(encoding="utf-8")
+    assert req.read_text(encoding="utf-8").count("Objetivo novo") == 1
+    note = f"the request file {as_posix(req)} changed after it was read: it was left as it is (this call used the earlier content, kept in the run folder as request.md)"
+    assert note in env["warnings"] and note in read_json(run_dir / "prepare.json")["warnings"]
+    # a failure found from the videos on renames the request, unless it changed in the meantime
+    req = skill_request(sb, [sb.vids / "nao existe.mp4"], "Objetivo lido")
+    code, env, _ = run_cli(capsys, "--skill", "--request", req)
+    assert code == 2 and env["error"]["code"] == "video_not_found"
+    assert "Objetivo novo" in req.read_text(encoding="utf-8") and not req.with_name(req.stem + ".error.md").exists()
+    assert any("changed after it was read: it was left as it is (this call used the earlier content)" in w
+               for w in env["warnings"])
+    monkeypatch.setattr(prepare, "discover_pairs", discover)
+    code, env, _ = run_cli(capsys, "--skill", "--request", req)             # unchanged: renamed, as before
+    assert code == 2 and env["warnings"] == [] and not req.exists()
+    assert req.with_name(req.stem + ".error.md").read_text(encoding="utf-8").count("Objetivo novo") == 1
+
+
+# The commands of SKILL.md: each one matches a rule of its allowed-tools and is accepted by the restricted mode.
+
+def allowed_tools(text: str) -> list[str]:
+    """The allowed-tools list of a SKILL.md frontmatter."""
+    front = text.split("---", 2)[1]
+    lines = front.split("\nallowed-tools:\n", 1)[1].splitlines()
+    return [m.group(1) for m in map(re.compile(r"  - (.+)").fullmatch, lines) if m] if lines else []
+
+
+def rule_matches(rule: str, command: str) -> bool:
+    """A Bash rule as Claude Code documents it: the whole command; "*" stands for any text, spaces included;
+    and "cmd *" also matches the bare "cmd"."""
+    m = re.fullmatch(r"Bash\((.*)\)", rule)
+    if not m:
+        return False
+    pattern = m.group(1)
+    if re.fullmatch(".*".join(re.escape(part) for part in pattern.split("*")), command, re.S):
+        return True
+    return pattern.endswith(" *") and pattern.count("*") == 1 and command == pattern[:-2]
+
+
+def test_rule_matches_as_claude_code_documents():
+    rule = 'Bash(python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill *)'
+    head = 'python "${CLAUDE_SKILL_DIR}/scripts/prepare.py"'
+    assert rule_matches(rule, f"{head} --skill --request x") and rule_matches(rule, f"{head} --skill")
+    assert not rule_matches(rule, f"{head} --request x --skill") and not rule_matches(rule, f"{head} --skillz")
+    assert not rule_matches(rule, f"python3 {head[7:]} --skill") and not rule_matches(rule, f" {head} --skill")
+
+
+def checker(skill_dir: Path):
+    spec = importlib.util.spec_from_file_location("check_environment_of_skill_md", skill_dir / "check_environment.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_every_command_of_skill_md_is_pre_approved_and_accepted(sb, capsys, skill_dir, shots):
+    text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    rules = allowed_tools(text)
+    assert rules == ['Bash(python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill *)',
+                     'Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill *)',
+                     'Bash(python "${CLAUDE_SKILL_DIR}/check_environment.py" --skill *)',
+                     'Bash(python3 "${CLAUDE_SKILL_DIR}/check_environment.py" --skill *)',
+                     "Edit(~/video-analysis/requests/*)"]
+    body = text.split("---", 2)[2]                                   # the frontmatter's rules are not commands
+    commands = [c.strip() for c in re.findall(r'python3? "\$\{CLAUDE_SKILL_DIR\}/[^"]+"[^`\n]*', body)]
+    scripts = [shlex.split(c)[1].split("/", 1)[1] for c in commands]
+    assert sorted(set(scripts)) == ["check_environment.py", "scripts/prepare.py"] and len(commands) >= 6, commands
+    folder = "C:/Users/ana/.claude/skills/video analysis"            # what ${CLAUDE_SKILL_DIR} becomes, with a space
+    for command in commands:
+        for python in ("python", "python3"):                         # Windows, and macOS and Linux
+            line = re.sub(r"^python3? ", python + " ", command).replace("${CLAUDE_SKILL_DIR}", folder)
+            assert any(rule_matches(r.replace("${CLAUDE_SKILL_DIR}", folder), line) for r in rules), line
+    # and each one runs in the restricted mode, in the order of the flow, with its placeholders filled in
+    cli = checker(skill_dir)
+    fake_video(sb.vids / "aulas" / "terceira.mp4")
+    fake_vtt(sb.vids / "aulas" / "terceira.vtt")
+    request = run_id = None
+    for command in commands:
+        argv = shlex.split(command)[2:]
+        assert argv[0] == "--skill", command
+        if "check_environment.py" in command:
+            if argv == ["--skill", "--paths"]:
+                assert cli.main(argv) == 0
+                request = Path(json.loads(capsys.readouterr().out)["request"])
+                write_request(sb, [sb.v1, sb.v2, sb.vids / "aulas" / "terceira.mp4"]).rename(request)
+            else:
+                cli.parse_args(cli.build_parser(), argv)             # the whole check is test_check_environment's
+            continue
+        argv = [a.replace("<request>", str(request)).replace("<run_id>", str(run_id)) for a in argv]
+        code, env, _ = run_cli(capsys, *argv)
+        assert code == 0, (command, env)
+        if env["mode"] == "prepare":
+            run_id = env["run_id"]
+    assert request is not None and run_id is not None and not request.exists()
+
+
+def test_setup_md_runs_the_actions_without_the_pre_approval(skill_dir):
+    """setup.md: the verifier's check is the pre-approved --skill form; each of the four actions is a command of
+    its own without --skill, which no rule of SKILL.md matches, so Claude Code asks the person first."""
+    rules = [r.replace("${CLAUDE_SKILL_DIR}", "<skill folder>")
+             for r in allowed_tools((skill_dir / "SKILL.md").read_text(encoding="utf-8"))]
+    cli = checker(skill_dir)
+    commands = re.findall(r'python3? "<skill folder>/check_environment\.py"[^`\n]*',
+                          (skill_dir / "setup.md").read_text(encoding="utf-8"))
+    actions = []
+    for command in (c.strip() for c in commands):
+        argv = shlex.split(command)[2:]
+        if argv[:1] == ["--skill"]:
+            cli.parse_args(cli.build_parser(), argv)
+            assert any(rule_matches(r, command) for r in rules), command
+        else:
+            assert not any(rule_matches(r, command) for r in rules), command
+            actions += argv
+    assert sorted(actions) == ["--apply-permissions", "--install-agents", "--install-deepface", "--install-transcription"]
+    assert "--skill" in "".join(commands)
 
 
 # --- input errors ------------------------------------------------------------------------------------------

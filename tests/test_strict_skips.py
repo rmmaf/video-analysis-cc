@@ -25,6 +25,8 @@ from conftest import TESTS_DIR
     ("the deadlock is in Windows' C runtime", "nt", None),
     ("on Windows a backslash is a path separator: no name can have one", "nt", "another system"),
     ("on Windows a backslash is a path separator: no name can have one", "posix", None),
+    ("the hidden attribute of a folder is Windows'", "posix", "another system"),
+    ("the hidden attribute of a folder is Windows'", "nt", None),
     # what the CI has, so a skip for it means tests that did not run
     ("needs ffmpeg and ffprobe on PATH", "posix", None),
     ("needs ffmpeg", "nt", None),

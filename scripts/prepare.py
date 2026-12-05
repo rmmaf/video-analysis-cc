@@ -1,13 +1,18 @@
 #!/usr/bin/env python
 """Deterministic preparation for the video-analysis skill: unique frames, subtitles, batches and workflow_args.
 
-From the skill (always the Bash tool, always ``python``, never ``python3``):
-    python prepare.py --request "<home>/requests/request.md" --estimate
-    python prepare.py --request "<home>/requests/request.md"
-    python prepare.py --resume <run_id|run_dir|latest> [--roles agents|inline] [--max-batches N] [--curation plan|batches]
-The Portuguese option names of before the rename (--estimar, --papeis, --max-lotes, --curadoria plano|lotes,
---forcar…) still work.
-Manual use:
+From the skill (always the Bash tool), with --skill first: the restricted mode, the only one SKILL.md pre-approves.
+<request> is the path check_environment.py --skill --paths gave for this call:
+    python prepare.py --skill --request "<request>" --estimate
+    python prepare.py --skill --request "<request>"
+    python prepare.py --skill --resume <run_id> [--roles agents|inline] [--max-batches N] [--curation plan|batches]
+In that mode nothing else is accepted (reference/contracts.md, section 2): no --home, no --json-out, no video
+on the command line, no --gc, no --force; the request is a file of <home>/requests with a generated name, and
+--resume takes only a run_id. The Portuguese option names of before the rename (--estimar, --papeis,
+--max-lotes, --curadoria plano|lotes, --forcar…) still work.
+Manual use (without --skill; from Claude Code, each call asks for permission):
+    python prepare.py --request "<home>/requests/request.md" [--estimate]
+    python prepare.py --resume <run_id|run_dir|latest> [options]
     python prepare.py INPUT [INPUT ...] [--objective-file MD | --objective "text"] [--run [NAME]] [options]
     python prepare.py --gc [DAYS]
 
@@ -85,6 +90,17 @@ _REASONS = {"not_found": "nothing at this path", "folder_without_videos": "folde
             "glob_without_videos": "the wildcard matched no video"}
 _BACKSLASH = ('on macOS and Linux, a {what} with a "\\" in the name of the file or of a folder above it is not '
               'supported (the skill writes every path with "/" only): {paths}. Rename the file or the folder')
+# The restricted mode (--skill as the first argument): the options the skill's flow uses, each with the
+# Portuguese name of before the rename, and whether it takes a value (True), takes none (False) or may take
+# one (None). Whatever is not in these two tables is refused before anything is created: --home, --json-out,
+# --objective-file, a video on the command line, --gc, --force, the options for manual use, an abbreviation.
+SKILL_OPTIONS = {("--request", "--pedido"): True, ("--resume", "--retomar"): True, ("--jobs",): True,
+                 ("--estimate", "--estimar"): False, ("--quiet",): False, ("--ascii",): False,
+                 ("--speaker-shots",): None}
+# only next to --resume: what a resume may change (in a new analysis these are lines of the request)
+RESUME_OPTIONS = {("--roles", "--papeis"): True, ("--max-batches", "--max-lotes"): True,
+                  ("--parallel", "--paralelo"): True, ("--analyst-effort", "--esforco-analista"): True,
+                  ("--curator-effort", "--esforco-curador"): True, ("--curation", "--curadoria"): True}
 
 
 class Fail(Exception):
@@ -104,6 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="prepare.py", description=__doc__.splitlines()[0],
                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog="\n".join(__doc__.splitlines()[1:]))
     p.add_argument("inputs", nargs="*", metavar="INPUT", help="video, folder or wildcard (* and ?) — manual use")
+    p.add_argument("--skill", action="store_true",
+                   help="the restricted mode, the one SKILL.md pre-approves; it must be the first argument. Accepted "
+                        "with it: --request (a file of <home>/requests that check_environment.py --skill --paths "
+                        "named), --estimate, --speaker-shots, --resume <run_id> with --roles, --max-batches, "
+                        "--parallel, --analyst-effort, --curator-effort and --curation, --jobs, --quiet, --ascii")
     m = p.add_argument_group("mode")
     m.add_argument("--request", "--pedido", dest="request", metavar="MD",
                    help="request.md with # videos, # objective and # options (the skill's input; --pedido is the old name)")
@@ -200,7 +221,11 @@ class Ctx:
         self.quiet = False
         self.debug = False
         self.stderr_on = False
+        self.skill = False                     # --skill: the restricted mode
         self.request: Path | None = None
+        self.request_data = b""                # the request as it was read, once, and its SHA-256
+        self.request_sha = ""
+        self.request_owned = False             # directly inside <home>/requests: the skill's to rename or delete
         self.consume = False
         self.partial_run = False
         self.status: "Status | None" = None
@@ -255,16 +280,11 @@ def emit(ctx: Ctx, env: dict, code: int) -> int:
 
 
 def ensure_home(ctx: Ctx) -> None:
-    """The central folder can be used. Its path comes first: every path of workflow_args is built from it,
-    so one the contract cannot write stops the call here, in the first second and with nothing created, and
-    not in check_args after the extraction."""
-    # outside Windows a backslash belongs to a name: as_posix would turn it into "/", and every path in the
-    # JSON would point to another folder
-    home = as_posix(ctx.home) if os.name == "nt" else str(ctx.home)
-    if not contracts.is_abs_posix(home):
-        raise Fail("workspace_not_writable", f"the central folder cannot be used: {home} is not an absolute path "
-                   "written with \"/\" (on macOS and Linux, a \"\\\" in a folder name is not supported). Choose "
-                   "another folder with VIDEO_ANALYSIS_HOME, or with --home")
+    """The central folder can be used. Its path comes first (environment.workspace_refusal, the rule
+    check_environment.py shares): every path of workflow_args is built from it, and the skill deletes and
+    replaces whole folders under it. One the contract cannot write, or one that is not the skill's to use
+    (the user's folder, ~/.ssh, the skill's own folder...), stops the call here, in the first second and with
+    nothing created, and not in check_args after the extraction."""
     st = environment.workspace_status(ctx.home, create=True)
     if not st["ok"]:
         raise Fail("workspace_not_writable", st["detail"])
@@ -339,6 +359,44 @@ class Status:
 
 # --- inputs and options -------------------------------------------------------------------------------
 
+def load_request(ctx: Ctx) -> dict:
+    """Reads the request, once: its bytes and their SHA-256 stay in ``ctx`` for settle_request. Also says
+    whether the file is the skill's to rename or delete: only one that is, by its real path, directly inside
+    <home>/requests (any other is read and left alone). The restricted mode takes no other, and only under a
+    name that check_environment.py --paths generated, and not through a link."""
+    real = os.path.realpath(ctx.request)
+    ctx.request_owned = runs.in_requests(ctx.home, real)
+    if ctx.skill and not (ctx.request_owned and runs.is_generated_request(os.path.basename(real))
+                          and not os.path.islink(ctx.request)
+                          and (os.path.isfile(real) or not os.path.lexists(real))):
+        raise Fail("invalid_usage", "--skill: --request takes only the request file that check_environment.py --skill "
+                   "--paths named for this call (its \"request\": a regular file directly inside "
+                   f"{as_posix(ctx.home / WORKSPACE_DIRS['requests'])}, named request-<date>T<time>Z-<6 hex>.md, "
+                   f"not a link); got {as_posix(ctx.request)}. Another request file runs without --skill, where "
+                   "Claude Code asks for permission first")
+    if ctx.request_owned:
+        ctx.request = Path(real)
+    req, ctx.request_data, ctx.request_sha = runs.load_request(ctx.request)
+    return req
+
+
+def settle_request(ctx: Ctx, ok: bool) -> None:
+    """The request of a call that consumed it, when the call ends (runs.settle_request), once: the run's
+    copy from the bytes that were read, and the file deleted or renamed only if it is the skill's and did not
+    change meanwhile. What could not be done is a warning of the JSON."""
+    if not ctx.consume or ctx.request is None:
+        return
+    ctx.consume = False
+    try:
+        note = runs.settle_request(ctx.request, ctx.request_data, ctx.request_sha, ctx.run_dir, ok,
+                                   copy_to_run=ctx.partial_run, owned=ctx.request_owned)
+    except OSError as exc:
+        note = f"the copy of the request could not be written to the run folder: {exc}"
+    if note:
+        ctx.warnings.append(note)
+        ctx.log(note, echo=False)
+
+
 def gather(ctx: Ctx, args) -> tuple[list[str], str | None, dict]:
     if args.request:
         ctx.request = Path(os.path.abspath(args.request))
@@ -346,7 +404,7 @@ def gather(ctx: Ctx, args) -> tuple[list[str], str | None, dict]:
             raise Fail("invalid_usage", "use --request or direct inputs (INPUT…), not both")
         if args.objective or args.objective_file:
             raise Fail("invalid_usage", "with --request, the objective comes from the '# objective' section")
-        req = runs.read_request(ctx.request)
+        req = load_request(ctx)
         entries, objective, raw = req["videos"], req["objective"], dict(req["options"])
     else:
         if not args.inputs:
@@ -925,11 +983,15 @@ def run_prepare(ctx: Ctx, args) -> int:
         raise Fail("missing_objective", "--run needs --objective-file or --objective")
     ensure_home(ctx)
     # the request counts as consumed only from here on, read and validated (its sections, its options and the
-    # central folder): any later failure renames it to request.error.md, an earlier one leaves it where it is
+    # central folder): any later failure renames it to <name>.error.md, an earlier one leaves it where it is
     ctx.consume = ctx.request is not None and not (estimate or shots_mode)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     open_log(ctx, f"{ctx.mode}-{stamp}")
     ctx.log(f"prepare.py {va.VERSION} · mode {ctx.mode} · home {as_posix(ctx.home)} · argv {sys.argv[1:]}", echo=False)
+    pruned = runs.prune_requests(ctx.home, keep=ctx.request)
+    if pruned:
+        ctx.log(f"requests: {len(pruned)} generated request file(s) older than {runs.REQUEST_MAX_AGE_DAYS} days "
+                f"deleted ({', '.join(pruned)})", echo=False)
 
     inputs = discover_pairs(ctx, args, entries)
     videos = [x["video"] for x in inputs]
@@ -1197,9 +1259,7 @@ def run_prepare(ctx: Ctx, args) -> int:
     write_json(ctx.run_dir / "run.json", cache.plain(run_doc))
     ok = not errors
     ctx.partial_run = not ok
-    if ok and ctx.consume:
-        runs.consume_request(ctx.request, ctx.run_dir, ok=True)
-        ctx.consume = False
+    settle_request(ctx, ok)   # before the envelope: what it reports is a warning of this JSON
     ctx.log(f"done in {ctx.elapsed():.1f} s: {n_batches} batch(es), ~{agents} agent(s), roles {roles_mode}")
     if ctx.status:
         ctx.status.finish("ready" if ok else "partial")
@@ -1323,6 +1383,10 @@ def run_resume(ctx: Ctx, args) -> int:
     ctx.mode = "resume"
     if args.request or args.inputs or args.estimate or args.force:
         raise Fail("invalid_usage", "--resume does not accept --request, inputs, --estimar or --force")
+    if ctx.skill and not runs.is_run_id(args.resume):
+        raise Fail("invalid_usage", "--skill: --resume takes only a run_id (<YYYYMMDD-HHMMSS>-<slug>, the name of the "
+                   f"run's folder in {as_posix(ctx.home / WORKSPACE_DIRS['runs'])}), never latest or a path; got "
+                   f"{args.resume!r}")
     ensure_home(ctx)
     try:
         run_dir = runs.find_run(ctx.home, args.resume)
@@ -1333,6 +1397,7 @@ def run_resume(ctx: Ctx, args) -> int:
         old = rj["workflow_args"]
         vids = rj["videos"]
         assert isinstance(vids, list) and vids and len(vids) == len(old["videos"])
+        runs.check_run_names(vids, old["videos"])   # they become paths below, and run.json is an editable file
     except (OSError, ValueError, KeyError, TypeError, AssertionError) as exc:
         raise Fail("inconsistent_run", f"{as_posix(run_dir / 'run.json')} incomplete or unreadable ({exc})") from None
     ctx.run_dir, ctx.run_id = run_dir, run_dir.name
@@ -1463,13 +1528,72 @@ def _hms_seconds(text: str) -> float:
         return 0.0
 
 
+# --- the command line -----------------------------------------------------------------------------------------
+
+def skill_check(tokens: list[str]) -> set[str]:
+    """The arguments that follow --skill, checked one by one against SKILL_OPTIONS and RESUME_OPTIONS before
+    argparse sees them (argparse would also take an abbreviation such as --json-o, and anything without a
+    "-" as a video). Each option is written in full, at most once, with its value in the next argument or
+    after "="; a value never starts with "-". Returns the options given, as argparse names them (--max-lotes
+    -> max_batches). Raises Fail ``invalid_usage``."""
+    table = {name: (names[0], takes) for group in (SKILL_OPTIONS, RESUME_OPTIONS)
+             for names, takes in group.items() for name in names}
+    seen: list[str] = []
+    i = 0
+    while i < len(tokens):
+        name, eq, value = tokens[i].partition("=")
+        if name not in table:
+            raise Fail("invalid_usage", f"--skill: {tokens[i]!r} is not accepted. This mode, the one the skill "
+                       "pre-approves, takes only --request, --estimate, --speaker-shots, --resume (with --roles, "
+                       "--max-batches, --parallel, --analyst-effort, --curator-effort, --curation), --jobs, --quiet "
+                       "and --ascii, each written in full; the videos go in the request file. Anything else runs "
+                       "without --skill, where Claude Code asks for permission first")
+        option, takes = table[name]
+        if option in seen:
+            raise Fail("invalid_usage", f"--skill: {option} was given twice")
+        seen.append(option)
+        if eq and takes is False:
+            raise Fail("invalid_usage", f"--skill: {name} takes no value")
+        if not eq and takes is not False and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+            i += 1
+            eq, value = "=", tokens[i]
+        if (takes is True and not eq) or (eq and (not value or value.startswith("-"))):
+            raise Fail("invalid_usage", f"--skill: {name} needs a value, and one that does not start with \"-\"")
+        i += 1
+    alone = [names[0] for names in RESUME_OPTIONS if names[0] in seen]
+    if alone and "--resume" not in seen:
+        raise Fail("invalid_usage", f"--skill: {', '.join(alone)} only with --resume (in a new analysis, these are "
+                   "lines of the request's # options)")
+    return {option[2:].replace("-", "_") for option in seen}
+
+
+def parse_args(ctx: Ctx, argv: list[str] | None):
+    """The parsed command line. --skill as the first argument turns the restricted mode on (``ctx.skill``):
+    ``skill_check`` goes first, and afterwards nothing but what it let through may differ from the defaults.
+    Anywhere else, or abbreviated, --skill is an error: a command that only looks pre-approved must not run."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    ctx.skill = argv[:1] == ["--skill"]
+    if not ctx.skill:
+        args = parser.parse_args(argv)
+        if args.skill:
+            raise Fail("invalid_usage", "--skill must be the first argument, written in full")
+        return args
+    given = skill_check(argv[1:])
+    args, defaults = parser.parse_args(argv[1:]), vars(parser.parse_args([]))
+    other = sorted(k for k, v in vars(args).items() if v != defaults[k] and k not in given)
+    if other:   # the table and argparse read the line differently: refuse rather than guess
+        raise Fail("invalid_usage", f"--skill: not accepted ({', '.join(other)})")
+    return args
+
+
 # --- main -------------------------------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
     setup_console()
     ctx = Ctx()
     try:
-        args = build_parser().parse_args(argv)
+        args = parse_args(ctx, argv)
         ctx.ascii, ctx.quiet, ctx.debug, ctx.json_out = args.ascii, args.quiet, args.debug, args.json_out
         ctx.home = workspace_home(args.home)
         modes = [m for m, on in (("--resume", args.resume is not None), ("--gc", args.gc is not None),
@@ -1505,10 +1629,7 @@ def _consume_failed(ctx: Ctx) -> None:
         with contextlib.suppress(Exception):
             ctx.status.finish("error")
         ctx.status = None
-    if ctx.consume and ctx.request is not None:
-        with contextlib.suppress(OSError):
-            runs.consume_request(ctx.request, ctx.run_dir, ok=False, copy_to_run=ctx.partial_run)
-        ctx.consume = False
+    settle_request(ctx, ok=False)
 
 
 def _failed(ctx: Ctx, f: Fail) -> int:

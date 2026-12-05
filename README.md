@@ -233,7 +233,7 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
 ├── runs/<YYYYMMDD-HHMMSS>-<slug>/
 │   ├── relatorio.md                 combined report, with 2+ videos
 │   └── v1/                          the video's relatorio.md, ledger.md, prompts/ and reports/
-├── requests/                        request of the analysis in progress
+├── requests/                        one request file per analysis in progress
 ├── roles/                           copy of the roles for inline mode
 └── logs/
 ```

@@ -479,3 +479,165 @@ def test_workspace_status(tmp_path):
     blocker.write_text("x", encoding="utf-8")
     assert not A.workspace_status(blocker)["ok"]
     assert not A.workspace_status(tmp_path / "nao", create=False)["ok"]
+
+
+# --- where the central folder may not be -----------------------------------------------------------------
+
+@pytest.fixture
+def places(tmp_path, monkeypatch):
+    """A user's folder with the folders other programs keep there, and Claude Code's folder somewhere else."""
+    user = isolate_home(monkeypatch, tmp_path / "user")
+    for name in (".ssh", ".aws", ".config", "Library", "Documents"):
+        (user / name).mkdir(parents=True)
+    claude = tmp_path / "claude" / "config"
+    claude.mkdir(parents=True)
+    monkeypatch.setenv(A.CLAUDE_HOME_ENV, str(claude))
+    monkeypatch.setattr(A, "_account_home", lambda: None)       # its own test, below
+    return user, claude
+
+
+def _link(link: Path, target: Path) -> bool:
+    """A symbolic link, where the system lets the tests create one (Windows may not)."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
+def test_workspace_refusal_places(places, tmp_path):
+    """The central folder gets permission rules for everything under it, and the skill deletes whole folders
+    there: it is never the root, the user's folder or one above it, a hidden folder of the user's folder or
+    ~/Library, the skill's folder or Claude Code's."""
+    user, claude = places
+    refused = [
+        (Path(user.anchor), "is the root of a disk"),
+        (user, f"is the user's folder ({as_posix(user)}) or a folder above it"),
+        (tmp_path, f"is the user's folder ({as_posix(user)}) or a folder above it"),
+        (user / ".ssh", "is a hidden folder of the user's folder"),
+        (user / ".aws" / "video-analysis", f"is inside {as_posix(user / '.aws')}, a hidden folder of the user's folder"),
+        (user / ".config" / "a" / "b", f"is inside {as_posix(user / '.config')}, a hidden folder"),
+        (user / ".video-analysis", "is a hidden folder of the user's folder"),           # it need not exist
+        (user / "Documents" / ".." / ".ssh" / "x", f"is inside {as_posix(user / '.ssh')}, a hidden folder"),
+        (user / "Library", "is the Library of the user's folder"),
+        (user / "Library" / "Application Support" / "video-analysis",
+         f"is inside {as_posix(user / 'Library')}, the Library of the user's folder"),
+        (A.SKILL_DIR, f"is the skill's own folder ({as_posix(A.SKILL_DIR)}) or a folder inside it"),
+        (A.SKILL_DIR / "scripts" / "va", "is the skill's own folder"),
+        (A.SKILL_DIR / "tests" / "new-home", "is the skill's own folder"),
+        (A.SKILL_DIR.parent, f"has the skill's own folder ({as_posix(A.SKILL_DIR)}) inside it"),
+        (claude, f"is Claude Code's folder ({as_posix(claude)}) or a folder inside it"),
+        (claude / "projects" / "video-analysis", "is Claude Code's folder"),
+        (claude.parent, f"has Claude Code's folder ({as_posix(claude)}) inside it"),
+    ]
+    for folder, why in refused:
+        got = A.workspace_refusal(folder)
+        assert got and why in got, (folder, got)
+        assert got.startswith("the central folder cannot be used: ")
+        assert got.endswith(". Choose another folder with VIDEO_ANALYSIS_HOME, or with --home")
+        st = A.workspace_status(folder, create=True)
+        assert st == {"id": "central-folder", "ok": False, "refused": True, "detail": got}
+    assert not (user / ".aws" / "video-analysis").exists() and not (user / ".video-analysis").exists()
+    assert not (user / ".ssh" / "cache").exists() and not (claude / "cache").exists()      # nothing was created
+    assert sorted(p.name for p in user.iterdir()) == [".aws", ".config", ".ssh", "Documents", "Library"]
+    for folder in (user / "video-analysis", user / "Documents" / "video-analysis", user / "video.analysis",
+                   user / "Documents" / ".hidden" / "video-analysis",      # only directly inside the user's folder
+                   user / "Library of videos", user / "Libraries" / "x", tmp_path / "disk" / "video-analysis",
+                   tmp_path / "claude-2", tmp_path / "user-2" / ".ssh"):
+        assert A.workspace_refusal(folder) is None, folder
+    st = A.workspace_status(user / "video-analysis")
+    assert st["ok"] and "refused" not in st and (user / "video-analysis" / "requests").is_dir()
+
+
+def test_workspace_refusal_tells_folders_apart_by_the_file_system(places, tmp_path):
+    """Not by the spelling: ~/library is ~/Library where the file system ignores the case, and another folder
+    where it does not; a link to a refused folder is that folder."""
+    user, claude = places
+    same_folder = (user / "LIBRARY").exists()                      # macOS and Windows, as a rule
+    assert (A.workspace_refusal(user / "library" / "x") is not None) is same_folder
+    assert (A.workspace_refusal(Path(str(user).swapcase()) / ".ssh") is not None) is Path(str(user).swapcase()).exists()
+    if not _link(tmp_path / "keys", user / ".ssh"):
+        return
+    got = A.workspace_refusal(tmp_path / "keys")
+    assert f"{as_posix(tmp_path / 'keys')} (which is {as_posix(user / '.ssh')}) is a hidden folder" in got
+    assert "is inside" in A.workspace_refusal(tmp_path / "keys" / "video-analysis")
+    assert _link(tmp_path / "door", user)
+    assert "is the user's folder" in A.workspace_refusal(tmp_path / "door")
+    assert "a hidden folder" in A.workspace_refusal(tmp_path / "door" / ".aws" / "x")
+    assert A.workspace_refusal(tmp_path / "door" / "video-analysis") is None      # the same as ~/video-analysis
+    assert _link(tmp_path / "skill", A.SKILL_DIR)
+    assert "is the skill's own folder" in A.workspace_refusal(tmp_path / "skill" / "scripts")
+    # a central folder that is itself a link to a folder that may be used: fine
+    (tmp_path / "disk" / "video-analysis").mkdir(parents=True)
+    assert _link(user / "video-analysis", tmp_path / "disk" / "video-analysis")
+    assert A.workspace_refusal(user / "video-analysis") is None
+
+
+def test_workspace_refusal_every_folder_that_may_be_claude_codes(places, tmp_path, monkeypatch):
+    """--claude-home (``chome``), VA_CLAUDE_HOME and CLAUDE_CONFIG_DIR: each one is refused, also when another
+    comes first for the skill."""
+    user, claude = places
+    given, config = tmp_path / "given", tmp_path / "moved" / "claude-config"
+    assert A.workspace_refusal(given / "x") is None and A.workspace_refusal(config / "x") is None
+    assert "is Claude Code's folder" in A.workspace_refusal(given / "x", chome=given)
+    assert "is Claude Code's folder" in A.workspace_refusal(claude / "x", chome=given)      # the one of the variable too
+    monkeypatch.setenv(A.CLAUDE_CONFIG_ENV, f'"{config}"')
+    assert A.claude_home() == claude                                                       # VA_CLAUDE_HOME comes first
+    assert f"is Claude Code's folder ({as_posix(config)})" in A.workspace_refusal(config / "x")
+    assert f"has Claude Code's folder ({as_posix(config)}) inside it" in A.workspace_refusal(tmp_path / "moved")
+    monkeypatch.delenv(A.CLAUDE_HOME_ENV)
+    assert A.workspace_refusal(claude / "x") is None and A.workspace_refusal(config / "x")
+    monkeypatch.delenv(A.CLAUDE_CONFIG_ENV)
+    assert "a hidden folder" in A.workspace_refusal(user / ".claude" / "x")              # the default: ~/.claude
+
+
+def test_workspace_refusal_with_home_pointing_elsewhere(places, tmp_path, monkeypatch):
+    """HOME moved (a sandbox, a test): the folder the system gives the account is the user's all the same."""
+    user, claude = places
+    account = tmp_path / "account"
+    (account / ".ssh").mkdir(parents=True)
+    assert A.workspace_refusal(account / ".ssh") is None                    # no user database (Windows): only HOME
+    monkeypatch.setattr(A, "_account_home", lambda: str(account))
+    assert f"is the user's folder ({as_posix(account)})" in A.workspace_refusal(account)
+    assert "is a hidden folder of the user's folder" in A.workspace_refusal(account / ".ssh")
+    assert A.workspace_refusal(account / "video-analysis") is None
+    assert "is a hidden folder of the user's folder" in A.workspace_refusal(user / ".ssh")     # and HOME's still
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the hidden attribute of a folder is Windows'")
+def test_workspace_refusal_windows_hidden_folder(places):
+    """AppData has no dot in its name, but it is hidden like ~/.config, and its Startup folder runs what is in it."""
+    import ctypes
+
+    user, claude = places
+    startup = user / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    startup.mkdir(parents=True)
+    assert A.workspace_refusal(startup) is None
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(user / "AppData"), 2)      # FILE_ATTRIBUTE_HIDDEN
+    assert f"is inside {as_posix(user / 'AppData')}, a hidden folder" in A.workspace_refusal(startup)
+    assert "is a hidden folder of the user's folder" in A.workspace_refusal(user / "AppData")
+    assert A.workspace_refusal(user / "Documents" / "video-analysis") is None
+
+
+def test_account_home_is_the_one_of_the_user_database():
+    if os.name == "nt":
+        assert A._account_home() is None
+        return
+    import pwd
+    try:
+        listed = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:                 # a container that runs under a user id the database does not list
+        listed = None
+    assert A._account_home() == (listed or None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash is a path separator, never part of a folder name")
+def test_workspace_refusal_backslash_in_a_folder_name(places, tmp_path):
+    """The contract writes every path with "/": prepare.py refused such a central folder, and the setup said
+    it was fine."""
+    folder = tmp_path / "disk" / "video\\analysis"
+    got = A.workspace_refusal(folder)
+    assert got == (f'the central folder cannot be used: {folder} is not an absolute path written with "/" (on macOS '
+                   'and Linux, a "\\" in a folder name is not supported). Choose another folder with '
+                   'VIDEO_ANALYSIS_HOME, or with --home')
+    assert A.workspace_status(folder)["refused"] is True and not folder.exists()

@@ -93,12 +93,14 @@ terms of `winget`, the Windows elevation prompt (UAC) and every `sudo` are the p
    through the Bash tool (`python3` instead of `python` on macOS and Linux):
 
    ```bash
-   python "<skill folder>/check_environment.py"
+   python "<skill folder>/check_environment.py" --skill
    ```
 
    - `<skill folder>` is the `${CLAUDE_SKILL_DIR}` of `SKILL.md` (the *base directory* given when the
      skill loads). The verifier sits at the root of the skill, not in `scripts/`.
-   - With `--json`, the items come out in machine format.
+   - `--skill`, right after the script, is the restricted mode, the only form the skill pre-approves: it
+     accepts only `--json` and `--paths`, and refuses the four actions (item 4, below).
+   - With `--skill --json`, the items come out in machine format.
    - The output marks each item with `[OK]`, `[MISSING]` or `[WARN]`, and each `[MISSING]`/`[WARN]` points
      to the step of this procedure that resolves it. Exit code 0 = "Ready." (a warning does not
      count); 1 = something is missing.
@@ -106,15 +108,20 @@ terms of `winget`, the Windows elevation prompt (UAC) and every `sudo` are the p
      `--json` too), and exits with code 1: nothing else of the skill runs on that Python, so step 1 comes
      first.
    - `--home` and `--claude-home` (or the `VA_CLAUDE_HOME` variable) point to another central folder or
-     another Claude Code folder; they are for testing, not for the normal setup. Without them, the Claude
-     Code folder is the one in `CLAUDE_CONFIG_DIR`, when that variable is set, or `~/.claude`.
+     another Claude Code folder; they are for testing, not for the normal setup, and `--skill` refuses
+     them. Without them, the Claude Code folder is the one in `CLAUDE_CONFIG_DIR`, when that variable is
+     set, or `~/.claude`.
 3. **Resolve the `[MISSING]` items in step order, one at a time.** The order follows the
    dependencies: each step only needs what the previous ones left ready. Steps 4 and 5 apply even
    when the rest is `[OK]`. Steps 7 and 8 are optional: offer each one once, at the end, when `speakers`
    or `deepface` comes out `[WARN]`; step 7 only once `transcription` is `[OK]`.
 4. **Each action carries one of two marks:**
    - **you run it**: show the command, say in one sentence what it changes on the machine and run it
-     only after the person's "yes";
+     only after the person's "yes". The four actions of the verifier (`--install-agents`,
+     `--apply-permissions`, `--install-transcription`, `--install-deepface`) run as written in their
+     steps, **without** `--skill`: the restricted mode refuses them, and a command without it is not
+     pre-approved, so Claude Code also asks the person before running it. That second question is on
+     purpose: it is the one the skill cannot answer for the person;
    - **the person does it**: hand over the step-by-step instructions, wait for them to say they are
      done and run the verifier again.
 5. **An item counts as done when the verifier shows `[OK]`**, not when the person says they did it.
@@ -222,14 +229,26 @@ python -m pip install numpy Pillow
 ## Step 3 — central folder
 
 The central folder (`~/video-analysis/`, or the folder in `VIDEO_ANALYSIS_HOME`) and its subfolders
-(`cache`, `runs`, `requests`, `roles`, `logs`) are created on first use. The permission rules and
-`request.md` point to it: do not move it. The `pedidos` subfolder of the earlier version is no longer
+(`cache`, `runs`, `requests`, `roles`, `logs`) are created on first use. The permission rules and the
+request files point to it: do not move it. The `pedidos` subfolder of the earlier version is no longer
 used; if it is empty, the person may delete it.
 
-If the item comes out `[MISSING]`, the folder exists but does not accept writes. **The person does it:**
-they check whether there is a file, and not a folder, with that name; whether the disk has space; whether
-an antivirus blocks writing; and, on macOS and Linux, whether the folder belongs to them (one made with
-`sudo` belongs to root). Then run the verifier again.
+The skill deletes and replaces whole folders inside it, and step 5 lets Claude Code read and edit
+everything under it without asking. So the verifier and `prepare.py` refuse, in every mode, a central
+folder that is the root of a disk; the user folder itself or a folder above it; a hidden folder directly
+inside the user folder (`~/.ssh`, `~/.aws`, `~/.config`…; on Windows also `AppData`) or `~/Library`, or a
+folder anywhere under them; the skill's own folder or Claude Code's (`~/.claude`, or the one in
+`CLAUDE_CONFIG_DIR`), a folder inside them or a folder above them; and, on macOS and Linux, a path with a
+`\` in a folder name. What counts is the real path: a link to one of these is refused too. The item then
+comes out `[MISSING]` with `the central folder cannot be used: …` and the reason, `permissions` comes out
+`[MISSING]` with no rule, and `--apply-permissions` writes nothing. **The person does it:** points
+`VIDEO_ANALYSIS_HOME` to another folder (or removes the variable, for `~/video-analysis`), reopens Claude
+Code, and you run the verifier again.
+
+If the item comes out `[MISSING]` for another reason, the folder exists but does not accept writes. **The
+person does it:** they check whether there is a file, and not a folder, with that name; whether the disk
+has space; whether an antivirus blocks writing; and, on macOS and Linux, whether the folder belongs to
+them (one made with `sudo` belongs to root). Then run the verifier again.
 
 ## Step 4 — agents: install the roles and the workflow
 
@@ -283,10 +302,10 @@ of prompts per run.
      its absolute path instead, which Claude Code writes with two slashes at the start:
      `Read(//data/video-analysis/**)`, and the same for `Edit` and `Write`. With a single `/`, the path
      would be relative to the folder of `settings.json`.
-   - A central folder that no rule can name gets none: a network path on Windows (`\\server\share\…`),
-     or `/` itself on macOS and Linux. `--apply-permissions` then comes out `[MISSING]` with `no
-     permission rule can name …` and writes nothing: the person points `VIDEO_ANALYSIS_HOME` to a folder
-     on a local disk.
+   - A central folder that no rule can name gets none: a network path on Windows (`\\server\share\…`).
+     `--apply-permissions` then comes out `[MISSING]` with `no permission rule can name …` and writes
+     nothing: the person points `VIDEO_ANALYSIS_HOME` to a folder on a local disk. A central folder that
+     step 3 refuses (the root of a disk, the user folder, `~/.ssh`…) gets no rule either.
    - The rules apply only to the central folder: nothing outside it becomes allowed.
 2. **You run it**, only after the "yes":
 

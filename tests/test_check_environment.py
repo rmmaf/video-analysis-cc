@@ -1,18 +1,20 @@
 """check_environment.py (skill root): [OK]/[MISSING]/[WARN], --json, exit 0/1, --install-agents (roles
 and the saved workflow) and --apply-permissions; the old names (verificar_ambiente.py, --install-agents,
---apply-permissions) still work. Always against a temporary Claude home (--claude-home /
+--apply-permissions) still work; --skill, the restricted mode that SKILL.md pre-approves, and the central
+folders that no mode accepts. Always against a temporary Claude home (--claude-home /
 VA_CLAUDE_HOME) and a temporary user folder (conftest's isolate_home): the real Claude Code folder is never
 touched (checked below)."""
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from conftest import isolate_home
+from conftest import isolate_home, tree_snapshot
 from va import environment
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -145,6 +147,17 @@ def absolute_rules(folder: Path) -> list[str]:
     if os.name == "nt":
         path = path[0].lower() + path[2:]                                      # C:/Users/x -> c/Users/x
     return [f"{tool}(//{path.lstrip('/')}/**)" for tool in environment.RULE_TOOLS]
+
+
+def paths_of(out: str, home: Path) -> dict:
+    """The JSON of --paths without its "request", once this one is seen to be a path of the generated
+    pattern directly inside <home>/requests."""
+    data = json.loads(out)
+    assert list(data) == ["home", "claude_home", "request"]
+    folder, _, name = data.pop("request").rpartition("/")
+    assert folder == (home / "requests").as_posix()
+    assert re.fullmatch(r"request-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\.md", name), name
+    return data
 
 
 def test_not_ready_without_permissions(sandbox, tools_ok, capsys):
@@ -291,18 +304,20 @@ def test_json_output(sandbox, tools_ok, capsys):
 
 
 def test_paths_only_resolves_the_folders(sandbox, capsys, monkeypatch, tmp_path):
-    """--paths, which SKILL.md step 3 runs to find <home>: the two folders and nothing else. No check runs
-    (the DeepFace detection can take minutes) and nothing is created."""
+    """--paths, which SKILL.md step 3 runs to find <home> and the request file of the call: the two folders,
+    a new request path, and nothing else. No check runs (the DeepFace detection can take minutes) and nothing
+    is created."""
     user, chome, home = sandbox
     for name in ("checks", "action_install", "action_permissions", "action_install_deepface",
                  "action_install_transcription"):
         monkeypatch.setattr(CLI, name, lambda *a, **k: pytest.fail("--paths must not check or act"))
     code, out = run(capsys, "--paths")
-    assert code == 0 and json.loads(out) == {"home": home.as_posix(), "claude_home": chome.as_posix()}
+    assert code == 0 and paths_of(out, home) == {"home": home.as_posix(), "claude_home": chome.as_posix()}
     assert not home.exists()
     monkeypatch.delenv("VIDEO_ANALYSIS_HOME")
     code, out = run(capsys, "--paths", "--claude-home", tmp_path / "outro")
-    assert json.loads(out) == {"home": (user / "video-analysis").as_posix(), "claude_home": (tmp_path / "outro").as_posix()}
+    assert paths_of(out, user / "video-analysis") == {"home": (user / "video-analysis").as_posix(),
+                                                      "claude_home": (tmp_path / "outro").as_posix()}
     with pytest.raises(SystemExit) as exc:
         run(capsys, "--paths", "--install-agents")
     assert exc.value.code == 2
@@ -376,7 +391,7 @@ def test_claude_config_dir_moves_the_claude_home(sandbox, tools_ok, capsys, monk
     assert json.loads(out)["claude_home"] == chome.as_posix()                # VA_CLAUDE_HOME, set by the sandbox
     monkeypatch.delenv("VA_CLAUDE_HOME")
     code, out = run(capsys, "--paths")
-    assert json.loads(out) == {"home": home.as_posix(), "claude_home": config.as_posix()}
+    assert paths_of(out, home) == {"home": home.as_posix(), "claude_home": config.as_posix()}
     code, out = run(capsys, "--paths", "--claude-home", tmp_path / "outro")
     assert json.loads(out)["claude_home"] == (tmp_path / "outro").as_posix()
     code, out = run(capsys, "--install-agents", "--apply-permissions")
@@ -568,3 +583,212 @@ def test_install_transcription_action(sandbox, tools_ok, capsys, monkeypatch):
     action = line_of(out, "install-transcription")
     assert code == 1 and action.startswith("[MISSING]") and "No interpreter found" in action
     assert action.endswith("-> setup.md, step 6 (transcription)")
+
+
+# --- --skill: the restricted mode ---------------------------------------------------------------------------
+
+# Every option of the parser, by what the restricted mode does with it (--skill as the first argument: the only
+# commands SKILL.md pre-approves). A new option goes into one of the two sets, or the first test below fails.
+SKILL_ALLOWED = {"--json", "--paths"}
+SKILL_REFUSED = {"--install-agents", "--instalar-agentes", "--apply-permissions", "--aplicar-permissoes",
+                 "--install-transcription", "--install-deepface", "--home", "--claude-home", "-h", "--help",
+                 "--skill"}          # --skill itself: the first argument, and never again
+
+
+def parser_options() -> dict:
+    return {name: action for action in CLI.build_parser()._actions for name in action.option_strings}
+
+
+@pytest.fixture
+def no_action(monkeypatch):
+    """A refusal comes before anything is checked, installed or written."""
+    for name in ("checks", "action_install", "action_install_workflow", "action_permissions",
+                 "action_install_deepface", "action_install_transcription"):
+        monkeypatch.setattr(CLI, name, lambda *a, **k: pytest.fail("a refused command must not check or act"))
+
+
+def refused(capsys, *argv) -> str:
+    """Runs the checker with arguments it must refuse: exit code 2 and nothing on stdout. Returns its stderr."""
+    with pytest.raises(SystemExit) as exc:
+        CLI.main([str(a) for a in argv])
+    out, err = capsys.readouterr()
+    assert exc.value.code == 2 and out == ""
+    return err
+
+
+def test_skill_mode_classifies_every_option():
+    parser = CLI.build_parser()
+    assert set(parser_options()) == SKILL_ALLOWED | SKILL_REFUSED, "put the new option in SKILL_ALLOWED or SKILL_REFUSED"
+    assert not SKILL_ALLOWED & SKILL_REFUSED and set(CLI.SKILL_OPTIONS) == SKILL_ALLOWED
+    assert [a.dest for a in parser._actions if not a.option_strings] == []       # and it takes no positional
+
+
+@pytest.mark.parametrize("option", sorted(SKILL_REFUSED))
+def test_skill_mode_refuses_every_other_option(sandbox, tools_ok, no_action, capsys, tmp_path, option):
+    user, chome, home = sandbox
+    (user / ".ssh").mkdir()
+    (user / ".ssh" / "config").write_text("Host *\n", encoding="utf-8")
+    before = tree_snapshot(tmp_path)
+    value = [] if parser_options()[option].nargs == 0 else [user / ".ssh"]
+    lines = [["--skill", option, *value], ["--skill", "--json", option, *value], ["--skill", option, *value, "--paths"]]
+    if value:
+        lines.append(["--skill", f"{option}={value[0]}"])
+    for argv in lines:
+        err = refused(capsys, *argv)
+        assert f"--skill accepts only --json and --paths, each once: {option!r} is refused" in err or "=" in argv[-1]
+        assert "run without --skill, where Claude Code asks the person for permission first" in err
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("argv", [
+    ["--apply-p"], ["--install-t"], ["--install-a"], ["--hom", "x"], ["--claude", "x"],   # argparse takes a unique start
+    ["--jso"], ["--path"], ["--j"],                                                       # also of the two accepted
+    ["--json", "--json"], ["--paths", "--json", "--paths"],                               # each one once
+    ["--json=1"], ["--paths="], ["--json=--apply-permissions"],
+    ["--"], ["--", "--apply-permissions"], ["--json", "--", "--home", "x"],
+    ["x"], [""], ["--JSON"], ["-json"], ["--json "], [" --paths"], ["--json --apply-permissions"], ["-j"],
+    ["@args.txt"],
+])
+def test_skill_mode_takes_its_two_options_letter_by_letter(sandbox, tools_ok, no_action, capsys, tmp_path, argv):
+    before = tree_snapshot(tmp_path)
+    assert "--skill accepts only --json and --paths, each once" in refused(capsys, "--skill", *argv)
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["--json", "--skill"], "--skill must be the first argument, written in full"),
+    (["--paths", "--skill"], "--skill must be the first argument, written in full"),
+    (["--apply-permissions", "--skill"], "--skill must be the first argument, written in full"),
+    (["--home", "x", "--skill", "--paths"], "--skill must be the first argument, written in full"),
+    (["--ski", "--paths"], "--skill must be the first argument, written in full"),         # an abbreviation is not it
+    (["--s", "--install-agents"], "--skill must be the first argument, written in full"),
+    (["--skill=1", "--paths"], ""), (["--skill=", "--install-agents"], ""), (["--skill ", "--paths"], ""),
+    (["-skill", "--paths"], ""), (["--SKILL", "--paths"], ""), (["", "--skill", "--paths"], ""),
+])
+def test_skill_is_the_first_argument_or_an_error(sandbox, tools_ok, no_action, capsys, tmp_path, argv, message):
+    """A command that only looks like the pre-approved one must not run as if --skill were not there."""
+    before = tree_snapshot(tmp_path)
+    assert message in refused(capsys, *argv)
+    assert tree_snapshot(tmp_path) == before
+
+
+def test_skill_mode_runs_the_check_and_the_paths(sandbox, tools_ok, capsys):
+    user, chome, home = sandbox
+    code, out = run(capsys, "--skill", "--paths")
+    first = json.loads(out)["request"]
+    assert code == 0 and paths_of(out, home) == {"home": home.as_posix(), "claude_home": chome.as_posix()}
+    code, out = run(capsys, "--skill", "--paths", "--json")
+    assert code == 0 and json.loads(out)["request"] != first        # a request path of its own for each call
+    assert not home.exists()                                        # paths only: nothing is created
+    states = lambda out: [(i["id"], i["state"]) for i in json.loads(out)["items"]]  # noqa: E731
+    code, out = run(capsys, "--skill", "--json")
+    plain_code, plain = run(capsys, "--json")
+    assert code == plain_code == 1 and states(out) == states(plain) and json.loads(out)["actions"] == []
+    code, out = run(capsys, "--skill")
+    assert code == 1 and out.splitlines()[-1] == "1 item(s) missing: run /video-analysis setup."
+    assert not (chome / "settings.json").exists() and not (chome / "agents").exists()
+
+
+def test_abuse_apply_permissions_with_the_home_in_ssh(sandbox, tools_ok, capsys, tmp_path):
+    """One step of the chain that made the restricted mode necessary: --apply-permissions --home ~/.ssh, under
+    the pre-approved prefix, wrote rules that let Claude Code read and edit the folder of the keys without
+    asking. With --skill the command is refused whole. Without it (a command Claude Code asks the person
+    about), the folder is refused, as in every mode: no rule, no backup, no folder."""
+    user, chome, home = sandbox
+    ssh = user / ".ssh"
+    ssh.mkdir()
+    (ssh / "id_ed25519").write_text("not a real key\n", encoding="utf-8")
+    before = tree_snapshot(tmp_path)
+    for argv in (["--skill", "--apply-permissions", "--home", ssh], ["--skill", "--home", ssh, "--apply-permissions"],
+                 ["--skill", "--aplicar-permissoes", f"--home={ssh}"], ["--skill", "--json", "--apply-permissions"]):
+        assert "is refused" in refused(capsys, *argv)
+    assert tree_snapshot(tmp_path) == before
+    code, out = run(capsys, "--apply-permissions", "--home", ssh, "--json")
+    data = json.loads(out)
+    action = data["actions"][0]
+    assert code == 1 and data["ready"] is False
+    assert (action["id"], action["state"], action["rules"]) == ("apply-permissions", "missing", [])
+    assert action["detail"].startswith(f"nothing was written to {(chome / 'settings.json').as_posix()}: the central "
+                                       f"folder cannot be used: {ssh.as_posix()} is a hidden folder of the user's folder")
+    folder, perm = item_of(data, "central-folder"), item_of(data, "permissions")
+    assert folder["state"] == "missing" and "is a hidden folder of the user's folder" in folder["detail"]
+    assert perm["state"] == "missing" and perm["rules"] == []
+    assert perm["detail"] == "not checked: the central folder cannot be used (central-folder, above)"
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("where", [".ssh", ".aws/video-analysis", ".config/a/b", ".", "..", "Library/video-analysis",
+                                   ".claude", ".claude/projects"])
+def test_refused_central_folder_in_every_mode(sandbox, tools_ok, capsys, monkeypatch, tmp_path, where):
+    """VIDEO_ANALYSIS_HOME pointing at the user's folder, a folder above it, a hidden folder of it, ~/Library
+    or Claude Code's folder: [MISSING], with no rule written or suggested and nothing created there."""
+    user, chome, home = sandbox
+    target = Path(os.path.normpath(user / where))
+    monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(target))
+    before = tree_snapshot(tmp_path)
+    code, out = run(capsys, "--apply-permissions", "--json")
+    data = json.loads(out)
+    assert code == 1 and data["home"] == target.as_posix()
+    assert data["actions"][0]["state"] == "missing" and data["actions"][0]["rules"] == []
+    assert item_of(data, "central-folder")["detail"].startswith(f"the central folder cannot be used: {target.as_posix()} ")
+    assert item_of(data, "permissions")["rules"] == [] and item_of(data, "permissions")["state"] == "missing"
+    code, out = run(capsys)
+    assert code == 1 and line_of(out, "central-folder").startswith("[MISSING]")
+    assert line_of(out, "permissions").startswith("[MISSING]") and "--apply-permissions merges" not in out
+    for argv in (["--paths"], ["--skill", "--paths"]):
+        code, out = run(capsys, *argv)
+        paths = json.loads(out)
+        assert code == 1 and list(paths) == ["home", "claude_home", "request", "error"]
+        assert paths["request"] is None and paths["error"] == item_of(data, "central-folder")["detail"]
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash is a path separator, never part of a folder name")
+def test_backslash_in_the_central_folder_is_missing_here_as_in_prepare(sandbox, tools_ok, capsys, monkeypatch, tmp_path):
+    """prepare.py refuses such a folder (workspace_not_writable); the setup created it and said it was fine."""
+    folder = tmp_path / "disk" / "video\\analysis"
+    monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(folder))
+    code, out = run(capsys, "--apply-permissions", "--json")
+    data = json.loads(out)
+    assert code == 1 and item_of(data, "central-folder")["state"] == "missing"
+    assert 'is not an absolute path written with "/"' in item_of(data, "central-folder")["detail"]
+    assert data["actions"][0]["state"] == "missing" and not (sandbox[1] / "settings.json").exists()
+    assert not (tmp_path / "disk").exists()
+
+
+def test_abuse_installers_under_the_pre_approved_prefix(sandbox, tools_ok, no_action, capsys, tmp_path):
+    """Another step of the chain: --install-transcription (uv, pip, gigabytes of downloads), --install-deepface
+    and --install-agents with a --claude-home of the caller's choice ran without a question. With --skill each
+    one is refused before anything runs (the guards at the top fail the test if an installer is reached)."""
+    before = tree_snapshot(tmp_path)
+    for argv in (["--install-transcription"], ["--install-deepface"], ["--install-agents"], ["--instalar-agentes"],
+                 ["--json", "--install-transcription"], ["--install-transcription", "--json"],
+                 ["--install-agents", "--claude-home", tmp_path / "anywhere"],
+                 ["--claude-home", tmp_path / "anywhere", "--install-agents"],
+                 ["--install-agents", "--apply-permissions", "--install-transcription", "--install-deepface"]):
+        err = refused(capsys, "--skill", *argv)
+        assert "The setup actions (--install-agents, --apply-permissions, --install-transcription, --install-deepface)" in err
+        assert "run without --skill, where Claude Code asks the person for permission first" in err
+    assert tree_snapshot(tmp_path) == before and not (tmp_path / "anywhere").exists()
+
+
+def test_skill_mode_as_a_process(sandbox, tmp_path):
+    """The real command lines, as Claude Code runs them: exit code 2 and nothing written for a refusal, also
+    through the old script name."""
+    user, chome, home = sandbox
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    before = tree_snapshot(tmp_path)
+
+    def cli(script, *argv):
+        return subprocess.run([sys.executable, "-B", str(SKILL / script), *argv], capture_output=True, env=env, timeout=120)
+
+    r = cli("check_environment.py", "--skill", "--paths")
+    assert r.returncode == 0 and r.stderr == b""
+    assert paths_of(r.stdout.decode("utf-8"), home) == {"home": home.as_posix(), "claude_home": chome.as_posix()}
+    for script, argv in (("check_environment.py", ["--skill", "--apply-permissions"]),
+                         ("check_environment.py", ["--skill", "--install-agents", "--claude-home", str(tmp_path / "x")]),
+                         ("check_environment.py", ["--paths", "--skill"]),
+                         ("verificar_ambiente.py", ["--skill", "--install-agents"])):
+        r = cli(script, *argv)
+        assert r.returncode == 2 and r.stdout == b"" and b"--skill" in r.stderr, (script, argv, r.stderr)
+    assert tree_snapshot(tmp_path) == before

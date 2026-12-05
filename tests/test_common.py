@@ -551,6 +551,27 @@ def test_as_posix():
     assert C.as_posix("C:/já/está") == "C:/já/está"
 
 
+def test_path_id_is_the_place_not_its_spelling(tmp_path):
+    """Two spellings of one folder, and a link to it, are the same place; a path that does not exist is
+    compared by its text, without the case where the file system usually ignores it."""
+    folder = tmp_path / "pasta"
+    folder.mkdir()
+    assert C.path_id(folder) == C.path_id(str(folder) + os.sep) == C.path_id(tmp_path / "pasta" / ".." / "pasta")
+    assert C.path_id(folder) != C.path_id(tmp_path) and isinstance(C.path_id(folder), tuple)
+    link = tmp_path / "atalho"
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except (OSError, NotImplementedError):      # Windows without the right to create links
+        pass
+    else:
+        assert C.path_id(link) == C.path_id(folder)
+    missing = tmp_path / "Não Existe"
+    assert C.path_id(missing) == C.path_id(NFD(str(missing))) and isinstance(C.path_id(missing), str)
+    assert C.path_id(missing) != C.path_id(tmp_path / "Não Existe 2")
+    folded = sys.platform in ("win32", "darwin")
+    assert (C.path_id(tmp_path / "NÃO EXISTE") == C.path_id(missing)) is folded
+
+
 # --- workspace ---------------------------------------------------------------------------------
 
 def test_workspace_home_precedence(tmp_path, monkeypatch):
