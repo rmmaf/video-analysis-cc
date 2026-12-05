@@ -1,6 +1,7 @@
 """va.environment: permission-rule coverage, settings merge with backup, agents and saved-workflow copies,
 runtime checks.
 Everything runs against temporary homes: the real ~/.claude is never read or written here."""
+import importlib.util
 import json
 import ntpath
 import os
@@ -438,6 +439,8 @@ def test_python_status():
 
 
 def test_tool_status_missing_and_failing(monkeypatch):
+    monkeypatch.delenv("VA_FFMPEG", raising=False)
+    monkeypatch.delenv("VA_FFPROBE", raising=False)
     monkeypatch.setattr(A.shutil, "which", lambda name: None)
     st = A.tool_status("ffmpeg")
     assert not st["ok"] and "PATH" in st["detail"]
@@ -458,6 +461,122 @@ def test_tool_status_missing_and_failing(monkeypatch):
         raise OSError("acesso negado")
     monkeypatch.setattr(A.subprocess, "run", run_raise)
     assert "acesso negado" in A.tool_status("ffprobe")["detail"]
+
+
+@pytest.mark.parametrize("first, ok, detail", [
+    # apt's on Ubuntu 22.04 and Debian 11: no -fps_mode, which the extraction uses
+    ("ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright (c) 2000-2021 the FFmpeg developers", False,
+     "ffmpeg 4.4.2-0ubuntu0.22.04.1 (/usr/bin/ffmpeg): the skill needs 5.1 or newer"),
+    ("ffmpeg version n4.3.8 Copyright (c) 2000-2024 the FFmpeg developers", False,
+     "ffmpeg n4.3.8 (/usr/bin/ffmpeg): the skill needs 5.1 or newer"),
+    ("ffmpeg version 5.0.1 Copyright (c) 2000-2022 the FFmpeg developers", False,
+     "ffmpeg 5.0.1 (/usr/bin/ffmpeg): the skill needs 5.1 or newer"),
+    ("ffmpeg version 5.1.6-0+deb12u1 Copyright (c) 2000-2024 the FFmpeg developers", True,
+     "ffmpeg 5.1.6-0+deb12u1 (/usr/bin/ffmpeg)"),
+    ("ffmpeg version 10.0 Copyright (c) 2000-2027 the FFmpeg developers", True, "ffmpeg 10.0 (/usr/bin/ffmpeg)"),
+    # builds from FFmpeg's git have no version number: unknown, so they pass
+    ("ffmpeg version N-118234-g1a2b3c4d5e-20250101 Copyright (c) 2000-2025 the FFmpeg developers", True,
+     "ffmpeg N-118234-g1a2b3c4d5e-20250101 (/usr/bin/ffmpeg)"),
+    ("ffmpeg version 2025-01-02-git-0123456789-full_build-www.gyan.dev Copyright (c) 2000-2025", True,
+     "ffmpeg 2025-01-02-git-0123456789-full_build-www.gyan.dev (/usr/bin/ffmpeg)"),
+], ids=["ubuntu-22.04", "debian-11", "5.0", "debian-12", "10.0", "git-N", "git-date"])
+def test_tool_status_checks_the_minimum_version(monkeypatch, first, ok, detail):
+    """ffmpeg and ffprobe 5.1 or newer, as documented: an older one is not OK, in the check and in prepare.py
+    (exit 3, missing_ffmpeg), instead of failing later on an option it lacks."""
+    monkeypatch.delenv("VA_FFMPEG", raising=False)
+    monkeypatch.setattr(A.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(A.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0, stdout=first + "\nbuilt with gcc 11 (Ubuntu 11.2.0-19ubuntu1)\n", stderr=""))
+    st = A.tool_status("ffmpeg")
+    assert (st["ok"], st["old"], st["detail"], st["version"]) == (ok, not ok, detail, first)
+    probs = A.runtime_problems(("ffmpeg",))
+    assert [(p["code"], p["detail"]) for p in probs] == ([] if ok else [("missing_ffmpeg", detail)])
+
+
+def test_tool_status_checks_the_ffmpeg_prepare_runs(tmp_path, monkeypatch):
+    """VA_FFMPEG / VA_FFPROBE name the ffmpeg prepare.py runs (ffmpeg_io.find_tool): the check looks at that
+    one, not at the one on PATH; a value that is not a file falls back to the PATH, as in find_tool."""
+    from va import ffmpeg_io
+    chosen = tmp_path / "ffmpeg 7" / "ffmpeg.exe"
+    chosen.parent.mkdir()
+    chosen.write_bytes(b"")
+    versions = {str(chosen): "7.1.1", "/usr/bin/ffmpeg": "4.4.2-0ubuntu0.22.04.1"}
+    ran = []
+
+    def run(cmd, **k):
+        ran.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"ffmpeg version {versions[cmd[0]]} Copyright\n", stderr="")
+    monkeypatch.setattr(A.subprocess, "run", run)
+    monkeypatch.setattr(A.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setenv("VA_FFMPEG", f'"{chosen}"')
+    st = A.tool_status("ffmpeg")
+    assert st["ok"] and st["path"] == str(chosen) and ran == [str(chosen)]
+    assert A.runtime_problems(("ffmpeg",)) == []
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    assert ffmpeg_io.find_tool("ffmpeg") == str(chosen)                  # the same one
+    monkeypatch.setenv("VA_FFMPEG", str(tmp_path / "nao-existe.exe"))
+    st = A.tool_status("ffmpeg")
+    assert not st["ok"] and st["path"] == "/usr/bin/ffmpeg" and st["detail"].endswith("the skill needs 5.1 or newer")
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    assert ffmpeg_io.find_tool("ffmpeg") == "/usr/bin/ffmpeg"
+
+
+def test_pillow_older_than_the_minimum(tmp_path, monkeypatch):
+    """Pillow 9.1 or newer (Image.Resampling, in the contact sheets): apt's 9.0 on Ubuntu 22.04 is [MISSING] in
+    the check, and prepare.py stops with exit 3. prepare.py reads the version from the package's _version.py,
+    without the package-metadata scan; one it cannot read passes."""
+    from importlib import metadata
+    pkg = tmp_path / "site" / "pil_antigo"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "_version.py").write_text('# Master version for Pillow\n__version__ = "9.0.1"\n', encoding="utf-8")
+    monkeypatch.syspath_prepend(str(pkg.parent))
+    monkeypatch.setitem(A.MODULES, "pillow", ("pil_antigo", "Pillow"))
+    monkeypatch.setattr(metadata, "version", lambda dist: "9.0.1")
+    st = A.module_status("pillow")
+    assert (st["ok"], st["old"], st["version"]) == (False, True, "9.0.1")
+    assert st["detail"] == "Pillow 9.0.1: the skill needs 9.1 or newer"
+
+    def boom(*a, **k):
+        raise AssertionError("importlib.metadata.version must not be called by runtime_problems")
+    monkeypatch.setattr(metadata, "version", boom)
+    monkeypatch.setattr(A, "tool_status", lambda name, timeout=15.0: {"id": name, "ok": True, "detail": name})
+    assert [(p["id"], p["code"], p["detail"]) for p in A.runtime_problems()] == [
+        ("pillow", "missing_dependency", "Pillow 9.0.1: the skill needs 9.1 or newer")]
+    (pkg / "_version.py").write_text('__version__ = "9.1.0"\n', encoding="utf-8")
+    assert A.runtime_problems() == []
+    (pkg / "_version.py").unlink()
+    assert A.runtime_problems() == []
+
+
+def test_the_installed_pillow_passes():
+    """The real Pillow of this run (CI pins 9.1 in one job): both readings of its version agree."""
+    assert A.module_status("pillow")["ok"] and A.module_status("pillow", version=False)["ok"]
+    import PIL
+    assert A._source_version(importlib.util.find_spec("PIL")) == PIL.__version__
+
+
+@pytest.mark.parametrize("release, packager", [
+    ({"ID": "ubuntu", "ID_LIKE": "debian"}, "apt"),
+    ({"ID": "debian"}, "apt"),
+    ({"ID": "linuxmint", "ID_LIKE": "ubuntu debian"}, "apt"),
+    ({"ID": "fedora"}, "dnf"),
+    ({"ID": "arch"}, "pacman"),
+    ({"ID": "manjaro", "ID_LIKE": "arch"}, "pacman"),
+    ({"ID": "opensuse-tumbleweed", "ID_LIKE": "opensuse suse"}, None),
+    (OSError("no os-release"), None),
+], ids=["ubuntu", "debian", "mint", "fedora", "arch", "manjaro", "opensuse", "none"])
+def test_linux_packager(monkeypatch, release, packager):
+    """The install hints name the packages of the distribution, read from /etc/os-release."""
+    def read():
+        if isinstance(release, Exception):
+            raise release
+        return release
+    monkeypatch.setattr(A.platform, "freedesktop_os_release", read)
+    monkeypatch.setattr(A.sys, "platform", "linux")
+    assert A.linux_packager() == packager
+    monkeypatch.setattr(A.sys, "platform", "win32")
+    assert A.linux_packager() is None
 
 
 def test_module_status_and_runtime_problems(monkeypatch):

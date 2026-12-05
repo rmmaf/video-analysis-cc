@@ -443,8 +443,9 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   `UV_NATIVE_TLS=1`, so that uv uses the system's certificates. For Hugging Face behind such a proxy,
   `REQUESTS_CA_BUNDLE` pointing to the proxy's certificate, and `HTTPS_PROXY` when the proxy is not
   automatic.
-- **NLTK's punkt:** the error gives the address of the zip and the folder: the person downloads it in a
-  browser and extracts it there, then the setup runs again.
+- **NLTK's punkt:** the error gives the address of the zip, its SHA-256 and the folder: the person
+  downloads that exact file in a browser and extracts it there, then the setup runs again. A download
+  with another SHA-256 is refused before anything is extracted.
 - **uv not installed**, with `externally-managed-environment`: "pip refuses", under "Setup", above.
 
 ### The transcription runs on the CPU although the machine has a GPU

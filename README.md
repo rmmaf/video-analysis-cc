@@ -151,7 +151,7 @@ The setup gives the commands for the system it runs on ([`setup.md`](setup.md), 
    | the saved workflow | `~/.claude/workflows/video-analysis.js` | delete the file |
    | the permission rules for the central folder | `~/.claude/settings.json` | restore the `settings.json.bak-<date>` |
    | the transcription environment | `~/whisperx-env/` | delete the folder |
-   | uv, its Python 3.12 and its package cache | `pip install --user uv`, when pip accepts it; `uv python dir`; `uv cache dir` | `uv python uninstall 3.12`, `uv cache clean`, `python -m pip uninstall uv` (`python3` on macOS and Linux) |
+   | uv, its Python 3.12 and its package cache | `pip install --user uv==0.13.13`, when pip accepts it; `uv python dir`; `uv cache dir` | `uv python uninstall 3.12`, `uv cache clean`, `python -m pip uninstall uv` (`python3` on macOS and Linux) |
    | the Whisper, alignment and pyannote models | `~/.cache/huggingface/hub/` | delete their `models--*` folders |
    | the Hugging Face token (you save it) | `~/.cache/huggingface/token` | `hf auth logout` |
    | the DeepFace environment and the YuNet weights | `~/deepface-env/` and `~/.deepface/weights/face_detection_yunet_2023mar.onnx` | delete the folder and the file |
@@ -396,6 +396,9 @@ node tests/harness.mjs                   # optional: the workflow, with simulate
   with Python 3.14; Ubuntu with Python 3.11; Ubuntu with the minimums (Python 3.10, Pillow 9.1 and
   numpy 1.24); and Ubuntu 24.04 with only its apt packages (`python3-numpy`, `python3-pil`,
   `python3-pytest`) and its own Python 3.12. A seventh job runs `node tests/harness.mjs` with Node.js 22.
+  An eighth runs `check_environment.py` in an `ubuntu:22.04` container with apt's ffmpeg 4.4.2 and checks
+  that ffmpeg and ffprobe come out `[MISSING]`, with the version found and the minimum (5.1), and that the
+  exit code is 1.
   The badge at the top shows the result on `main`. The `--run-real` and `--run-slow` tests do not run in
   the CI: they need recordings that are not in the repository, or take too long.
 - **Strict skips.** The CI sets `VA_STRICT_SKIPS=1`: a test that skips for a reason that
@@ -586,5 +589,5 @@ video-analysis/
 │   └── local/               excerpts of your own subtitles (not in git)
 ├── pytest.ini               pytest settings: run from the skill folder
 ├── LICENSE
-└── .github/workflows/       tests.yml, the CI: pytest on Windows, macOS and Ubuntu, and the harness
+└── .github/workflows/       tests.yml, the CI: pytest on Windows, macOS and Ubuntu, the harness and the old-ffmpeg check
 ```

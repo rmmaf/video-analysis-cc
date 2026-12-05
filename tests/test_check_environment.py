@@ -4,6 +4,7 @@ and the saved workflow) and --apply-permissions; the old names (verificar_ambien
 folders that no mode accepts. Always against a temporary Claude home (--claude-home /
 VA_CLAUDE_HOME) and a temporary user folder (conftest's isolate_home): the real Claude Code folder is never
 touched (checked below)."""
+import functools
 import importlib.util
 import json
 import os
@@ -32,6 +33,8 @@ def _load_cli():
 
 
 CLI = _load_cli()
+# the real ones, which transcription_ready (below) replaces in every test: the Intel Mac test runs them
+REAL_TRANSCRIPTION_STATUS, REAL_DIARIZATION_STATUS = environment.transcription_status, environment.diarization_status
 
 
 REAL_CLAUDE = REAL_SETTINGS.parent
@@ -247,26 +250,27 @@ def test_workflow_copy_failure_is_missing(sandbox, tools_ok, monkeypatch, capsys
     assert out.splitlines()[-1] == "2 item(s) missing: run /video-analysis setup."   # the action and permissions
 
 
-# The install commands shown next to a missing tool or library, by sys.platform. Linux gets the ones of Windows.
+# The install commands shown next to a missing tool or library, by sys.platform; on Linux, the distribution's
+# packages (here apt's, for its own Python). test_install_hints_per_system pins every case.
 INSTALL_HINTS = {
     "win32": ("(winget install --id Gyan.FFmpeg -e)", "(python -m pip install numpy Pillow)"),
     "darwin": ("(brew install ffmpeg)",
                "(brew install numpy pillow, or python3 -m pip install numpy Pillow with python.org's Python)"),
-    "linux": ("(winget install --id Gyan.FFmpeg -e)", "(python -m pip install numpy Pillow)"),
+    "linux": ("(sudo apt install ffmpeg)", "(sudo apt install python3-numpy python3-pil)"),
 }
 
 
 @pytest.mark.parametrize("platform", list(INSTALL_HINTS))
 def test_missing_tools_fail_the_check(sandbox, monkeypatch, capsys, platform):
-    monkeypatch.setattr(environment, "tool_status", lambda name, timeout=15.0: {"id": name, "ok": False, "version": None,
-                                                                             "path": None, "detail": f"{name} não está no PATH"})
-    monkeypatch.setattr(environment, "module_status", lambda key: {"id": key, "ok": key == "numpy", "version": None,
-                                                                "detail": f"{key}?"})
-    with monkeypatch.context() as m:     # the script picks the commands of the system when it is loaded
-        m.setattr(sys, "platform", platform)
-        cli = _load_cli()
-    code = cli.main([])
-    out = capsys.readouterr().out
+    monkeypatch.setattr(environment, "tool_status", lambda name, timeout=15.0: {
+        "id": name, "ok": False, "old": False, "version": None, "path": None, "detail": f"{name} não está no PATH"})
+    monkeypatch.setattr(environment, "module_status", lambda key: {
+        "id": key, "ok": key == "numpy", "old": False, "version": None, "detail": f"{key}?"})
+    # the commands of ``platform``, whatever system runs the test
+    monkeypatch.setattr(environment, "linux_packager", lambda: "apt")
+    monkeypatch.setattr(CLI, "ffmpeg_hint", functools.partial(CLI.ffmpeg_hint, system=platform))
+    monkeypatch.setattr(CLI, "libs_hint", functools.partial(CLI.libs_hint, system=platform, own=True))
+    code, out = run(capsys)
     assert code == 1
     ffmpeg, libraries = INSTALL_HINTS[platform]
     for ident, step, hint in (("ffmpeg", "1 (tools)", ffmpeg), ("ffprobe", "1 (tools)", ffmpeg),
@@ -518,17 +522,18 @@ def test_install_deepface_action(sandbox, tools_ok, capsys, monkeypatch):
     ({"ready": False}, "missing", "but the models are not downloaded yet (--install-transcription downloads them)"),
     ({"ok": False, "ready": False, "state": "unsupported", "problem": "platform",
       "detail": "this Mac has an Intel processor: PyTorch 2.8, which WhisperX 3.8.6 needs, has no build for it"},
-     "missing", "this Mac has an Intel processor"),
+     "warn", "this Mac has an Intel processor"),
 ])
 def test_transcription_is_required(sandbox, tools_ok, capsys, monkeypatch, fields, state, needle):
-    """Without the transcription environment (or its models) the setup is not done: [MISSING], step 6."""
+    """Without the transcription environment (or its models) the setup is not done: [MISSING], step 6. A
+    machine that cannot run it (an Intel Mac) gets a [WARN], and the setup ends without it."""
     user, chome, home = sandbox
     monkeypatch.setattr(environment, "transcription_status", lambda *a, **k: _transcription(user, **fields))
     code, out = run(capsys, "--install-agents", "--apply-permissions")
     line = line_of(out, "transcription")
-    assert line.startswith("[OK]" if state == "ok" else "[MISSING]") and needle in line
+    assert line.startswith(CLI.LABEL[state].strip()) and needle in line
     assert line.endswith("-> setup.md, step 6 (transcription)") == (state != "ok")
-    assert code == (0 if state == "ok" else 1)
+    assert code == (1 if state == "missing" else 0)
 
 
 @pytest.mark.parametrize("ds, needle", [
@@ -792,3 +797,153 @@ def test_skill_mode_as_a_process(sandbox, tmp_path):
         r = cli(script, *argv)
         assert r.returncode == 2 and r.stdout == b"" and b"--skill" in r.stderr, (script, argv, r.stderr)
     assert tree_snapshot(tmp_path) == before
+
+
+def test_intel_mac_ends_ready_with_a_transcription_warning(sandbox, tools_ok, capsys, monkeypatch):
+    """An Intel Mac, simulated (there is none here): sysctl says the processor is not arm64. PyTorch 2.8 has no
+    build for it, so the transcription is a [WARN] and the setup ends ("Ready."), as setup.md says; it used to
+    be [MISSING], exit 1, so the setup could never end there. The speakers stay a [WARN] too."""
+    real_run = subprocess.run
+
+    def fake_run(cmd, *a, **k):
+        if cmd[:1] == ["sysctl"]:
+            return subprocess.CompletedProcess(cmd, 0, "0\n", "")
+        return real_run(cmd, *a, **k)
+    monkeypatch.setattr(environment, "transcription_status", REAL_TRANSCRIPTION_STATUS)
+    monkeypatch.setattr(environment, "diarization_status", REAL_DIARIZATION_STATUS)
+    monkeypatch.setattr(environment.subprocess, "run", fake_run)
+    monkeypatch.setattr(environment.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(environment.sys, "platform", "darwin")
+    code, out = run(capsys, "--install-agents", "--apply-permissions")
+    tx = line_of(out, "transcription")
+    assert code == 0 and out.splitlines()[-1] == "Ready.", out
+    assert tx.startswith("[WARN]") and "this Mac has an Intel processor" in tx
+    assert tx.endswith("-> setup.md, step 6 (transcription)")                # step 6 says to skip it there
+    assert line_of(out, "speakers").startswith("[WARN]")
+    data = json.loads(run(capsys, "--json")[1])
+    assert data["ready"] is True and item_of(data, "transcription")["state"] == "warn"
+
+
+@pytest.mark.parametrize("version, state, detail", [
+    ("4.4.2-0ubuntu0.22.04.1", "missing",
+     "{tool} 4.4.2-0ubuntu0.22.04.1 (/usr/bin/{tool}): the skill needs 5.1 or newer (an ffmpeg 5.1 or newer from "
+     "outside apt, such as a static build linked from https://ffmpeg.org/download.html, in a folder ahead on PATH)"),
+    ("N-118234-g1a2b3c4d5e-20250101", "ok", "{tool} N-118234-g1a2b3c4d5e-20250101 (/usr/bin/{tool})"),
+], ids=["ubuntu-22.04", "git-build"])
+def test_ffmpeg_older_than_the_minimum_is_missing(sandbox, capsys, monkeypatch, version, state, detail):
+    """Ubuntu 22.04, simulated: apt's ffmpeg 4.4 used to come out [OK], and the analyses failed later. It is
+    [MISSING] now, with the version found, the minimum and where a newer one comes from. A build of FFmpeg's
+    git has no version number to compare: it passes. (CI runs the real 22.04: the old-ffmpeg job.)"""
+    for name in ("VA_FFMPEG", "VA_FFPROBE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(environment.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(environment.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0, f"{os.path.basename(cmd[0])} version {version} Copyright (c) 2000-2021 the FFmpeg developers\n", ""))
+    monkeypatch.setattr(environment.sys, "platform", "linux")
+    monkeypatch.setattr(environment, "linux_packager", lambda: "apt")
+    code, out = run(capsys, "--install-agents", "--apply-permissions")
+    for tool in ("ffmpeg", "ffprobe"):
+        line = line_of(out, tool)
+        assert line == CLI.line(state, tool, detail.format(tool=tool), "1-tools")
+    assert code == (1 if state == "missing" else 0)
+    assert out.splitlines()[-1] == ("2 item(s) missing: run /video-analysis setup." if state == "missing" else "Ready.")
+
+
+@pytest.mark.parametrize("system, packager, own, old, ffmpeg, libs", [
+    ("win32", None, True, False, " (winget install --id Gyan.FFmpeg -e)", " (python -m pip install numpy Pillow)"),
+    ("win32", None, True, True, " (winget install --id Gyan.FFmpeg -e)",
+     ' (python -m pip install --upgrade "Pillow>=9.1")'),
+    ("darwin", None, True, False, " (brew install ffmpeg)",
+     " (brew install numpy pillow, or python3 -m pip install numpy Pillow with python.org's Python)"),
+    ("darwin", None, True, True, " (brew install ffmpeg)", ' (python3 -m pip install --upgrade "Pillow>=9.1")'),
+    ("linux", "apt", True, False, " (sudo apt install ffmpeg)", " (sudo apt install python3-numpy python3-pil)"),
+    ("linux", "apt", True, True,
+     " (an ffmpeg 5.1 or newer from outside apt, such as a static build linked from https://ffmpeg.org/download.html, "
+     "in a folder ahead on PATH)", ' (python3 -m pip install --user "numpy>=1.24" "Pillow>=9.1")'),
+    ("linux", "dnf", True, False, " (sudo dnf install ffmpeg --allowerasing, with RPM Fusion enabled)",
+     " (sudo dnf install python3-numpy python3-pillow)"),
+    ("linux", "dnf", True, True,
+     " (an ffmpeg 5.1 or newer such as a static build linked from https://ffmpeg.org/download.html, in a folder "
+     "ahead on PATH)", ' (python3 -m pip install --user "numpy>=1.24" "Pillow>=9.1")'),
+    ("linux", "pacman", True, False, " (sudo pacman -S ffmpeg)", " (sudo pacman -S python-numpy python-pillow)"),
+    ("linux", None, True, False, " (the ffmpeg package of this distribution)",
+     " (the numpy and Pillow packages of this distribution)"),
+    # a virtual environment (or pyenv's, conda's Python): the distribution's packages do not reach it
+    ("linux", "apt", False, False, " (sudo apt install ffmpeg)", ' ("/home/ana/.venvs/va/bin/python" -m pip install '
+                                                                 'numpy Pillow)'),
+    ("linux", "apt", False, True, " (an ffmpeg 5.1 or newer from outside apt, such as a static build linked from "
+                                  "https://ffmpeg.org/download.html, in a folder ahead on PATH)",
+     ' ("/home/ana/.venvs/va/bin/python" -m pip install --upgrade "Pillow>=9.1")'),
+], ids=["windows", "windows-old", "macos", "macos-old", "apt", "apt-old", "dnf", "dnf-old", "pacman", "other",
+        "venv", "venv-old"])
+def test_install_hints_per_system(monkeypatch, system, packager, own, old, ffmpeg, libs):
+    """The command each [MISSING] tool or library names: winget on Windows, Homebrew on macOS, the
+    distribution's package on Linux (it used to get winget), and the minimum version when the one found is too
+    old (apt's ffmpeg 4.4 and Pillow 9.0 on Ubuntu 22.04)."""
+    monkeypatch.setattr(environment, "linux_packager", lambda: packager)
+    assert CLI.ffmpeg_hint(old=old, system=system) == ffmpeg
+    assert CLI.libs_hint(old=old, system=system, exe="/home/ana/.venvs/va/bin/python", own=own) == libs
+    assert ("winget" in ffmpeg) == (system == "win32")
+
+
+def test_missing_tools_on_linux_name_the_distribution_package(sandbox, monkeypatch, capsys):
+    """Linux, simulated on any system: a Fedora without ffmpeg and Pillow gets dnf's commands, not winget's."""
+    monkeypatch.setattr(environment, "tool_status", lambda name, timeout=15.0: {
+        "id": name, "ok": False, "old": False, "version": None, "path": None, "detail": f"{name} is not on PATH"})
+    monkeypatch.setattr(environment, "module_status", lambda key: {
+        "id": key, "ok": key == "numpy", "old": False, "version": None, "detail": f"{key}?"})
+    monkeypatch.setattr(environment, "linux_packager", lambda: "dnf")
+    monkeypatch.setattr(CLI.sys, "platform", "linux")
+    code, out = run(capsys)
+    assert code == 1 and "winget" not in out
+    assert line_of(out, "ffmpeg").startswith("[MISSING] ffmpeg             ffmpeg is not on PATH (sudo dnf install "
+                                             "ffmpeg --allowerasing, with RPM Fusion enabled)")
+    assert line_of(out, "pillow").startswith("[MISSING] pillow             pillow?" + CLI.libs_hint())
+
+
+# --- macOS: Homebrew off PATH ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def brew(tmp_path, monkeypatch):
+    """A Mac whose PATH lacks Homebrew (simulated: there is none here): ffmpeg only in a fake /usr/local/bin."""
+    opt, local = tmp_path / "opt-homebrew-bin", tmp_path / "usr-local-bin"
+    opt.mkdir()
+    local.mkdir()
+    (local / "ffmpeg").write_bytes(b"")
+    os.chmod(local / "ffmpeg", 0o755)
+    monkeypatch.setattr(environment, "BREW_BIN_DIRS", (str(opt), str(local)))
+    monkeypatch.setattr(environment.sys, "platform", "darwin")
+    monkeypatch.setattr(environment.shutil, "which", lambda name: None)
+    monkeypatch.delenv("VA_FFMPEG", raising=False)
+    monkeypatch.delenv("VA_FFPROBE", raising=False)
+    return opt, local
+
+
+def test_tool_status_finds_homebrew_off_path(brew, monkeypatch):
+    opt, local = brew
+    runs = []
+
+    def run_version(cmd, **k):
+        runs.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "ffmpeg version 8.0 Copyright (c) 2000-2025\n", "")
+    monkeypatch.setattr(environment.subprocess, "run", run_version)
+    st = environment.tool_status("ffmpeg")
+    exe = os.path.join(str(local), "ffmpeg")
+    assert st["ok"] and st["path"] == exe and runs[0][0] == exe
+    assert st["detail"].startswith(f"ffmpeg 8.0 ({exe}); found in {local}, which is not on PATH")
+    assert f'eval "$({local.as_posix()}/brew shellenv)" to ~/.zprofile' in st["detail"]
+    missing = environment.tool_status("ffprobe")
+    assert (missing["ok"], missing["detail"]) == (False, "ffprobe is not on PATH")
+    monkeypatch.setattr(environment.sys, "platform", "win32")                 # elsewhere: only the PATH
+    assert environment.brew_tool("ffmpeg") is None and not environment.tool_status("ffmpeg")["ok"]
+
+
+def test_find_tool_uses_homebrew_off_path(brew, monkeypatch):
+    from va import ffmpeg_io
+    opt, local = brew
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    monkeypatch.setattr(ffmpeg_io.shutil, "which", lambda name: None)
+    assert ffmpeg_io.find_tool("ffmpeg") == os.path.join(str(local), "ffmpeg")
+    with pytest.raises(ffmpeg_io.FFmpegNotFound, match="brew install ffmpeg") as exc:
+        ffmpeg_io.find_tool("ffprobe")
+    assert "brew shellenv" in str(exc.value)
