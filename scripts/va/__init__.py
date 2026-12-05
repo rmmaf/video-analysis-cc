@@ -173,11 +173,11 @@ CUES_DEFAULTS = {
     "fallback_encoding": "cp1252", # when utf-8-sig decoding fails (with a warning)
     "min_duration_s": 0.1,
     "end_before_start_s": 0.5,     # end < start -> end = start + 0.5 s (warning)
-    # merges: always same speaker, gap <= merge_gap_s or overlapping
+    # merges: only with the cue right before, same speaker, gap <= merge_gap_s or overlapping
     "merge_gap_s": 0.5,
     "merge_identical": True,
-    "merge_rolling": True,         # prefix growth
-    "merge_scroll": True,          # 2-line scroll
+    "merge_rolling": True,         # prefix growth (only cues without a speaker)
+    "merge_scroll": True,          # 2-line scroll (only cues without a speaker)
     # repairs (approx: true)
     "long_min_s": 15.0,            # long cue: duration > 15 s and text > 200 chars -> split
     "long_min_chars": 200,

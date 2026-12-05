@@ -1,6 +1,7 @@
 """va.vtt: the cues stage (spec section 4) on the synthetic snippets of tests/data/vtt, inline
 payloads and, with --run-real, the full VTTs of tests/fixtures.local.json and the excerpts of
 real subtitles in tests/local."""
+import codecs
 import json
 
 import pytest
@@ -86,6 +87,68 @@ def test_cp1252_fallback_equals_utf8_text():
     assert not any("cp1252" in w for w in utf8["warnings"])
     assert "botão" in cp["cues"][2]["text"]
     assert "menu… deixa" in cp["cues"][4]["text"]  # byte 0x85: an ellipsis in cp1252, a control character in latin-1
+    assert cp["warnings"] == ["subtitles: 6 line(s) not valid UTF-8; read as cp1252 (e.g. line 4, 7, 10)"]
+
+
+def test_one_cp1252_line_does_not_spoil_the_others():
+    """A UTF-8 file with a line pasted in cp1252: only that line is read as cp1252, and the warning
+    says how many lines and where."""
+    lines = ["WEBVTT", "", "00:00:01.000 --> 00:00:03.000", "A reunião começa às nove.", "",
+             "00:00:04.000 --> 00:00:06.000", "Não esqueça o relatório.", "",
+             "00:00:07.000 --> 00:00:09.000", "Até amanhã, então.", ""]
+    raw = [line.encode("cp1252" if n == 7 else "utf-8") for n, line in enumerate(lines, 1)]
+    expected = [lines[3], lines[6], lines[9]]
+    for newline in (b"\n", b"\r\n", b"\r"):
+        doc = parse_vtt_bytes(newline.join(raw))
+        assert [c["text"] for c in doc["cues"]] == expected
+        assert doc["warnings"] == ["subtitles: 1 line(s) not valid UTF-8; read as cp1252 (e.g. line 7)"]
+    raw[9] = lines[9].encode("cp1252")
+    doc = parse_vtt_bytes(codecs.BOM_UTF8 + b"\n".join(raw))  # the BOM is not text: the header is still there
+    assert [c["text"] for c in doc["cues"]] == expected
+    assert doc["warnings"] == ["subtitles: 2 line(s) not valid UTF-8; read as cp1252 (e.g. line 7, 10)"]
+
+
+UTF16_TEXT = ("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSPEAKER_00: Olá, já começou a gravação?\n\n"
+              "00:00:03.500 --> 00:00:05.000\nSPEAKER_01: Começou, sim.\n")
+
+
+@pytest.mark.parametrize("data", [
+    codecs.BOM_UTF16_LE + UTF16_TEXT.replace("\n", "\r\n").encode("utf-16-le"),  # Windows PowerShell's ">", Notepad
+    codecs.BOM_UTF16_BE + UTF16_TEXT.encode("utf-16-be"),
+    UTF16_TEXT.encode("utf-16-le"),
+    UTF16_TEXT.encode("utf-16-be"),
+], ids=["le-bom-crlf", "be-bom", "le-no-bom", "be-no-bom"])
+def test_utf16_subtitles_are_read(data):
+    doc = parse_vtt_bytes(data)
+    assert rows(doc) == [(1.0, 3.0, "S1", "Olá, já começou a gravação?"), (3.5, 5.0, "S2", "Começou, sim.")]
+    assert doc["warnings"] == [] and doc["vtt"]["style"] == "whisperx"
+
+
+def test_whitespace_only_line_inside_a_cue_does_not_end_it():
+    """WebVTT ends a cue at an empty line; a line with only spaces or tabs is part of the cue."""
+    doc = parse_text("00:00:01.000 --> 00:00:04.000\nprimeira parte da frase\n \t \nsegunda parte da frase\n\n"
+                     "00:00:05.000 --> 00:00:08.000\n<v Ana>começo da fala\n  \nfim da fala</v>\n\n"
+                     "00:00:09.000 --> 00:00:10.000\noutra cue\n")
+    assert rows(doc) == [(1.0, 4.0, None, "primeira parte da frase segunda parte da frase"),
+                         (5.0, 8.0, "S1", "começo da fala fim da fala"), (9.0, 10.0, None, "outra cue")]
+    assert doc["stats"]["raw"] == doc["stats"]["kept"] == 3 and doc["stats"]["dropped_empty"] == 0
+    assert doc["warnings"] == []
+
+
+def test_whitespace_only_line_ends_a_cue_before_a_new_block():
+    """Files that separate their cues with such lines still parse: the line ends the cue before a
+    timing line, a cue id with its timing line, NOTE, STYLE or REGION, and at the end of the file."""
+    doc = parse_text("00:00:01.000 --> 00:00:02.000\num\n  \n"
+                     "00:00:03.000 --> 00:00:04.000\ndois\n\t\n"
+                     "aula/7-0\n00:00:05.000 --> 00:00:06.000\ntrês\n \n"
+                     "NOTE um comentário\nque não é fala\n \n"
+                     "STYLE\n::cue { color: white }\n \n"
+                     "REGION\nid:fala\n \n"
+                     "00:00:07.000 --> 00:00:08.000\nquatro\n   ")
+    assert rows(doc) == [(1.0, 2.0, None, "um"), (3.0, 4.0, None, "dois"), (5.0, 6.0, None, "três"),
+                         (7.0, 8.0, None, "quatro")]
+    assert [c["utt"] for c in doc["cues"]] == [None, None, 7, None]
+    assert doc["stats"]["raw"] == 4 and doc["warnings"] == []
 
 
 # --- the four styles -----------------------------------------------------------------------------
@@ -119,6 +182,36 @@ def test_whisperx_falante_unknown_and_long_cue_split():
     assert all(4.0 <= c["end"] - c["start"] <= 12.0 for c in chunks)
     joined = " ".join(c["text"] for c in chunks)
     assert joined.startswith("e aí o que eu fiz foi") and joined.endswith("a cada quinze dias")
+
+
+def test_whisperx_command_line_prefix_in_brackets():
+    """The WhisperX command line writes ``[SPEAKER_00]: text`` (and times without hours)."""
+    text = ("00:01.020 --> 00:04.310\n[SPEAKER_00]: Bom dia, turma.\n\n"
+            "00:04.800 --> 00:06.100\n[SPEAKER_01]: Bom dia, professora.\n\n"
+            "00:06.500 --> 00:09.000\n[FALANTE_?]: Alguém ligou o projetor?\n\n"
+            "00:09.500 --> 00:12.000\n[SPEAKER_00] : Hoje a aula é sobre mapas.\n[SPEAKER_01]:Pode começar.\n\n"
+            "00:12.500 --> 00:14.000\n[SPEAKER_00] sem os dois-pontos\n\n"
+            "00:14.500 --> 00:16.000\n[SPEAKER_01: colchete que não fecha\n\n"
+            "00:16.500 --> 00:18.000\n[Música]: isto não é um falante\n\n")
+    doc = parse_text(text)
+    assert check_cues(doc) == []
+    assert rows(doc) == [
+        (1.02, 4.31, "S1", "Bom dia, turma."),
+        (4.8, 6.1, "S2", "Bom dia, professora."),
+        (6.5, 9.0, "S?", "Alguém ligou o projetor?"),
+        (9.5, 12.0, "S1", "Hoje a aula é sobre mapas."),
+        (9.5, 12.0, "S2", "Pode começar."),
+        (12.5, 14.0, None, "[SPEAKER_00] sem os dois-pontos"),
+        (14.5, 16.0, None, "[SPEAKER_01: colchete que não fecha"),
+        (16.5, 18.0, None, "[Música]: isto não é um falante"),
+    ]
+    assert [(s["tag"], s["name"]) for s in doc["speakers"]] == [
+        ("S1", "SPEAKER_00"), ("S2", "SPEAKER_01"), ("S?", "FALANTE_?")]
+    assert doc["vtt"]["style"] == "whisperx"
+    # --speakers names them by the label, without the brackets
+    named = parse_text(text, {"speakers": "SPEAKER_00=Ana; s2=Bruno"})
+    assert [(s["tag"], s["name"]) for s in named["speakers"]] == [("S1", "Ana"), ("S2", "Bruno"), ("S?", "FALANTE_?")]
+    assert rows(named) == rows(doc)
 
 
 def test_teams_voices_ids_and_overlaps():
@@ -231,19 +324,59 @@ def test_rolling_caption_and_fast_cues():
     assert doc["stats"]["extended_fast"] >= 3
 
 
-def test_merges_only_within_the_same_speaker():
+def test_merges_only_with_the_cue_right_before_of_the_same_speaker():
     doc = parse_text(
         "00:00:01.000 --> 00:00:02.600\nSPEAKER_00: A aba\n\n"
         "00:00:02.100 --> 00:00:03.000\nSPEAKER_01: A aba de pesquisas\n\n"      # other speaker: kept
-        "00:00:02.900 --> 00:00:03.500\nSPEAKER_00: A aba de pesquisas\n\n"      # rolling over the interjection
-        "00:00:03.600 --> 00:00:04.000\nSPEAKER_00: a aba de pesquisas!\n\n"     # identical tokens
+        "00:00:02.900 --> 00:00:03.500\nSPEAKER_00: A aba de pesquisas\n\n"      # after the interjection: kept, in its place
+        "00:00:03.600 --> 00:00:04.000\nSPEAKER_00: a aba de pesquisas!\n\n"     # identical tokens, right after: merged
         "00:00:06.000 --> 00:00:07.000\nSPEAKER_00: A aba de pesquisas mostra\n\n")  # gap 2 s: kept
     assert rows(doc) == [
-        (1.0, 4.0, "S1", "A aba de pesquisas"),
+        (1.0, 2.6, "S1", "A aba"),
         (2.1, 3.0, "S2", "A aba de pesquisas"),
+        (2.9, 4.0, "S1", "A aba de pesquisas"),
         (6.0, 7.0, "S1", "A aba de pesquisas mostra"),
     ]
-    assert doc["stats"]["merged_rolling"] == 1 and doc["stats"]["merged_dupes"] == 1
+    assert [c["src"] for c in doc["cues"]] == [[1], [2], [3, 4], [5]]
+    assert doc["stats"]["merged_rolling"] == 0 and doc["stats"]["merged_dupes"] == 1
+
+
+def test_an_answer_repeated_around_another_speaker_is_kept():
+    """A transcript with speakers is not a rolling caption. The word said before and after another
+    speaker's question is said twice, and the sentence that starts with it is a new sentence: nothing
+    moves ahead of the question."""
+    doc = parse_text(
+        "00:00:10.000 --> 00:00:10.400\nSPEAKER_00: Pronto.\n\n"
+        "00:00:10.300 --> 00:00:10.800\nSPEAKER_01: Já salvou?\n\n"
+        "00:00:10.800 --> 00:00:11.200\nSPEAKER_00: Pronto.\n\n"
+        "00:00:11.400 --> 00:00:12.900\nSPEAKER_00: Pronto, pode abrir a outra aba.\n\n")
+    assert rows(doc) == [
+        (10.0, 10.4, "S1", "Pronto."),
+        (10.3, 10.8, "S2", "Já salvou?"),
+        (10.8, 11.2, "S1", "Pronto."),
+        (11.4, 12.9, "S1", "Pronto, pode abrir a outra aba."),
+    ]
+    assert doc["stats"]["merged_dupes"] == doc["stats"]["merged_rolling"] == 0
+
+
+def test_rolling_merges_only_apply_without_a_speaker():
+    grow = ("00:00:01.000 --> 00:00:02.000\n{0}Certo\n\n"
+            "00:00:02.100 --> 00:00:04.000\n{0}Certo, vamos para a próxima aula\n\n")
+    assert rows(parse_text(grow.format(""))) == [(1.0, 4.0, None, "Certo, vamos para a próxima aula")]
+    doc = parse_text(grow.format("SPEAKER_00: "))
+    assert rows(doc) == [(1.0, 2.0, "S1", "Certo"), (2.1, 4.0, "S1", "Certo, vamos para a próxima aula")]
+    assert doc["stats"]["merged_rolling"] == 0
+    scroll = ("00:00:01.000 --> 00:00:03.000\n<v Ana>primeira linha aqui\nsegunda linha aqui</v>\n\n"
+              "00:00:03.000 --> 00:00:05.000\n<v Ana>segunda linha aqui\nterceira linha nova</v>\n\n")
+    doc = parse_text(scroll)
+    assert rows(doc) == [(1.0, 3.0, "S1", "primeira linha aqui segunda linha aqui"),
+                         (3.0, 5.0, "S1", "segunda linha aqui terceira linha nova")]
+    assert doc["stats"]["merged_rolling"] == 0
+    # a stutter is still one cue, with or without a speaker
+    doc = parse_text("00:00:01.000 --> 00:00:01.400\nSPEAKER_00: Isso mesmo.\n\n"
+                     "00:00:01.500 --> 00:00:01.900\nSPEAKER_00: Isso mesmo.\n\n"
+                     "00:00:02.000 --> 00:00:02.400\nSPEAKER_00: isso mesmo\n\n")
+    assert rows(doc) == [(1.0, 2.4, "S1", "Isso mesmo.")] and doc["stats"]["merged_dupes"] == 2
 
 
 def test_two_line_scroll_merge():

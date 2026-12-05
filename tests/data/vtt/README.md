@@ -49,7 +49,7 @@ The table applies the rules of `docs/design-deterministic.md` section 4 in order
 | 14 | `00:00:29.000 --> 00:00:31.000` | two cues, both 29.000–31.000: "Ana": "Primeira voz" and "Bruno": "Segunda voz" | several voices in one cue split into sub-cues |
 | 15 | `00:00:31.000 --> 00:00:33.000` | 31.000–33.000 "漢kan rubi" | ruby tags stripped |
 | 16 | `00:00:33.000 --> 00:00:35.000` | dropped (counted as empty) | payload `<i></i>` is empty after stripping |
-| 17 | `00:00:35.000 --> 00:00:36.000` | dropped (counted as empty) | whitespace-only payload line ends the block |
+| 17 | `00:00:35.000 --> 00:00:36.000` | dropped (counted as empty) | a whitespace-only payload line adds no text: the cue is empty |
 | 18 | `00:01:61.000 --> 00:01:62.000` | skipped, with a warning | seconds ≥ 60 |
 | 19 | `00:00:37.000 --> 00:00:39.000` (CRLF) | 37.000–39.000 "Linha CRLF" | CRLF normalized |
 | 20–21 | `00:00:39.000 --> 00:00:41.000`, `00:00:41.000 --> 00:00:43.000` (CR only) | 39.000–41.000 "Linha só CR um"; 41.000–43.000 "Linha só CR dois" | bare CR normalized |

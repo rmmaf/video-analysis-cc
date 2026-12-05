@@ -26,8 +26,9 @@ nor one that failed for another reason when the call gives the speaker count aga
 Next to the video, ``<stem>.vtt`` is created only when absent, and whole (``common.atomic_create_bytes``),
 with a NOTE that says how it was made. One this module wrote and nobody edited since (the ``content_sha1``
 of its NOTE: the SHA-1 of the whole file with that line written without it, which survives --gc and a move
-of the video with its subtitles) is replaced when a call asks for other transcription settings; a file the
-person wrote or edited is never touched.
+of the video with its subtitles) is replaced when a call asks for other transcription settings, and rendered
+again from the cache, with nothing transcribed, when another revision of the renderer wrote it
+(``render_version``); a file the person wrote or edited is never touched.
 
 Numpy-free and torch-free: everything heavy runs in scripts/transcribe.py, in a subprocess.
 """
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import html
 import json
 import math
 import os
@@ -278,7 +280,8 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
          status: dict | None, vtt: Any = None, candidates: list | None = None, own: dict | None = None) -> dict:
     """What to do about the subtitles of one video. ``vtt``: the same-name subtitles, when present; ``own``:
     their NOTE when this module wrote them and nobody edited them since (``own_sidecar``); ``status``: the
-    transcription environment (``environment.transcription_status``), needed unless the plan is ``file``.
+    transcription environment (``environment.transcription_status``), needed unless the plan is ``file`` or
+    only renders our subtitles again (``_render_again``).
 
     ``state``: ``file`` (use ``vtt``), ``cached`` (the transcript is in the cache: only the VTT to render),
     ``pending`` (``phase`` ``asr`` -- the ASR and, when needed, the diarization -- or ``diar``), or ``choice``
@@ -293,9 +296,9 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
                            "mode": None, "needs_speakers": False, "candidates": [as_posix(c) for c in candidates or []],
                            "akey": None, "dkey": None, "sdir": None, "estimate_s": None, "detail": None}
     if vtt is not None:
-        redo = own is not None and wants_redo(own, given, wanted_model, wanted_lang, status)
+        redo = own is not None and status is not None and wants_redo(own, given, wanted_model, wanted_lang, status)
         if not redo:
-            return out
+            return _render_again(out, own, video_dir, video_key) or out
         out["replace"] = True
         # what the call does not change stays as the subtitles were made: another count redoes only the speakers
         wanted_model = wanted_model or _from_note(canon_model, own.get("model"))
@@ -349,6 +352,36 @@ def _from_note(canon, value: Any) -> str | None:
         return canon(value)
     except ValueError:
         return None
+
+
+def _render_again(out: dict, own: dict | None, video_dir: str | os.PathLike, video_key: str) -> dict | None:
+    """The plan that renders our subtitles again, or None to keep them as they are. They are rendered again
+    when another revision of the renderer wrote them (``render_version``: an earlier one did not escape ``<``
+    and ``&``) and the cache still holds the transcript they came from, under the same keys: the settings are
+    the NOTE's, nothing is transcribed and no status is needed. Without that transcript (--gc, a video that
+    moved, speakers that failed for lack of access) they stay."""
+    if own is None or own.get("render") == TRANSCRIBE_DEFAULTS["render_version"]:
+        return None
+    model = _from_note(canon_model, own.get("model"))
+    language = _from_note(canon_language, own.get("language_requested"))
+    speakers = _from_note(canon_speakers, own.get("speakers"))
+    mode = own.get("mode")
+    if model is None or language is None or speakers is None or mode not in ("pyannote", "single", "none"):
+        return None
+    akey, dkey = asr_key(video_key, model, language), diar_key(speakers, mode)
+    sdir = stage_dir(video_dir, akey)
+    if (akey, dkey) != (own.get("asr"), own.get("diar")) or asr_done(sdir, akey) is None:
+        return None
+    if mode == "pyannote" and diar_done(sdir, dkey) is None:
+        return None
+    try:                                          # a damaged cache must not cost subtitles that work
+        load_asr(sdir / "asr.json")
+        if mode == "pyannote":
+            load_diar(sdir / f"diar-{dkey}.json")
+    except TranscriptError:
+        return None
+    return {**out, "state": "cached", "replace": True, "model": model, "language": language, "speakers": speakers,
+            "speakers_given": False, "mode": mode, "akey": akey, "dkey": dkey, "sdir": sdir}
 
 
 def needs_status(own: dict | None, given: str | None, model: str | None, language: str | None) -> bool:
@@ -595,7 +628,10 @@ def _ts(t: float) -> str:
 
 
 def _clean(text: str) -> str:
-    return re.sub(r"\s+", " ", text.replace("-->", "->")).strip()
+    """One line of cue text: ``&``, ``<`` and ``>`` go out as character references, which the parser turns
+    back. Written as they are, ``a nota < 5 ou a nota > 9`` would lose what looks like a tag, and ``-->`` is
+    not allowed in cue text."""
+    return html.escape(re.sub(r"\s+", " ", text).strip(), quote=False)
 
 
 def note_lines(meta: dict) -> list[str]:
@@ -637,8 +673,9 @@ def _content_sha1(text: str, meta: dict) -> str | None:
 
 def render_vtt(cues: list[dict], language: str | None, meta: dict) -> str:
     """WEBVTT with a ``Language:`` header (the parser takes the language from it), the NOTE and the cues
-    (``SPEAKER_xx: text``, the WhisperX style the parser already reads). The NOTE carries the file's own
-    ``content_sha1``, which tells later runs, even after --gc, that nobody edited it (``own_sidecar``)."""
+    (``SPEAKER_xx: text``, the WhisperX style the parser already reads, with ``&``, ``<`` and ``>`` escaped).
+    The NOTE carries the file's own ``content_sha1``, which tells later runs, even after --gc, that nobody
+    edited it (``own_sidecar``)."""
     meta = {k: v for k, v in meta.items() if k != CONTENT_KEY}
     text = _render(cues, language, meta)
     return _render(cues, language, {**meta, CONTENT_KEY: _sha1(text.encode("utf-8"))})
