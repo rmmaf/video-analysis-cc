@@ -378,16 +378,62 @@ def tricky_tree(tmp_path):
     return tmp_path, video
 
 
+def spelling(path, root):
+    """The names of ``path`` below ``root``, as text: two paths that differ only in case are equal on Windows,
+    and these tests are about the spelling that comes back."""
+    return Path(path).relative_to(root).parts
+
+
+def open_other_spellings(monkeypatch, key):
+    """Make ``os.lstat`` and ``os.path.lexists`` find a file under every spelling that has the ``key`` of a
+    name in its folder, while the folders still list the names as they were created: what APFS does for case
+    and Unicode normalization (``C.nfc_casefold``) and NTFS for case (``str.casefold``). A spelling that the
+    file system of the test opens by itself is left to it."""
+    real = os.lstat
+
+    def stored(path):
+        path = Path(os.path.abspath(path))
+        found = Path(path.anchor)
+        for part in path.parts[1:]:
+            names = os.listdir(found)
+            same = [part] if part in names else [n for n in names if key(n) == key(part)]
+            if len(same) != 1:
+                raise FileNotFoundError(errno.ENOENT, "no such file or folder", str(path))
+            found = found / same[0]
+        return found
+
+    def lstat(path, *args, **kwargs):
+        try:
+            return real(path, *args, **kwargs)
+        except FileNotFoundError:
+            if args or kwargs:
+                raise
+            return real(stored(path))
+
+    def lexists(path):
+        try:
+            lstat(path)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    monkeypatch.setattr(C.os, "lstat", lstat)
+    monkeypatch.setattr(C.os.path, "lexists", lexists)
+
+
 def test_resolve_literal_path(tricky_tree):
     root, video = tricky_tree
     assert C.resolve_unicode_path(video) == video
     assert C.resolve_unicode_paths(str(video)) == [video]
+    assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
 
 
 def test_resolve_nfc_input_finds_nfd_name(tricky_tree):
+    """NTFS and ext4 keep NFC and NFD apart: the typed name is not there, and the folder is searched. APFS
+    opens the file under both spellings. The name on disk comes back in both cases."""
     root, video = tricky_tree
     nfc = root / "workfolder  shared" / "3.QA" / (unicodedata.normalize("NFC", TEAMS_STEM) + ".mp4")
-    assert not os.path.exists(nfc)  # NTFS does not normalize
+    assert nfc.name != video.name
     got = C.resolve_unicode_path(nfc)
     assert got == video and got.name == video.name  # on-disk (NFD) name returned
 
@@ -400,7 +446,8 @@ def test_resolve_case_quotes_and_spaces(tricky_tree):
         root / "workfolder shared" / "3.QA" / (TEAMS_STEM + ".mp4"),  # double space typed as one
     ]
     for v in variants:
-        assert C.resolve_unicode_path(v) == video, v
+        got = C.resolve_unicode_path(v)
+        assert got == video and spelling(got, root) == spelling(video, root), v   # the folders too, as stored
 
 
 def test_resolve_glob(tricky_tree):
@@ -423,6 +470,8 @@ def test_resolve_brackets_are_literal(tricky_tree):
     assert C.resolve_unicode_path(root / "Conclusão" / NFD("[kpi] tira dúvidas.vtt")) == target
     assert C.resolve_unicode_paths(root / "Conclusão" / "[KPI]*.vtt") == [target]
     assert C.resolve_unicode_paths(root / "Conclusão" / "[PE]*") == []
+    for typed in (root / "Conclusão" / NFD("[kpi] tira dúvidas.vtt"), root / "CONCLUSÃO" / "[kpi]*.VTT"):
+        assert [spelling(p, root) for p in C.resolve_unicode_paths(typed)] == [spelling(target, root)], typed
 
 
 def test_resolve_missing(tricky_tree):
@@ -439,7 +488,60 @@ def test_resolve_relative_path(tricky_tree, monkeypatch):
     root, video = tricky_tree
     monkeypatch.chdir(root)
     got = C.resolve_unicode_path(Path("workfolder  shared") / "3.QA" / (TEAMS_STEM + ".mp4"))
-    assert got == video and got.is_absolute()
+    assert got == video and got.is_absolute() and got.name == video.name
+
+
+def test_resolve_returns_the_names_on_disk_when_other_spellings_open_the_file(tricky_tree, monkeypatch):
+    """APFS opens a file typed in another case or Unicode normalization, and NTFS one typed in another case. The
+    answer still has every folder and the file as their folders list them: that spelling goes into the titles
+    and the JSON files, and a path typed in two ways is one video."""
+    from va.cache import video_key
+    root, video = tricky_tree
+    open_other_spellings(monkeypatch, C.nfc_casefold)
+    stem = unicodedata.normalize("NFC", TEAMS_STEM)
+    typed = [
+        root / "workfolder  shared" / "3.QA" / (stem + ".mp4"),                    # NFC for the NFD name
+        root / "WORKFOLDER  SHARED" / "3.qa" / (stem.upper() + ".MP4"),            # another case, folders too
+        root / "Workfolder  Shared" / "3.qa" / video.name,                          # only the folders differ
+        root / "WORKFOLDER  SHARED" / "3.qa" / (stem.replace("\u2019", "'") + ".mp4"),   # the file is searched for
+        root / "WORKFOLDER  SHARED" / "3.Qa" / "*140517*.MP4",                     # so is a pattern
+    ]
+    for t in typed:
+        assert spelling(t, root) != spelling(video, root)
+        got = C.resolve_unicode_paths(t)
+        assert [spelling(g, root) for g in got] == [spelling(video, root)], t
+        assert video_key(got[0]) == video_key(video)                                # the same cache folder
+    folder = root / NFD("Conclusão")
+    assert [spelling(g, root) for g in C.resolve_unicode_paths(root / "CONCLUSÃO")] == [spelling(folder, root)]
+    monkeypatch.chdir(root / "workfolder  shared")
+    assert spelling(C.resolve_unicode_path(Path("3.qa") / (stem + ".mp4")), root) == spelling(video, root)
+    # typed as stored: the same path as before, so the same key and the same cache folder
+    assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
+    assert C.resolve_unicode_paths(video) == [video] and C.resolve_unicode_paths(root / "3.qa") == []
+
+
+def test_resolve_takes_the_entry_that_the_typed_name_opens(tmp_path, monkeypatch):
+    """NTFS ignores case and keeps an NFC and an NFD name apart: typed in another case, each spelling opens one
+    of the two files, and that one comes back. Where the two names are one file (APFS), it is that file."""
+    nfc, nfd = "Gravação.mp4", NFD("Gravação.mp4")
+    (tmp_path / nfc).write_bytes(b"c")
+    (tmp_path / nfd).write_bytes(b"d")
+    names = sorted(os.listdir(tmp_path))
+    open_other_spellings(monkeypatch, str.casefold)
+    for typed, stored in ((nfc.upper(), nfc), (nfd.upper(), nfd)):
+        got = [p.name for p in C.resolve_unicode_paths(tmp_path / typed)]
+        if len(names) == 2:
+            assert got == [stored], typed
+        else:   # the second name opened the first file: the answer is the one name the folder lists
+            assert len(names) == 1 and got == names, typed
+
+
+def test_resolve_keeps_the_typed_name_when_the_folder_cannot_be_listed(tricky_tree, monkeypatch):
+    """A folder the user can enter but not list (no read permission): the path that exists is the answer."""
+    root, video = tricky_tree
+    monkeypatch.setattr(C, "_list_dir", lambda folder: [])
+    assert C.resolve_unicode_paths(video) == [video]
+    assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
 
 
 def test_as_posix():

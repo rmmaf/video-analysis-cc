@@ -784,8 +784,11 @@ def test_vtt_missing_teams_pattern(sb, capsys):
     assert code == 2 and env["ok"] is False and env["error"]["code"] == "missing_vtt"
     d = env["error"]["detail"]
     assert "Indicador KPI.vtt (prefix of the video name)" in d
-    assert ("Rename-Item -LiteralPath '" + os.path.normpath(str(folder / "Indicador KPI.vtt")) +
-            "' -NewName 'Indicador KPI-20260415_101233-Gravação de Reunião.vtt'") in d
+    vtt, new = folder / "Indicador KPI.vtt", "Indicador KPI-20260415_101233-Gravação de Reunião.vtt"
+    if os.name == "nt":   # the command of the shell of this system: PowerShell on Windows, mv elsewhere
+        assert f"suggestion (PowerShell): Rename-Item -LiteralPath '{os.path.normpath(str(vtt))}' -NewName '{new}'" in d
+    else:
+        assert f"suggestion (Terminal): mv -n '{vtt}' '{folder / new}'" in d
     assert "--vtt" in d and "--skip-missing" in d
     assert env["missing_vtt"][0]["candidates"] == [as_posix(folder / "Indicador KPI.vtt")]
     assert not req.exists() and (sb.requests / "request.error.md").read_text(encoding="utf-8").startswith("# videos")
@@ -794,11 +797,17 @@ def test_vtt_missing_teams_pattern(sb, capsys):
 
 
 def test_vtt_missing_doubles_curly_quote(sb, capsys):
+    """PowerShell takes a ’ as the end of a single-quoted string, so the command doubles it; sh does not."""
     folder = sb.vids / "curly"
     video = fake_video(folder / f"{TEAMS}.mp4")
-    fake_vtt(folder / "Resenha - Plano de Aulas dos QA’s.vtt")
+    vtt = fake_vtt(folder / "Resenha - Plano de Aulas dos QA’s.vtt")
     code, env, _ = run_cli(capsys, video, "--objective", "x")
-    assert code == 2 and "QA’’s.vtt'" in env["error"]["detail"]
+    d = env["error"]["detail"]
+    assert code == 2 and env["error"]["code"] == "missing_vtt"
+    if os.name == "nt":
+        assert "QA’’s.vtt' -NewName '" in d and "QA’’s-20260303_140517" in d
+    else:
+        assert f"mv -n '{vtt}' '{folder / (TEAMS + '.vtt')}'" in d and "’’" not in d
 
 
 def test_skip_missing_and_vtt_flag(sb, capsys):

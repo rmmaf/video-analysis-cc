@@ -454,11 +454,44 @@ def _match_component(folder: Path, part: str) -> list[Path]:
     return []
 
 
+def _same_entry(a: Path, b: Path) -> bool:
+    """Whether the two paths are one file or folder (same device and inode; a link is not followed)."""
+    try:
+        return os.path.samestat(os.lstat(a), os.lstat(b))
+    except OSError:
+        return False
+
+
+def _stored_name(folder: Path, name: str) -> str:
+    """``name``, which exists in ``folder``, as the folder lists it. APFS also opens an entry typed in
+    another case or Unicode normalization, and NTFS one typed in another case; the typed spelling would
+    then go into the titles and the JSON files. The entry taken is equal to ``name`` by NFC.casefold (so
+    the video key stays the same) and is the one that ``name`` opens (NTFS keeps an NFC and an NFD name
+    apart). Without exactly one such entry, or when the folder cannot be listed, ``name`` stays."""
+    names = _list_dir(folder)
+    if not names or name in names:
+        return name
+    wanted = nfc_casefold(name)
+    hits = [n for n in names if nfc_casefold(n) == wanted and _same_entry(folder / n, folder / name)]
+    return hits[0] if len(hits) == 1 else name
+
+
+def _stored_path(path: Path) -> Path:
+    """``path`` (absolute, existing) with each component as its folder lists it (``_stored_name``);
+    ``path`` itself when it is already spelled so."""
+    stored = Path(path.anchor)
+    for part in path.parts[1:]:
+        stored = stored / _stored_name(stored, part)
+    return path if stored.parts == path.parts else stored
+
+
 def resolve_unicode_paths(p: str | os.PathLike) -> list[Path]:
     """All existing paths matching ``p`` (spec section 8, item 4), as absolute paths with the
     names exactly as stored on disk (possibly NFD), sorted by NFC.casefold.
 
-    The literal path wins when it exists. Otherwise each component is matched against the
+    The literal path wins when it exists, with each component as its folder lists it (on macOS
+    and Windows a path typed in another case exists too, and on macOS one typed in NFC for an NFD
+    name; see ``_stored_name``). Otherwise each component is matched against the
     folder entries, trying: same NFC text, NFC.casefold, curly/straight quotes folded, runs
     of whitespace collapsed. A component containing "*" or "?" is a glob (used only because
     the literal path is missing); "[" and "]" are always literal. Returns [] if nothing matches
@@ -468,7 +501,7 @@ def resolve_unicode_paths(p: str | os.PathLike) -> list[Path]:
         return []
     absolute = os.path.abspath(os.path.expanduser(os.fspath(p)))
     if not _has_glob(absolute) and os.path.lexists(absolute):
-        return [Path(absolute)]
+        return [_stored_path(Path(absolute))]
     path = Path(absolute)
     current = [Path(path.anchor)]
     for part in path.parts[1:]:
@@ -476,7 +509,7 @@ def resolve_unicode_paths(p: str | os.PathLike) -> list[Path]:
         for folder in current:
             literal = folder / part
             if not _has_glob(part) and os.path.lexists(literal):
-                found.append(literal)
+                found.append(folder / _stored_name(folder, part))
             else:
                 found.extend(_match_component(folder, part))
         current = list(dict.fromkeys(found))

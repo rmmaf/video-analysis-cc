@@ -2,7 +2,7 @@
 
 Layout: columns by tile count (5 up to 20, 6 up to 30, else 8); tile width =
 floor((sheet_width - gap*(cols+1)) / cols); tile height follows the frames' aspect; a label band
-under each tile (consola.ttf 14 px, fallback ImageFont.load_default(size=14)); 4 px gaps. The
+under each tile (14 px; the font is the first one the system has, see load_font); 4 px gaps. The
 canvas is as wide as the columns in use. Thumbnails: Image.draft at about 2x the tile, then
 LANCZOS, decoded by up to 4 threads (each one independent, so the result does not depend on
 scheduling). Saved as JPEG (quality 80, optimize=True) with no metadata, written atomically, so
@@ -13,12 +13,13 @@ from __future__ import annotations
 import functools
 import io
 import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from . import SHEET_FONT_DIRS, SHEET_FONTS
 from .batching import image_tokens
 from .common import as_posix, atomic_write_bytes, fmt_hms
 
@@ -62,15 +63,43 @@ def sheet_layout(n: int, aspect: Sequence[int], params: dict) -> dict:
             "tokens": image_tokens(width, height, params["image_token_px"])}
 
 
+def _font_files(path: str) -> Iterator[str]:
+    """The font files to try, best first: ``path`` (the "sheet_font" parameter), then SHEET_FONTS. An
+    absolute path counts when the file is there; a bare file name, wherever it is in SHEET_FONT_DIRS or in
+    a folder inside them (walked in sorted order, so the same file every time)."""
+    if path and os.path.isfile(path):
+        yield path
+    for font in SHEET_FONTS:
+        if os.path.dirname(font):   # a path: of this system (the one of another may be relative here)
+            if os.path.isabs(font) and os.path.isfile(font):
+                yield font
+            continue
+        for root in SHEET_FONT_DIRS:
+            for folder, subdirs, names in os.walk(os.path.expanduser(root)):
+                subdirs.sort()
+                if font in names:
+                    yield os.path.join(folder, font)
+
+
+def _default_font(size: int):
+    """Pillow's own font. From Pillow 10.1 on it is a TrueType font at ``size`` px; before that
+    load_default() takes no argument and gives its one small bitmap font."""
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
 @functools.lru_cache(maxsize=8)
 def load_font(path: str, size: int):
-    """TrueType font at ``path`` (consola.ttf), else Pillow's default font at the same size."""
-    if path and os.path.isfile(path):
+    """The label font at ``size`` px: the first file of ``_font_files(path)`` that loads as TrueType
+    (Consolas on Windows, Menlo on macOS, DejaVu Sans Mono on Linux), else Pillow's own font."""
+    for file in _font_files(path):
         try:
-            return ImageFont.truetype(path, size)
+            return ImageFont.truetype(file, size)
         except OSError:
-            pass
-    return ImageFont.load_default(size=size)
+            continue
+    return _default_font(size)
 
 
 def _thumbnail(path: str, tile_w: int, tile_h: int) -> Image.Image | None:

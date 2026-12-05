@@ -3,6 +3,7 @@ tmp_path (NFD, ’, double spaces, [KPI], the Teams name mismatch)."""
 import os
 import shutil
 import subprocess
+import types
 import unicodedata
 from pathlib import Path
 
@@ -42,8 +43,8 @@ def tree(tmp_path):
 def test_expand_literal_file_and_nfc_input_for_nfd_name(tree):
     vids, problems = D.expand_inputs([str(tree["v1"])])
     assert vids == [tree["v1"]] and problems == []
-    nfc = tree["base"] / (NFC(TEAMS) + ".mp4")
-    assert not os.path.exists(nfc)
+    nfc = tree["base"] / (NFC(TEAMS) + ".mp4")   # not there on NTFS and ext4; APFS opens the file under this name too
+    assert nfc.name != tree["v1"].name
     vids, problems = D.expand_inputs([str(nfc)])
     assert vids == [tree["v1"]] and vids[0].name == tree["v1"].name  # on-disk (NFD) name kept
     assert problems == []
@@ -135,12 +136,27 @@ def test_find_vtt_nfc_video_nfd_subtitle(tmp_path):
 
 
 def test_find_vtt_prefers_byte_identical_stem(tmp_path):
-    """NTFS does not normalize: an NFC and an NFD copy of the same name can coexist."""
+    """NTFS and ext4 do not normalize: an NFC and an NFD copy of the same name can coexist, and the one spelled
+    like the video wins. On APFS the two names are one file, and that file is the subtitle."""
     v = touch(tmp_path / (NFD("Gravação") + ".mp4"))
     touch(tmp_path / (NFC("Gravação") + ".vtt"))
     exact = touch(tmp_path / (NFD("Gravação") + ".vtt"))
-    assert len(list(tmp_path.glob("*.vtt"))) == 2
-    assert D.find_vtt(v) == exact
+    listed = sorted(p.name for p in tmp_path.glob("*.vtt"))
+    if len(listed) == 2:
+        assert D.find_vtt(v) == exact and D.find_vtt(v).name == exact.name
+    else:   # the second name opened the first file
+        assert len(listed) == 1 and D.find_vtt(v) == tmp_path / listed[0]
+
+
+def test_find_vtt_prefers_byte_identical_stem_in_any_listing(tmp_path, monkeypatch):
+    """The same rule where the file system cannot hold both names (APFS): the folder listing is replaced by one
+    that has them, in both orders."""
+    names = [NFC("Gravação") + ".vtt", NFD("Gravação") + ".vtt", NFD("Gravação") + ".mp4", "outra.vtt"]
+    for order in (names, names[::-1]):
+        entries = [types.SimpleNamespace(name=n, path=str(tmp_path / n), is_file=lambda: True) for n in order]
+        monkeypatch.setattr(D, "_scan", lambda folder, entries=entries: entries)
+        assert D.find_vtt(tmp_path / (NFD("Gravação") + ".mp4")).name == NFD("Gravação") + ".vtt"
+        assert D.find_vtt(tmp_path / (NFC("Gravação") + ".mp4")).name == NFC("Gravação") + ".vtt"
 
 
 # --- candidates and suggestion --------------------------------------------------------------------
@@ -183,17 +199,28 @@ def test_ps_quote(text, expected):
 
 
 def test_rename_suggestion_format(tree):
-    s = D.rename_suggestion(tree["c2"], tree["v2"])
-    assert s == (f"Rename-Item -LiteralPath '{os.path.normpath(str(tree['c2']))}' "
-                 f"-NewName '{KPI_VIDEO}.vtt'")
-    assert "\\" in s and "/" not in s.split("-LiteralPath", 1)[1].split("-NewName")[0].replace("//", "")
+    """PowerShell on Windows (only the name changes), mv on macOS and Linux (to the video's name, in its folder).
+    ``posix`` asks for one of them on any system; the paths are the ones of the system the test runs on."""
+    vtt, video = tree["c2"], tree["v2"]
+    powershell = f"Rename-Item -LiteralPath '{os.path.normpath(str(vtt))}' -NewName '{KPI_VIDEO}.vtt'"
+    mv = f"mv -n '{vtt}' '{tree['kpi'] / (KPI_VIDEO + '.vtt')}'"
+    assert D.rename_suggestion(vtt, video, posix=False) == powershell
+    assert D.rename_suggestion(vtt, video, posix=True) == mv
+    assert D.rename_suggestion(vtt, video) == (powershell if os.name == "nt" else mv)   # the shell of this system
+    if os.name == "nt":   # PowerShell gets the separators of Windows, also for a path written with "/"
+        s = D.rename_suggestion(vtt.as_posix(), video)
+        assert s == powershell
+        assert "\\" in s and "/" not in s.split("-LiteralPath", 1)[1].split("-NewName")[0].replace("//", "")
 
 
 def test_rename_suggestion_doubles_curly_quotes(tmp_path):
+    """PowerShell: a ’ closes a single-quoted string too, so it is doubled. In sh it is an ordinary character."""
     v = touch(tmp_path / f"{TEAMS}.mp4")
     c = touch(tmp_path / "Resenha - Plano de Aulas dos QA’s.vtt")
-    s = D.rename_suggestion(c, v)
+    s = D.rename_suggestion(c, v, posix=False)
     assert "QA’’s.vtt'" in s and "QA’’s-20260303_140517" in s
+    s = D.rename_suggestion(c, v, posix=True)
+    assert s == f"mv -n '{c}' '{tmp_path / (TEAMS + '.vtt')}'" and "’’" not in s
 
 
 def test_rename_suggestion_on_macos(tmp_path):
@@ -235,7 +262,9 @@ def test_match_vtts_missing_skip_and_explicit(tree):
     assert pairs == [(tree["v1"], tree["t1"])] and skipped == []
     assert len(missing) == 1 and missing[0]["video"] == tree["v2"]
     assert missing[0]["candidates"][0]["path"] == tree["c2"]
-    assert missing[0]["suggestion"].startswith("Rename-Item -LiteralPath '")
+    # the command of the shell of this system
+    assert missing[0]["suggestion"] == D.rename_suggestion(tree["c2"], tree["v2"], posix=os.name != "nt")
+    assert missing[0]["suggestion"].startswith("Rename-Item -LiteralPath '" if os.name == "nt" else "mv -n '")
     pairs, skipped, missing = D.match_vtts([tree["v1"], tree["v2"]], skip_missing=True)
     assert pairs == [(tree["v1"], tree["t1"])] and skipped == [tree["v2"]] and missing == []
     pairs, skipped, missing = D.match_vtts([tree["v2"]], explicit_vtt=tree["c2"])
@@ -248,7 +277,16 @@ def test_missing_vtt_detail(tree, tmp_path):
     detail = D.missing_vtt_detail(missing, allow_vtt_flag=False)
     assert detail.startswith("No .vtt subtitles with the same name for 2 videos")
     assert "Indicador KPI.vtt (prefix of the video name)" in detail
-    assert "Rename-Item -LiteralPath" in detail and f"-NewName '{KPI_VIDEO}.vtt'" in detail
+    if os.name == "nt":
+        assert "\n  suggestion (PowerShell): Rename-Item -LiteralPath '" in detail
+        assert f"-NewName '{KPI_VIDEO}.vtt'\n" in detail
+    else:
+        assert f"\n  suggestion (Terminal): mv -n '{tree['c2']}' '{tree['kpi'] / (KPI_VIDEO + '.vtt')}'\n" in detail
     assert "no similar .vtt in the folder" in detail
     assert "--skip-missing" in detail and "--vtt" not in detail
     assert "--vtt" in D.missing_vtt_detail(missing[:1], allow_vtt_flag=True)
+    # each command under the name of its shell, on any system
+    for posix, shell in ((False, "PowerShell"), (True, "Terminal")):
+        command = D.rename_suggestion(tree["c2"], tree["v2"], posix=posix)
+        text = D.missing_vtt_detail([{**missing[0], "suggestion": command}], allow_vtt_flag=False)
+        assert f"\n  suggestion ({shell}): {command}\n" in text
