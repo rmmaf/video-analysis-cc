@@ -28,6 +28,11 @@ import json  # noqa: E402
 import time  # noqa: E402
 from collections import Counter  # noqa: E402
 
+import va  # noqa: E402
+
+if va.old_python():     # before numpy and the modules of va, which need Python 3.10
+    sys.exit(va.old_python())
+
 import numpy as np  # noqa: E402
 
 from va.common import as_posix, read_json, resolve_unicode_path, setup_console, slugify, workspace_home, write_json  # noqa: E402

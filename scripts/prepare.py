@@ -44,6 +44,21 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import va  # noqa: E402
+
+# A Python older than 3.10 stops here, before the imports below, which need it. As in any failure, stdout gets
+# the one JSON line (reference/contracts.md, section 3): what envelope() returns, written out by hand because
+# nothing else is loaded yet (tests/test_min_python.py compares the two). The [MISSING] line goes to stderr.
+if va.old_python():
+    print(va.old_python(), file=sys.stderr)
+    print(json.dumps({
+        "ok": False,
+        "error": {"code": "missing_dependency", "detail": va.old_python(label=False) + ": run /video-analysis setup"},
+        "mode": "prepare", "version": va.VERSION, "home": None, "run_id": None, "run_dir": None, "json_path": None,
+        "videos": [], "estimate": None, "env": None,
+        "script_path": str(SKILL_DIR / "workflow" / "video-analysis.js").replace("\\", "/"), "workflow_args": None,
+        "errors": [], "warnings": []}, separators=(",", ":")))
+    sys.exit(3)
+
 from va import WEBCAM_DEFAULTS, WORKFLOW_DEFAULTS, WORKSPACE_DIRS, environment, cache, contracts, discover, runs, webcam  # noqa: E402
 from va import transcript  # noqa: E402
 from va.common import (as_posix, fmt_hms, parse_time, read_json, resolve_unicode_paths, setup_console,  # noqa: E402
