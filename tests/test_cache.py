@@ -459,7 +459,7 @@ def test_gc_cache_keeps_folders_that_are_not_the_skills(tmp_path):
     (figures / "fig1.png").write_bytes(b"png")
     old = time.time() - 45 * 86400
     os.utime(figures, (old, old))
-    others = [cache_dir / name for name in ("Fotos 2025", "aula-1A2B3C4D", "aula-1a2b3c4", "backup_12345678")]
+    others = [cache_dir / name for name in ("Fotos 2025", "aula-1A2B3C4E", "aula-1a2b3c4", "backup_12345678")]
     for d in others:
         d.mkdir()
     res = K.gc_cache(cache_dir, 0)

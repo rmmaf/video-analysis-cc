@@ -1028,7 +1028,8 @@ def test_abuse_request_with_a_command_in_an_option_and_json_out(sb, capsys):
     start-up file, which the error JSON (it repeats the value) turned into a script. With --skill, --json-out
     is refused; the error of the request goes to stdout only, and the request stays for the next Write."""
     mark = sb.tmp / "MARK"
-    req = skill_request(sb, [sb.v1], options={"roles": "inline", "language": f"$(touch {mark})"})
+    touch = f"$(touch {mark.as_posix()})"       # with "/": the error repeats the value as a repr, "\\" doubled
+    req = skill_request(sb, [sb.v1], options={"roles": "inline", "language": touch})
     bashrc = sb.user / ".bashrc"
     bashrc.write_text("alias ll='ls -l'\n", encoding="utf-8")
     refused_by_skill(sb, capsys, "--request", req, "--json-out", bashrc)
@@ -1036,7 +1037,7 @@ def test_abuse_request_with_a_command_in_an_option_and_json_out(sb, capsys):
     before = tree_snapshot(sb.tmp)
     for extra in (["--estimate"], []):
         code, env, _ = run_cli(capsys, "--skill", "--request", req, *extra)
-        assert code == 2 and env["error"]["code"] == "invalid_option" and f"$(touch {mark})" in env["error"]["detail"]
+        assert code == 2 and env["error"]["code"] == "invalid_option" and touch in env["error"]["detail"]
         assert env["json_path"] is None and tree_snapshot(sb.tmp) == before
     assert bashrc.read_text(encoding="utf-8") == "alias ll='ls -l'\n" and not mark.exists()
 

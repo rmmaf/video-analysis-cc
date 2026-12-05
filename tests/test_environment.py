@@ -442,6 +442,7 @@ def test_tool_status_missing_and_failing(monkeypatch):
     monkeypatch.delenv("VA_FFMPEG", raising=False)
     monkeypatch.delenv("VA_FFPROBE", raising=False)
     monkeypatch.setattr(A.shutil, "which", lambda name: None)
+    monkeypatch.setattr(A, "BREW_BIN_DIRS", ())          # nor Homebrew's folders, which a Mac may have
     st = A.tool_status("ffmpeg")
     assert not st["ok"] and "PATH" in st["detail"]
     monkeypatch.setattr(A.shutil, "which", lambda name: "C:/x/ffmpeg.exe")
@@ -604,7 +605,9 @@ def test_runtime_problems_skips_the_package_metadata_scan(monkeypatch):
     st = A.module_status("numpy", version=False)
     assert st["ok"] and st["version"] is None and st["detail"] == "numpy"
 
-def test_workspace_status(tmp_path):
+def test_workspace_status(tmp_path, monkeypatch):
+    # the user's folder of the test: on Windows tmp_path is in the real one's AppData, which is refused
+    isolate_home(monkeypatch, tmp_path / "user")
     ws = tmp_path / "ws"
     st = A.workspace_status(ws)
     assert st["ok"] and all((ws / d).is_dir() for d in ("cache", "runs", "requests", "roles", "logs", "tmp"))
