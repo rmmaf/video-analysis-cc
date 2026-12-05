@@ -539,9 +539,49 @@ def test_resolve_takes_the_entry_that_the_typed_name_opens(tmp_path, monkeypatch
 def test_resolve_keeps_the_typed_name_when_the_folder_cannot_be_listed(tricky_tree, monkeypatch):
     """A folder the user can enter but not list (no read permission): the path that exists is the answer."""
     root, video = tricky_tree
-    monkeypatch.setattr(C, "_list_dir", lambda folder: [])
+    monkeypatch.setattr(C, "_list_dir", lambda folder, denied=None: [])
     assert C.resolve_unicode_paths(video) == [video]
     assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
+
+
+def test_resolve_wildcards_leave_the_appledouble_files_out(tmp_path):
+    """macOS writes "._<name>" next to each file it copies to an exFAT, FAT or network disk: metadata under
+    the name and the extension of the real file. No wildcard selects one; its own name, typed, still does."""
+    for name in ("aula.mp4", "._aula.mp4", "notas.md", "._notas.md"):
+        (tmp_path / name).write_bytes(b"x")
+    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*.mp4")] == ["aula.mp4"]
+    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*")] == ["aula.mp4", "notas.md"]
+    assert C.resolve_unicode_paths(tmp_path / "._*") == []
+    assert C.resolve_unicode_paths(tmp_path / "._aula.mp4") == [tmp_path / "._aula.mp4"]
+    assert C.is_appledouble("._aula.mp4") and not C.is_appledouble(".aula.mp4") and not C.is_appledouble("aula._mp4")
+
+
+def test_resolve_tells_a_folder_it_could_not_list_from_an_empty_one(tmp_path, monkeypatch):
+    """A folder that the system refuses to list (no read permission, the privacy protection of macOS) counts
+    as empty, and ``denied`` says that nobody could look. Only for a folder that the path names: the ones a
+    wildcard selected are left out (the system folders at the root of a disk always refuse)."""
+    closed, opened = tmp_path / "fechada", tmp_path / "aberta"
+    for folder in (closed, opened):
+        folder.mkdir()
+        (folder / "aula.mp4").write_bytes(b"x")
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) == str(closed):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    for pattern in (closed / "*.mp4", closed / "outra aula.mp4"):       # each one needs the names in the folder
+        denied = []
+        assert C.resolve_unicode_paths(pattern, denied=denied) == [] and C.resolve_unicode_paths(pattern) == []
+        assert [(type(e), e.filename, e.strerror) for e in denied] == [
+            (PermissionError, str(closed), "Operation not permitted")]
+    denied = []
+    assert C.resolve_unicode_paths(closed / "aula.mp4", denied=denied) == [closed / "aula.mp4"]   # no listing needed
+    assert C.resolve_unicode_paths(tmp_path / "*" / "*.mp4", denied=denied) == [opened / "aula.mp4"]
+    assert C.resolve_unicode_paths(tmp_path / "*" / "*.webm", denied=denied) == []
+    assert C.resolve_unicode_paths(opened / "*.webm", denied=denied) == [] and denied == []   # empty for real
 
 
 def test_as_posix():

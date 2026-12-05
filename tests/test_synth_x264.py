@@ -72,6 +72,6 @@ def test_the_synthetic_tests_skip_without_x264(encoders, monkeypatch):
     spec.loader.exec_module(module)
     marks = {m.kwargs["reason"]: m.args[0] for m in module.pytestmark}
     assert marks == {"needs ffmpeg and ffprobe on PATH": False, synth.X264_MISSING: True}
-    assert strict_skips.declared(synth.X264_MISSING, "posix") is None    # the CI does not allow it
-    assert strict_skips.declared(synth.X264_MISSING, "nt") is None
+    assert strict_skips.declared(synth.X264_MISSING, "linux") is None    # the CI does not allow it
+    assert strict_skips.declared(synth.X264_MISSING, "win32") is None
 

@@ -40,6 +40,9 @@ max_batches: 2
   user folder. Folder: only the videos in it, without subfolders. Names that start with `._` (the
   metadata macOS leaves on external and network drives) are ignored. On Linux, names that differ only in
   case (`Aula.mp4`, `aula.mp4`) are two videos; on Windows and macOS, they are the same video.
+  What counts is the file on disk, not how its name is written: a file that the lines reach twice (listed
+  again, under another spelling of its name, or through a link) is one video. A folder that the system
+  does not let the skill read is `permission_denied`, never a folder without videos.
   On macOS and Linux, a video with a `\` in its name, or in the name of a folder above it, is refused
   (`video_not_found`, with the hint to rename it): the skill writes every path with `/` only.
 - `# objective`: the user's text, verbatim, on one or more lines. It goes to the run's `objective.md`.
@@ -165,7 +168,7 @@ python "<skill>/scripts/prepare.py" --skill --resume <run_id> [--roles agents|in
 | exit code | meaning | `error.code` |
 |---|---|---|
 | `0` | ok (there may be `warnings`) | — |
-| `2` | input | `invalid_usage`, `invalid_request`, `missing_objective`, `invalid_option`, `video_not_found`, `missing_vtt`, `run_not_found`, `inconsistent_run`, `run_too_large` |
+| `2` | input | `invalid_usage`, `invalid_request`, `missing_objective`, `invalid_option`, `video_not_found`, `permission_denied`, `missing_vtt`, `run_not_found`, `inconsistent_run`, `run_too_large` |
 | `3` | environment: a tool or library missing or older than the minimums (Python 3.10, ffmpeg 5.1, Pillow 9.1); `missing_dependency` also comes from a transcription environment that does not work, when a video has no subtitles, and from `webcam_timeline: on` without the DeepFace environment | `missing_ffmpeg`, `missing_dependency`, `workspace_not_writable`, `incomplete_install` |
 | `4` | one video failed; the others come in the JSON | `video_failed` |
 | `130` | interrupted; the completed stages stay in the cache | `interrupted` |
@@ -224,7 +227,10 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
   PowerShell on Windows and an `mv -n` on macOS and Linux; `transcription` is `{state, detail}` of the transcription
   environment (`absent`, `unsupported`, or `ok` for a `choice` video without `num_speakers`), or null when
   it was not checked. `video_not_found` adds `inputs: […]`, the
-  inputs not found (or, on macOS and Linux, the videos refused for a `\` in their path). In
+  inputs not found (or, on macOS and Linux, the videos refused for a `\` in their path).
+  `permission_denied` adds `folders: […]`, the folders that the system did not let the skill read (the
+  `detail` names them and says what the person does about it; on macOS, the privacy permission of the
+  app that runs Claude Code). In
   `video_failed`, `errors` (the usual key) lists `vid, slug, video, code,
   detail` per video.
 - Exit code 4 in the prepare: `run.json`, `objective.md` and a usable `workflow_args` with the videos that

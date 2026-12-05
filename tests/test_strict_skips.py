@@ -12,42 +12,50 @@ import synth
 from conftest import TESTS_DIR
 
 
-@pytest.mark.parametrize("reason, os_name, category", [
-    ("real test: use --run-real or VA_RUN_REAL=1", "nt", "on request"),
-    ("slow test: use --run-slow or VA_RUN_SLOW=1", "posix", "on request"),
-    ("tests/fixtures.local.json not found: copy tests/fixtures.json to it and list your own recordings", "posix",
+@pytest.mark.parametrize("reason, platform, category", [
+    ("real test: use --run-real or VA_RUN_REAL=1", "win32", "on request"),
+    ("slow test: use --run-slow or VA_RUN_SLOW=1", "linux", "on request"),
+    ("tests/fixtures.local.json not found: copy tests/fixtures.json to it and list your own recordings", "linux",
      "real recordings absent"),
-    ("fixture meta_entrega: not listed in tests/fixtures.local.json", "nt", "real recordings absent"),
-    ("fixture painel_demo not found", "posix", "real recordings absent"),
-    ("needs PowerShell on Windows", "posix", "another system"),
-    ("needs PowerShell on Windows", "nt", None),                    # Windows has PowerShell: it must run there
-    ("the deadlock is in Windows' C runtime", "posix", "another system"),
-    ("the deadlock is in Windows' C runtime", "nt", None),
-    ("on Windows a backslash is a path separator: no name can have one", "nt", "another system"),
-    ("on Windows a backslash is a path separator: no name can have one", "posix", None),
-    ("the hidden attribute of a folder is Windows'", "posix", "another system"),
-    ("the hidden attribute of a folder is Windows'", "nt", None),
-    ("Windows has no SIGTERM a program can catch: TerminateProcess runs no handler", "nt", "another system"),
-    ("Windows has no SIGTERM a program can catch: TerminateProcess runs no handler", "posix", None),
+    ("fixture meta_entrega: not listed in tests/fixtures.local.json", "win32", "real recordings absent"),
+    ("fixture painel_demo not found", "linux", "real recordings absent"),
+    ("needs PowerShell on Windows", "linux", "another system"),
+    ("needs PowerShell on Windows", "win32", None),                    # Windows has PowerShell: it must run there
+    ("the deadlock is in Windows' C runtime", "linux", "another system"),
+    ("the deadlock is in Windows' C runtime", "win32", None),
+    ("on Windows a backslash is a path separator: no name can have one", "win32", "another system"),
+    ("on Windows a backslash is a path separator: no name can have one", "linux", None),
+    ("the hidden attribute of a folder is Windows'", "linux", "another system"),
+    ("the hidden attribute of a folder is Windows'", "win32", None),
+    ("Windows has no SIGTERM a program can catch: TerminateProcess runs no handler", "win32", "another system"),
+    ("Windows has no SIGTERM a program can catch: TerminateProcess runs no handler", "linux", None),
+    ("Windows has no permission bits on folders: one without the read permission is listed all the same",
+     "win32", "another system"),
+    ("run as root, which reads every folder whatever its permission bits", "linux", "privileges"),
+    ("run as root, which reads every folder whatever its permission bits", "win32", None),
+    ("this file system does not tell Aula.mp4 from aula.mp4 (Windows, macOS): one file, one video", "darwin",
+     "another system"),
+    ("this file system does not tell Aula.mp4 from aula.mp4 (Windows, macOS): one file, one video", "linux", None),
+    ("this file system has no hard links", "linux", None),
     # what the CI has, so a skip for it means tests that did not run
-    ("needs ffmpeg and ffprobe on PATH", "posix", None),
-    ("needs ffmpeg", "nt", None),
-    (synth.X264_MISSING, "posix", None),
-    ("node not on PATH", "posix", None),
-    ("tests/synth.py needs numpy and Pillow", "nt", None),
-    ("whisperx is installed in this interpreter", "posix", None),
-    ("real test: use --run-real or VA_RUN_REAL=1 and something else", "posix", None),   # the whole reason
+    ("needs ffmpeg and ffprobe on PATH", "linux", None),
+    ("needs ffmpeg", "win32", None),
+    (synth.X264_MISSING, "linux", None),
+    ("node not on PATH", "linux", None),
+    ("tests/synth.py needs numpy and Pillow", "win32", None),
+    ("whisperx is installed in this interpreter", "linux", None),
+    ("real test: use --run-real or VA_RUN_REAL=1 and something else", "linux", None),   # the whole reason
 ])
-def test_declared_reasons(reason, os_name, category):
-    assert S.declared(reason, os_name) == category
+def test_declared_reasons(reason, platform, category):
+    assert S.declared(reason, platform) == category
 
 
 def test_every_declared_line_has_a_category_and_a_valid_pattern():
     import re
     for category, pattern, systems in S.DECLARED_SKIPS:
-        assert category in ("on request", "real recordings absent", "another system")
+        assert category in ("on request", "real recordings absent", "another system", "privileges")
         re.compile(pattern)
-        assert systems is None or systems <= {"nt", "posix"}
+        assert systems is None or systems <= {"win32", "darwin", "linux"}
 
 
 def test_this_run_has_the_plugin_only_when_asked(request):

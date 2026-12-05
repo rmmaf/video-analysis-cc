@@ -6,15 +6,20 @@ ones, which run only on request, and the tests of another system. Any other skip
 runner lacks something the suite needs (ffmpeg, ffprobe, the libx264 encoder, Node.js, numpy or Pillow)
 and that tests which should have run did not: the run must not pass for green.
 
-``DECLARED_SKIPS``: (category, pattern of the reason, the ``os.name`` values where it may happen, or None
-for every system). A new skip needs a line here, with its category; the pattern matches the whole reason.
+``DECLARED_SKIPS``: (category, pattern of the reason, the ``sys.platform`` values where it may happen:
+"win32", "darwin", "linux"; or None for every system). A new skip needs a line here, with its category; the
+pattern matches the whole reason.
 """
 from __future__ import annotations
 
 import os
 import re
+import sys
 
 STRICT_ENV = "VA_STRICT_SKIPS"
+
+_WINDOWS = frozenset({"win32"})
+_UNIX = frozenset({"darwin", "linux"})
 
 DECLARED_SKIPS: list[tuple[str, str, frozenset[str] | None]] = [
     # run only on request (conftest.py: --run-real, --run-slow)
@@ -25,19 +30,25 @@ DECLARED_SKIPS: list[tuple[str, str, frozenset[str] | None]] = [
     ("real recordings absent", r"prazo_real_entregas not found", None),
     ("real recordings absent", r"no \.vtt in tests/local .*", None),
     # tests of another system
-    ("another system", r"needs PowerShell on Windows", frozenset({"posix"})),
-    ("another system", r"the deadlock is in Windows' C runtime", frozenset({"posix"})),
-    ("another system", r"on Windows a backslash is a path separator.*", frozenset({"nt"})),
-    ("another system", r"Windows asks for a privilege to create symbolic links.*", frozenset({"nt"})),
-    ("another system", r"the hidden attribute of a folder is Windows'", frozenset({"posix"})),
-    ("another system", r"Windows has no SIGTERM a program can catch.*", frozenset({"nt"})),
+    ("another system", r"needs PowerShell on Windows", _UNIX),
+    ("another system", r"the deadlock is in Windows' C runtime", _UNIX),
+    ("another system", r"on Windows a backslash is a path separator.*", _WINDOWS),
+    ("another system", r"Windows asks for a privilege to create symbolic links.*", _WINDOWS),
+    ("another system", r"the hidden attribute of a folder is Windows'", _UNIX),
+    ("another system", r"Windows has no SIGTERM a program can catch.*", _WINDOWS),
+    ("another system", r"Windows has no permission bits on folders: .*", _WINDOWS),
+    ("another system", r"this file system does not tell Aula\.mp4 from aula\.mp4 \(Windows, macOS\): one file, one video",
+     frozenset({"win32", "darwin"})),
+    # the suite run as root (never in the CI): the permission bits do not stop it
+    ("privileges", r"run as root, which reads every folder whatever its permission bits", _UNIX),
 ]
 
 
-def declared(reason: str, os_name: str = os.name) -> str | None:
-    """The category of a skip with this ``reason`` on the system ``os_name``, or None when it is not declared."""
+def declared(reason: str, platform: str = sys.platform) -> str | None:
+    """The category of a skip with this ``reason`` on the system ``platform`` (a ``sys.platform`` value), or None
+    when it is not declared."""
     for category, pattern, systems in DECLARED_SKIPS:
-        if (systems is None or os_name in systems) and re.fullmatch(pattern, reason, re.DOTALL):
+        if (systems is None or platform in systems) and re.fullmatch(pattern, reason, re.DOTALL):
             return category
     return None
 
@@ -59,13 +70,13 @@ def enabled() -> bool:
 class StrictSkips:
     """The plugin: conftest.py registers it when VA_STRICT_SKIPS=1."""
 
-    def __init__(self, os_name: str = os.name):
-        self.os_name = os_name
+    def __init__(self, platform: str = sys.platform):
+        self.platform = platform
         self.offenders: list[tuple[str, str]] = []
 
     def pytest_runtest_logreport(self, report):
         reason = skip_reason(report)
-        if reason is not None and declared(reason, self.os_name) is None:
+        if reason is not None and declared(reason, self.platform) is None:
             self.offenders.append((report.nodeid, reason))
 
     def pytest_sessionfinish(self, session, exitstatus):

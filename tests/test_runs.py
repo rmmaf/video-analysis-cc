@@ -272,6 +272,17 @@ def test_new_run_name_and_collision(tmp_path):
     assert R.run_slug("漢字") == "video"
 
 
+def test_copy_roles_leaves_the_appledouble_files_out(tmp_path):
+    """A skill folder that went through an exFAT or network disk on a Mac has a "._<role>.md" next to each
+    role: metadata of macOS, which is not a role and does not go to roles/."""
+    agents = tmp_path / "skill" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "analyst.md").write_text("# analyst\n", encoding="utf-8")
+    (agents / "._analyst.md").write_bytes(b"\x00\x05\x16\x07")
+    assert R.copy_roles(tmp_path / "skill", tmp_path / "roles") == ["analyst.md"]
+    assert [p.name for p in (tmp_path / "roles").iterdir()] == ["analyst.md"]
+
+
 def test_unique_slugs_dedup_and_length():
     long = "Treinamento Workshop Ágil - Projeto Prisma-20260114 083045-Gravação"
     slugs = R.unique_slugs(["prazo_real_entregas", "Prazo Real Entregas", "prazo-real-entregas", long, long, "漢字", "!!!"])

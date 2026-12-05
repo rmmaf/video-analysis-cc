@@ -194,9 +194,11 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
        `num_speakers`: the form of step 4; `unsupported` → this machine cannot transcribe (the `detail`
        says why): the rename or a `.vtt` only. `video_not_found` → confirm the path (a `detail` that
        starts with `on macOS and Linux` is a `\` in the name of the file or of a folder: the person renames
-       it); `run_too_large` (more than 800 agents) → propose `--range` or `--max-batches`; invalid request
-       or option → fix the request; `invalid_usage` starting with `--skill:` → a command not written as in
-       this file: write it as here.
+       it); `permission_denied` → the path is right, and the system did not let the skill read the folder
+       (`folders`): tell the person which one and what the `detail` says to do (on macOS, allow the app in
+       System Settings and reopen it), without asking for the path again; `run_too_large` (more than 800
+       agents) → propose `--range` or `--max-batches`; invalid request or option → fix the request;
+       `invalid_usage` starting with `--skill:` → a command not written as in this file: write it as here.
      - `3` environment (ffmpeg, Python, numpy, Pillow; the transcription environment, when a video has no
        subtitles; with `webcam_timeline: on`, the DeepFace environment): offer `/video-analysis setup`.
      - `4` a video failed: say which one (`errors`; a `detail` that starts with `transcription:` is its

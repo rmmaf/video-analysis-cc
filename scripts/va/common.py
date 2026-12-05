@@ -38,6 +38,7 @@ __all__ = [
     "fmt_hms",
     "frame_filename",
     "frame_id",
+    "is_appledouble",
     "ms_to_s",
     "nfc_casefold",
     "parse_time",
@@ -383,6 +384,14 @@ def nfc_casefold(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
+def is_appledouble(name: str) -> bool:
+    """True for a file name that starts with "._": the AppleDouble file that macOS writes next to each file
+    it copies to a volume without extended attributes (exFAT, FAT, a network share). It holds metadata under
+    the name and the extension of the real file, and is never a video, subtitles or a role: folder listings
+    and wildcards leave it out."""
+    return name.startswith("._")
+
+
 # --- paths ---------------------------------------------------------------------------------
 
 class AmbiguousPathError(ValueError):
@@ -428,19 +437,25 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern), re.DOTALL)
 
 
-def _list_dir(folder: Path) -> list[str]:
+def _list_dir(folder: Path, denied: list[PermissionError] | None = None) -> list[str]:
     try:
         with os.scandir(folder) as entries:
             return [e.name for e in entries]
+    except PermissionError as exc:
+        if denied is not None:  # the folder is there and the system refuses to list it: not an empty folder
+            exc.filename = exc.filename or str(folder)
+            denied.append(exc)
+        return []
     except OSError:
         return []
 
 
-def _match_component(folder: Path, part: str) -> list[Path]:
-    names = _list_dir(folder)
+def _match_component(folder: Path, part: str, denied: list[PermissionError] | None = None) -> list[Path]:
+    names = _list_dir(folder, denied)
     if not names:
         return []
     if _has_glob(part):
+        names = [n for n in names if not is_appledouble(n)]  # a wildcard never selects the metadata files of macOS
         for key in _GLOB_KEYS:
             rx = _glob_regex(key(part))
             hits = [n for n in names if rx.fullmatch(key(n))]
@@ -486,17 +501,25 @@ def _stored_path(path: Path) -> Path:
     return path if stored.parts == path.parts else stored
 
 
-def resolve_unicode_paths(p: str | os.PathLike) -> list[Path]:
+def resolve_unicode_paths(p: str | os.PathLike, *, denied: list[PermissionError] | None = None) -> list[Path]:
     """All existing paths matching ``p`` (spec section 8, item 4), as absolute paths with the
-    names exactly as stored on disk (possibly NFD), sorted by NFC.casefold.
+    names exactly as stored on disk (possibly NFD), sorted by NFC.casefold (then by the name
+    itself, so that names that differ only in case keep one order).
 
     The literal path wins when it exists, with each component as its folder lists it (on macOS
     and Windows a path typed in another case exists too, and on macOS one typed in NFC for an NFD
     name; see ``_stored_name``). Otherwise each component is matched against the
     folder entries, trying: same NFC text, NFC.casefold, curly/straight quotes folded, runs
     of whitespace collapsed. A component containing "*" or "?" is a glob (used only because
-    the literal path is missing); "[" and "]" are always literal. Returns [] if nothing matches
+    the literal path is missing); "[" and "]" are always literal, and a glob never matches an
+    AppleDouble file of macOS (``is_appledouble``). Returns [] if nothing matches
     (also for an empty string, which would otherwise mean the current folder).
+
+    A folder that had to be listed and that the system refuses to list (no read permission, the
+    privacy protection of macOS) counts as an empty one. ``denied`` receives the PermissionError
+    (``filename``: the folder) of each such folder that ``p`` names, so that a caller can tell "nothing
+    matches" from "could not look". The folders that a wildcard selected are not reported: the system
+    folders at the root of a disk always refuse.
     """
     if not os.fspath(p).strip():
         return []
@@ -505,6 +528,7 @@ def resolve_unicode_paths(p: str | os.PathLike) -> list[Path]:
         return [_stored_path(Path(absolute))]
     path = Path(absolute)
     current = [Path(path.anchor)]
+    globbed = False  # after a wildcard, the folders are the ones it selected, not the ones ``p`` names
     for part in path.parts[1:]:
         found: list[Path] = []
         for folder in current:
@@ -512,11 +536,12 @@ def resolve_unicode_paths(p: str | os.PathLike) -> list[Path]:
             if not _has_glob(part) and os.path.lexists(literal):
                 found.append(folder / _stored_name(folder, part))
             else:
-                found.extend(_match_component(folder, part))
+                found.extend(_match_component(folder, part, None if globbed else denied))
         current = list(dict.fromkeys(found))
         if not current:
             return []
-    return sorted(current, key=lambda q: nfc_casefold(str(q)))
+        globbed = globbed or _has_glob(part)
+    return sorted(current, key=lambda q: (nfc_casefold(str(q)), str(q)))
 
 
 def resolve_unicode_path(p: str | os.PathLike) -> Path:

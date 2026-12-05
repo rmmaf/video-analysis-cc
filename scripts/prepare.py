@@ -80,7 +80,7 @@ DEFAULT_LANGUAGE = "pt-BR"
 
 EXIT = {
     "invalid_usage": 2, "invalid_request": 2, "missing_objective": 2, "invalid_option": 2,
-    "video_not_found": 2, "missing_vtt": 2, "run_not_found": 2, "inconsistent_run": 2,
+    "video_not_found": 2, "permission_denied": 2, "missing_vtt": 2, "run_not_found": 2, "inconsistent_run": 2,
     "run_too_large": 2,
     "missing_ffmpeg": 3, "missing_dependency": 3, "workspace_not_writable": 3, "incomplete_install": 3,
     "video_failed": 4,
@@ -102,6 +102,14 @@ SKILL_OPTIONS = {("--request", "--pedido"): True, ("--resume", "--retomar"): Tru
 RESUME_OPTIONS = {("--roles", "--papeis"): True, ("--max-batches", "--max-lotes"): True,
                   ("--parallel", "--paralelo"): True, ("--analyst-effort", "--esforco-analista"): True,
                   ("--curator-effort", "--esforco-curador"): True, ("--curation", "--curadoria"): True}
+_DENIED_HINT = {   # permission_denied, by "is this macOS?": what the person does about it
+    True: ("On macOS this is usually the privacy protection: an app reads the Desktop, Documents and Downloads "
+           "folders, iCloud Drive, external drives and network volumes only after the person allows it, in System "
+           "Settings → Privacy & Security → Files & Folders (or Full Disk Access), for the app that runs Claude Code "
+           "(the terminal, or the Claude app); then reopen that app. Or move the videos to a folder outside the "
+           "protected ones, such as a new folder in the home"),
+    False: "Give this user permission to open the folder and to list it, or move the videos to a folder that it can read",
+}
 
 
 class Fail(Exception):
@@ -110,6 +118,17 @@ class Fail(Exception):
     def __init__(self, code: str, detail: str, **extra):
         super().__init__(f"{code}: {detail}")
         self.code, self.detail, self.extra = code, detail, extra
+
+
+def permission_denied(refused: list[tuple[str, str]], macos: bool | None = None) -> Fail:
+    """The error for folders that the system refused to read, which is not "no video" nor "no subtitles": the
+    skill could not look. ``refused``: (folder, what the system said) each; ``macos`` forces the hint (tests)."""
+    said = dict(refused)   # each folder once, in the order they came
+    shown = "; ".join(f"{os.path.normpath(f)} (the system says: {why})" if why else os.path.normpath(f)
+                      for f, why in said.items())
+    hint = _DENIED_HINT[sys.platform == "darwin" if macos is None else macos]
+    return Fail("permission_denied", f"cannot read the folder{'s' if len(said) > 1 else ''} {shown}. {hint}",
+                folders=[as_posix(f) for f in said])
 
 
 class _Parser(argparse.ArgumentParser):
@@ -620,6 +639,9 @@ def discover_pairs(ctx: Ctx, args, entries: list[str]) -> list[dict]:
     if refused:   # macOS and Linux only: as_posix would write another path in every JSON
         raise Fail("video_not_found", _BACKSLASH.format(what="video", paths="; ".join(refused)) + "; the .vtt "
                    "subtitles need the same new name as the video", inputs=refused)
+    denied = [(p["path"], p["error"]) for p in problems if p["reason"] == "permission_denied"]
+    if denied:   # the folder is there and the system did not let it be read: neither "not found" nor "no video"
+        raise permission_denied(denied)
     if problems:
         detail = "; ".join(f"{p['input']} ({_REASONS.get(p['reason'], p['reason'])})" for p in problems)
         raise Fail("video_not_found", f"not found: {detail}. Check the path (in quotes, if it has spaces); "
@@ -636,7 +658,11 @@ def discover_pairs(ctx: Ctx, args, entries: list[str]) -> list[dict]:
         explicit = hits[0]
         if discover.has_backslash(explicit):
             raise Fail("missing_vtt", _BACKSLASH.format(what="subtitle file", paths=str(explicit)))
-    pairs, skipped, missing = discover.match_vtts(videos, explicit, skip_missing=args.skip_missing)
+    try:
+        pairs, skipped, missing = discover.match_vtts(videos, explicit, skip_missing=args.skip_missing)
+    except PermissionError as exc:
+        # the folder of a video cannot be listed, and its subtitles were not found by name: that is not "no subtitles"
+        raise permission_denied([(exc.filename, exc.strerror or str(exc))]) from None
     if skipped:
         ctx.warnings.append("no subtitles with the same name, skipped by --skip-missing: " + "; ".join(p.name for p in skipped))
     found = {str(v): vtt for v, vtt in pairs}

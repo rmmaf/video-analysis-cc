@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from . import EFFORT_LEVELS, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS, WORKSPACE_DIRS
-from .common import (as_posix, atomic_write_bytes, fmt_hms, ms_to_s, parse_time_ms, path_id, read_json,
+from .common import (as_posix, atomic_write_bytes, fmt_hms, is_appledouble, ms_to_s, parse_time_ms, path_id, read_json,
                      resolve_unicode_paths, slugify)
 
 __all__ = [
@@ -518,7 +518,8 @@ def copy_roles(skill_dir: str | os.PathLike, roles_dir: str | os.PathLike) -> li
     dst = Path(roles_dir)
     dst.mkdir(parents=True, exist_ok=True)
     names = []
-    for f in sorted(src.glob("*.md"), key=lambda p: p.name.lower()):
+    # the "._<name>.md" files that macOS leaves next to them on some disks are metadata, not roles
+    for f in sorted((p for p in src.glob("*.md") if not is_appledouble(p.name)), key=lambda p: p.name.lower()):
         target = dst / f.name
         data = f.read_bytes()
         try:
