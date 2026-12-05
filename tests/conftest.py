@@ -11,6 +11,8 @@
   real subtitles are in tests/local/; .gitignore covers both.
 - ``isolate_home(monkeypatch, user)``: the one way to give a test its own user folder (HOME, USERPROFILE
   and the variables that move the skill's folders).
+- With VA_STRICT_SKIPS=1 (the CI sets it), a skip whose reason tests/strict_skips.py does not declare
+  fails the run.
 """
 import sys
 
@@ -54,6 +56,10 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     for name, (option, env, what) in _MARKERS.items():
         config.addinivalue_line("markers", f"{name}: {what} (run with {option} or {env}=1)")
+    import strict_skips   # tests/, which pytest puts on sys.path for this file
+
+    if strict_skips.enabled():
+        config.pluginmanager.register(strict_skips.StrictSkips(), "va-strict-skips")
 
 
 def pytest_collection_modifyitems(config, items):

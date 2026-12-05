@@ -1,5 +1,6 @@
-# The pytest suite on Windows, macOS and Linux.
-# tests/harness.mjs (the workflow, with simulated agents) stays out: Node.js is not a requirement.
+# The pytest suite on Windows, macOS and Linux, and tests/harness.mjs (the workflow, with simulated agents).
+# VA_STRICT_SKIPS=1: a test that skips for a reason tests/strict_skips.py does not declare fails the run, so a
+# runner without ffmpeg, x264, Node.js, numpy or Pillow cannot pass for green.
 name: Tests
 
 on:
@@ -20,6 +21,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      VA_STRICT_SKIPS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +40,11 @@ jobs:
           - name: Ubuntu, Python 3.14
             os: ubuntu-latest
             python: "3.14"
+            numpy: numpy
+            pillow: Pillow
+          - name: Ubuntu, Python 3.11
+            os: ubuntu-latest
+            python: "3.11"
             numpy: numpy
             pillow: Pillow
           - name: Ubuntu, minimums (Python 3.10, Pillow 9.1, numpy 1.24)
@@ -104,8 +112,24 @@ jobs:
 
       - name: Run the tests
         if: matrix.python
-        run: python -B -m pytest -q
+        run: python -B -m pytest -q -rs
 
       - name: Run the tests (system Python)
         if: ${{ !matrix.python }}
-        run: python3 -B -m pytest -q
+        run: python3 -B -m pytest -q -rs
+
+  harness:
+    name: Workflow harness (Node.js 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Run the scenarios
+        run: |
+          node --version
+          node tests/harness.mjs

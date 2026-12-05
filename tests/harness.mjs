@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Tests of workflow/video-analysis.js without the Workflow tool (Node 24, no dependencies).
+// Tests of workflow/video-analysis.js without the Workflow tool (Node.js; the CI runs Node.js 22; no dependencies).
 //   node tests/harness.mjs                          runs all the scenarios; exit 0 only if all of them pass
 //   node tests/harness.mjs --dump-templates <md>    writes an example of each prompt template, to compare
 //                                                   with reference/without-workflow.md

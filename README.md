@@ -91,7 +91,7 @@ above 800, it refuses the run.
 | item | version | what for |
 |---|---|---|
 | Claude Code | with skills and the Workflow tool | without Workflow, the skill runs the same loop with the Agent tool ([`reference/without-workflow.md`](reference/without-workflow.md)) |
-| Python | 3.10 or newer (the CI runs 3.10, 3.12 and 3.14) | deterministic layer: `python` on Windows, `python3` on macOS and Linux |
+| Python | 3.10 or newer (the CI runs 3.10, 3.11, 3.12 and 3.14) | deterministic layer: `python` on Windows, `python3` on macOS and Linux |
 | ffmpeg and ffprobe | 5.1 or newer, on the PATH (tested on 8.1) | probing and frame extraction |
 | numpy | 1.24 or newer (the oldest the CI runs) | frame comparison |
 | Pillow | 9.1 or newer | images and contact sheets; the skill itself does not use OpenCV |
@@ -100,7 +100,7 @@ above 800, it refuses the run.
 | Hugging Face token (optional) | a free Read token, with the conditions of `pyannote/speaker-diarization-community-1` accepted | separating the speakers in the transcription |
 | DeepFace (optional) | 0.0.104, in its own Python environment (about 350 MB) | the webcam timeline; the setup creates it if you want it |
 | pytest | any recent version | only for the tests ([Tests](#tests) says how to install it) |
-| Node.js (optional) | 24 | only for `tests/harness.mjs`, which the CI does not run |
+| Node.js (optional) | 22 (the version the CI runs) | only for `tests/harness.mjs`, the workflow's tests |
 
 The verifier, `check_environment.py`, checks the versions of Python, ffmpeg and Pillow.
 
@@ -383,7 +383,7 @@ python3 -B -m pytest -q                  # unit tests and synthetic videos
 python3 -B -m pytest -q --run-real       # includes your own recordings (tests/fixtures.local.json)
 python3 -B -m pytest -q --run-slow       # includes the performance tests
 python3 tests/check_run.py <run_dir>     # checks a finished run
-node tests/harness.mjs                   # optional: the workflow, with simulated agents (Node.js 24)
+node tests/harness.mjs                   # optional: the workflow, with simulated agents (Node.js 22)
 ```
 
 - **pytest.** On Windows, `python -m pip install pytest`. On Linux, the system's package: `python3-pytest`
@@ -391,18 +391,26 @@ node tests/harness.mjs                   # optional: the workflow, with simulate
   virtual environment, a virtual environment that also sees Homebrew's numpy and Pillow:
   `python3 -m venv --system-site-packages ~/va-tests && ~/va-tests/bin/python -m pip install pytest`, and
   then `~/va-tests/bin/python -B -m pytest -q`.
-- **CI.** `.github/workflows/tests.yml` runs `python -B -m pytest -q` on every push to `main` and on
-  every pull request, in five jobs: Windows, macOS (Apple silicon) and Ubuntu
-  with Python 3.14; Ubuntu with the minimums (Python 3.10, Pillow 9.1 and numpy 1.24); and Ubuntu 24.04
-  with only its apt packages (`python3-numpy`, `python3-pil`, `python3-pytest`) and its own Python. The
-  badge at the top shows the result on `main`. The CI runs neither the harness nor the `--run-real` and
-  `--run-slow` tests.
+- **CI.** `.github/workflows/tests.yml` runs on every push to `main` and on every pull request. The
+  pytest suite (`python -B -m pytest -q -rs`) runs in six jobs: Windows, macOS (Apple silicon) and Ubuntu
+  with Python 3.14; Ubuntu with Python 3.11; Ubuntu with the minimums (Python 3.10, Pillow 9.1 and
+  numpy 1.24); and Ubuntu 24.04 with only its apt packages (`python3-numpy`, `python3-pil`,
+  `python3-pytest`) and its own Python 3.12. A seventh job runs `node tests/harness.mjs` with Node.js 22.
+  The badge at the top shows the result on `main`. The `--run-real` and `--run-slow` tests do not run in
+  the CI: they need recordings that are not in the repository, or take too long.
+- **Strict skips.** The CI sets `VA_STRICT_SKIPS=1`: a test that skips for a reason that
+  `tests/strict_skips.py` does not declare fails the run, and the end of the output lists it. The
+  declared reasons are the tests that run only on request (`--run-real`, `--run-slow`), the absent
+  recordings of `--run-real`, and the tests of another system. A runner without ffmpeg, x264, Node.js,
+  numpy or Pillow skips tests for other reasons, so it cannot pass for green. On your machine, without
+  the variable, a skip is only a skip.
 - `-B` and `pytest.ini` keep `__pycache__` and `.pytest_cache` out of the skill folder.
 - `--run-real` and `--run-slow` can also be turned on with `VA_RUN_REAL=1` and `VA_RUN_SLOW=1`.
 - The synthetic videos (`tests/synth.py`) are generated with Pillow and x264, with ground truth, and are
   cached in `va-synth-v<N>`, in the system's temporary folder (or in `VA_SYNTH_DIR`). Their tests are
-  skipped when ffmpeg has no libx264, as with Fedora's `ffmpeg-free`.
-- `harness.mjs` is optional and has no dependencies besides Node.js 24. It runs `workflow/video-analysis.js`
+  skipped when ffmpeg has no libx264, as with Fedora's `ffmpeg-free` (in the CI, that skip fails the run).
+- `harness.mjs` is optional and has no dependencies besides Node.js (the CI runs it on Node.js 22, and it
+  uses no npm package). It runs `workflow/video-analysis.js`
   with simulated agents: happy path, a batch that skips frames, failures, resume, several videos and the
   two role modes.
 - `check_run.py` checks the ledger, whether the prompts cite the batches without copying cues, whether
@@ -470,9 +478,11 @@ Symptoms, causes and fixes, including permissions, agents, Workflow and the setu
 On each system:
 
 - **Where it was tried.** The skill was developed and is used on Windows 11 (x64): the setup, the
-  analyses, the local transcription on a CPU and the webcam timeline ran there on real videos. On macOS
-  and Linux, the CI runs the test suite on every change (the badge at the top); a full analysis on those
-  systems is not recorded here yet.
+  analyses, the local transcription on a CPU and the webcam timeline ran there on real videos. The test
+  suite runs on Windows, macOS (Apple silicon) and Linux in the CI on every change (the badge at the top),
+  and on Linux it runs the deterministic part for real: `prepare.py` with the real stages on a synthetic
+  video, then `--resume`. A whole analysis with the agents, the setup and the local transcription are
+  recorded on Windows only.
 - **macOS.** Intel Macs have no local transcription: PyTorch 2.8, which WhisperX 3.8.6 needs, has no build
   for them. There, the setup ends with a `[WARN]` for the transcription, each video needs its `.vtt`, and
   the rest of the skill works. On Apple silicon, the transcription runs on the CPU: WhisperX's Whisper
@@ -554,6 +564,7 @@ video-analysis/
 ├── SKILL.md                 the skill's instructions for Claude Code
 ├── setup.md                 setup procedure
 ├── check_environment.py     checks Python, ffmpeg, agents, workflow, permissions, the transcription and the optional DeepFace
+├── verificar_ambiente.py    old name of check_environment.py, kept so that old instructions still work
 ├── agents/                  roles of the curator (Opus) and the analyst (Sonnet)
 ├── workflow/                video-analysis.js, the Workflow script
 ├── scripts/
@@ -567,6 +578,13 @@ video-analysis/
 │   └── va/                  extraction, deduplication, subtitles, alignment, batches, cache and runs
 ├── reference/               contracts, parameters, troubleshooting, the procedure without Workflow and the speaker-count prompt
 ├── docs/                    plan and specifications
-├── tests/                   pytest, synthetic videos, the optional workflow harness and test data
-└── .github/workflows/       tests.yml, the CI: pytest on Windows, macOS and Ubuntu
+├── tests/                   pytest, synthetic videos (synth.py), the workflow harness (harness.mjs),
+│   │                        the run checker (check_run.py) and strict_skips.py
+│   ├── data/                test data; vtt/ holds the synthetic subtitle snippets
+│   ├── fixtures.json        the format of fixtures.local.json, with made-up entries
+│   ├── fixtures.local.json  your own recordings (not in git)
+│   └── local/               excerpts of your own subtitles (not in git)
+├── pytest.ini               pytest settings: run from the skill folder
+├── LICENSE
+└── .github/workflows/       tests.yml, the CI: pytest on Windows, macOS and Ubuntu, and the harness
 ```
