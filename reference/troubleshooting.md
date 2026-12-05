@@ -425,7 +425,10 @@ Linux.
   Claude Code has not reread `settings.json` yet. `prepare.py` flags it with `env.permissions_ok: false`.
 - **What to do:** `/video-analysis setup` and, afterwards, a reopened Claude Code. If it continues with the
   rules written, it is the spelling. On Windows, both forms (`~/…` and `//c/…`) stay until the first
-  analysis shows which one works; on macOS and Linux, see the next entry.
+  analysis shows which one works; on macOS and Linux, see the next entry. A central folder that no rule
+  can name (a network path such as `\\server\share\…` on Windows, `/` itself on macOS and Linux) gets
+  none, and `--apply-permissions` says so (`no permission rule can name …`): point `VIDEO_ANALYSIS_HOME`
+  to a folder on a local disk.
 
 ### Permission rules on macOS and Linux
 

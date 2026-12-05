@@ -4,8 +4,9 @@ DL-13; plan, "Permissions and setup").
 - Runtime: Python >= 3.10, ffmpeg and ffprobe on PATH, numpy and Pillow importable.
 - Workspace: the central folder and its subfolders exist (created on demand) and accept writes.
 - Permissions: ``<claude home>/settings.json`` allow rules cover Read, Edit and Write for the
-  workspace. Accepted spellings: ``Tool(~/video-analysis/**)`` and ``Tool(//c/Users/x/video-analysis/**)``
-  (also an ancestor folder with ``/**``, or the bare tool name). An ``Edit`` rule also covers
+  workspace. Accepted spellings: ``Tool(~/video-analysis/**)`` and the absolute one, which is
+  ``Tool(//c/Users/x/video-analysis/**)`` on Windows and ``Tool(//data/video-analysis/**)`` on macOS and
+  Linux (also an ancestor folder with ``/**``, or the bare tool name). An ``Edit`` rule also covers
   ``Write`` (Claude Code applies Edit rules to every file-editing tool). A deny or ask rule that
   covers the workspace makes it not OK.
 - Agents: ``<claude home>/agents/<role>.md`` byte-identical to ``<skill>/agents/<role>.md``.
@@ -25,8 +26,9 @@ DL-13; plan, "Permissions and setup").
   Claude); ``install_transcription`` creates or repairs it and proves it with scripts/transcribe.py --check,
   which downloads the models.
 
-The Claude home is ``--claude-home`` / env ``VA_CLAUDE_HOME`` / ``%USERPROFILE%\\.claude``: tests must
-always point it somewhere else, so the real settings are never touched.
+The Claude home is ``--claude-home`` / env ``VA_CLAUDE_HOME`` / env ``CLAUDE_CONFIG_DIR`` (Claude Code's
+own variable) / ``~/.claude``: tests must always point it somewhere else, so the real settings are never
+touched.
 """
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -48,7 +51,8 @@ from . import TRANSCRIBE_DEFAULTS, WEBCAM_DEFAULTS, WHISPER_MODELS, WORKSPACE_DI
 from .common import as_posix, atomic_write_bytes
 
 __all__ = [
-    "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError", "AmbienteError",
+    "CLAUDE_CONFIG_ENV", "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError",
+    "AmbienteError",
     "agents_status", "claude_home", "deepface_env_dir", "deepface_python", "deepface_status", "install_agents",
     "install_deepface", "install_workflow", "merge_permissions",
     "module_status", "permissions_status", "python_status", "role_files", "runtime_problems",
@@ -59,6 +63,7 @@ __all__ = [
     "transcription_status", "whisperx_env_dir", "whisperx_python",
 ]
 
+CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"      # Claude Code's own: where it keeps settings.json, agents and workflows
 CLAUDE_HOME_ENV = "VA_CLAUDE_HOME"
 MIN_PYTHON = (3, 10)
 RULE_TOOLS = ("Read", "Edit", "Write")       # order of the 6 rules in the plan
@@ -77,12 +82,16 @@ AmbienteError = SetupError  # the name of before the rename, kept for scripts th
 # --- homes ----------------------------------------------------------------------------------------
 
 def user_home() -> Path:
-    return Path(os.path.abspath(os.environ.get("USERPROFILE") or os.path.expanduser("~")))
+    """The user's folder, the ``~`` of Claude Code's rules: HOME on macOS and Linux, %USERPROFILE% on Windows.
+    A USERPROFILE on macOS or Linux (WSL can export the one of Windows) does not count."""
+    return Path(os.path.abspath(os.path.expanduser("~")))
 
 
 def claude_home(override: str | os.PathLike | None = None) -> Path:
-    """``override`` (--claude-home) > env VA_CLAUDE_HOME > %USERPROFILE%\\.claude."""
-    for value in (os.fspath(override) if override is not None else "", os.environ.get(CLAUDE_HOME_ENV, "")):
+    """``override`` (--claude-home) > env VA_CLAUDE_HOME > env CLAUDE_CONFIG_DIR (where Claude Code itself
+    reads its settings, agents and workflows when it is set) > ~/.claude."""
+    for value in (os.fspath(override) if override is not None else "", os.environ.get(CLAUDE_HOME_ENV, ""),
+                  os.environ.get(CLAUDE_CONFIG_ENV, "")):
         value = value.strip().strip('"').strip()
         if value:
             return Path(os.path.abspath(os.path.expanduser(value)))
@@ -171,24 +180,42 @@ def workspace_status(home: str | os.PathLike, create: bool = True) -> dict:
 
 # --- permission rules -------------------------------------------------------------------------------
 
+# the path rules of this system (ntpath on Windows, posixpath on macOS and Linux); the tests swap it to
+# check the other system's rules
+_ospath = os.path
+
+
+def _posix() -> bool:
+    return _ospath.sep == "/"
+
+
 def _norm(p: str) -> str:
     """Comparable form: forward slashes, no trailing slash, case-folded (Windows paths)."""
     s = p.replace("\\", "/").rstrip("/")
-    return s.casefold() if os.name == "nt" or re.match(r"^[A-Za-z]:", s) else s
+    return s if _posix() else s.casefold()
 
 
 def workspace_rules(home: str | os.PathLike, uhome: str | os.PathLike | None = None) -> list[str]:
     """The allow rules for the workspace, derived from its real path: ``Tool(~/<rel>/**)`` when it
-    is under the user's home, and ``Tool(//<drive>/<path>/**)``. For C:\\Users\\<user>\\video-analysis
-    these are exactly the 6 rules of the plan."""
-    ws = Path(os.path.abspath(home))
-    uh = Path(os.path.abspath(uhome)) if uhome is not None else user_home()
+    is under the user's home, and ``Tool(//<drive>/<path>/**)`` on Windows. For C:\\Users\\<user>\\video-analysis
+    these are exactly the 6 rules of the plan. On macOS and Linux, a workspace outside the home (an external
+    disk: /Volumes/SSD/video-analysis) gets Claude Code's absolute spelling, ``Tool(//Volumes/SSD/video-analysis/**)``
+    (with a single slash it would be relative to the settings file). Empty when no rule can name the folder: a
+    network path on Windows, ``/`` itself on macOS and Linux."""
+    ws = _ospath.abspath(os.fspath(home))
+    uh = _ospath.abspath(os.fspath(uhome)) if uhome is not None else str(user_home())
     rules = []
-    ws_n, uh_n = _norm(str(ws)), _norm(str(uh))
-    if ws_n.startswith(uh_n + "/"):
-        rel = str(ws).replace("\\", "/")[len(str(uh).replace("\\", "/").rstrip("/")) + 1:]
+    ws_n, uh_n = _norm(ws), _norm(uh)
+    under_home = ws_n.startswith(uh_n + "/")
+    if under_home:
+        rel = ws.replace("\\", "/")[len(uh.replace("\\", "/").rstrip("/")) + 1:]
         rules += [f"{t}(~/{rel}/**)" for t in RULE_TOOLS]
-    drive, rest = os.path.splitdrive(str(ws))
+    if _posix():
+        path = ws.strip("/")
+        if path and not under_home:
+            rules += [f"{t}(//{path}/**)" for t in RULE_TOOLS]
+        return rules
+    drive, rest = _ospath.splitdrive(ws)
     if re.fullmatch(r"[A-Za-z]:", drive):
         path = rest.replace("\\", "/").strip("/")
         rules += [f"{t}(//{drive[0].lower()}/{path}/**)" for t in RULE_TOOLS]
@@ -201,21 +228,25 @@ _RULE_RE = re.compile(r"^\s*([A-Za-z][\w-]*)\s*(?:\((.*)\))?\s*$", re.DOTALL)
 def _rule_base(pattern: str, uhome: Path, settings_dir: Path) -> str | None:
     """Absolute, comparable base of a ``…/**`` path pattern; None when it is not one.
 
-    Claude Code's spellings only: ``~/…`` (user home), ``//c/…`` (absolute, Windows drive as a
-    folder) and ``/…`` (relative to the settings file). ``C:/…`` or ``//C:/…`` would be read as
-    relative paths by Claude Code, so they do not count."""
+    Claude Code's spellings only: ``~/…`` (user home), ``//…`` (absolute: ``//c/…`` on Windows, the drive
+    as a folder; on macOS and Linux, ``//data/…`` is ``/data/…``) and ``/…`` (relative to the settings file:
+    ``/**`` is the Claude folder, not the home). ``C:/…`` or ``//C:/…`` would be read as relative paths by
+    Claude Code, so they do not count."""
     p = pattern.strip()
     if "\\" in p or not p.endswith("/**"):
         return None
+    absolute = p.startswith("//")   # asked before the cut: "//**" is the root of the disk
     p = p[:-3]
-    if p in ("~", "") or p.startswith("~/"):
+    if p == "~" or p.startswith("~/"):
         base = str(uhome).replace("\\", "/").rstrip("/") + p[1:]
-    elif p.startswith("//"):
+    elif absolute and _posix():
+        base = "/" + p.lstrip("/")
+    elif absolute:
         m = re.match(r"^//([A-Za-z])(?=/|$)", p)
         if not m:
             return None
         base = f"{m.group(1)}:{p[m.end():] or '/'}"
-    elif p.startswith("/"):
+    elif p == "" or p.startswith("/"):
         base = str(settings_dir).replace("\\", "/").rstrip("/") + p  # relative to the settings file
     else:
         return None  # project-relative pattern: says nothing about the workspace
@@ -262,9 +293,10 @@ def permissions_status(workspace: str | os.PathLike, chome: str | os.PathLike | 
                        uhome: str | os.PathLike | None = None) -> dict:
     """Do the user settings allow Read, Edit and Write on the workspace without prompting?"""
     ch = Path(chome) if chome is not None else claude_home()
-    uh = Path(os.path.abspath(uhome)) if uhome is not None else user_home()
+    uh = Path(_ospath.abspath(os.fspath(uhome))) if uhome is not None else user_home()
     path = ch / "settings.json"
-    ws_n = _norm(os.path.abspath(workspace))
+    ws = _ospath.abspath(os.fspath(workspace))
+    ws_n = _norm(ws)
     out = {"id": "permissions", "ok": False, "settings_path": as_posix(path), "covered": dict.fromkeys(RULE_TOOLS),
            "missing": list(RULE_TOOLS), "blocked": [], "notes": [], "detail": ""}
     data, err = _load_settings(path)
@@ -288,11 +320,11 @@ def permissions_status(workspace: str | os.PathLike, chome: str | os.PathLike | 
     out["missing"] = [t for t in RULE_TOOLS if out["covered"][t] is None]
     out["ok"] = not out["missing"] and not out["blocked"]
     if out["ok"]:
-        out["detail"] = "Read, Edit and Write allowed for " + as_posix(os.path.abspath(workspace))
+        out["detail"] = "Read, Edit and Write allowed for " + as_posix(ws)
     elif out["blocked"]:
         out["detail"] = "rule that blocks the central folder: " + "; ".join(out["blocked"])
     else:
-        out["detail"] = f"missing rules {', '.join(out['missing'])} for {as_posix(os.path.abspath(workspace))} in {as_posix(path)}"
+        out["detail"] = f"missing rules {', '.join(out['missing'])} for {as_posix(ws)} in {as_posix(path)}"
     return out
 
 
@@ -305,10 +337,23 @@ def _indent_of(text: str) -> int | str:
     return 2
 
 
+def _keep_mode(path: Path, mode: int) -> None:
+    """Give a file this module has just written the permission bits of the original. It was made for the
+    owner only, so a disk that refuses the change (some network and external ones) leaves it closed to the
+    other users, and the merge goes on."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def merge_permissions(settings_path: str | os.PathLike, rules: list[str], now: float | None = None) -> dict:
     """Add the missing ``rules`` to ``permissions.allow``, keeping every other key and the existing
     rules as they are. Idempotent: nothing is written (and no backup made) when all are present.
-    Before writing an existing file, copies it to ``settings.json.bak-YYYYMMDD-HHMMSS``.
+    Before writing an existing file, copies it to ``settings.json.bak-YYYYMMDD-HHMMSS``. A settings.json
+    that is a symbolic link (kept in a dotfiles repository) stays one: the rules go into the file it points
+    to, and the backup stays next to the link. The backup and the new file keep the permission bits of the
+    original (a 0600 file may hold tokens).
     Raises SetupError (and writes nothing) when the file is not a valid JSON object."""
     path = Path(settings_path)
     raw = None
@@ -334,18 +379,24 @@ def merge_permissions(settings_path: str | os.PathLike, rules: list[str], now: f
     if not added:
         return {"changed": False, "added": [], "backup": None, "path": as_posix(path)}
     allow.extend(added)
-    backup = None
+    backup, mode = None, None
     if raw is not None:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() if now is None else now))
         candidate = path.with_name(f"{path.name}.bak-{stamp}")
         n = 2
         while candidate.exists():
             candidate = path.with_name(f"{path.name}.bak-{stamp}-{n}")
             n += 1
-        candidate.write_bytes(raw)
+        atomic_write_bytes(candidate, raw)   # made for the owner only, then opened as far as the original
+        _keep_mode(candidate, mode)
         backup = as_posix(candidate)
     out_text = json.dumps(data, ensure_ascii=False, indent=indent) + ("\n" if final_nl else "")
-    atomic_write_bytes(path, out_text.encode("utf-8"))
+    # replacing the link itself would leave the file it points to out of date
+    target = Path(os.path.realpath(path)) if path.is_symlink() else path
+    atomic_write_bytes(target, out_text.encode("utf-8"))
+    if mode is not None:
+        _keep_mode(target, mode)
     return {"changed": True, "added": added, "backup": backup, "path": as_posix(path)}
 
 

@@ -1,8 +1,8 @@
 """check_environment.py (skill root): [OK]/[MISSING]/[WARN], --json, exit 0/1, --install-agents (roles
 and the saved workflow) and --apply-permissions; the old names (verificar_ambiente.py, --install-agents,
 --apply-permissions) still work. Always against a temporary Claude home (--claude-home /
-VA_CLAUDE_HOME) and a temporary USERPROFILE: the real %USERPROFILE%\\.claude is never touched (checked
-below)."""
+VA_CLAUDE_HOME) and a temporary user folder (conftest's isolate_home): the real Claude Code folder is never
+touched (checked below)."""
 import importlib.util
 import json
 import os
@@ -12,11 +12,14 @@ from pathlib import Path
 
 import pytest
 
+from conftest import isolate_home
 from va import environment
 
 SKILL = Path(__file__).resolve().parent.parent
 WORKFLOW_SRC = SKILL / "workflow" / "video-analysis.js"
-REAL_SETTINGS = Path(os.path.expanduser("~")) / ".claude" / "settings.json"
+# read before any test moves the homes: the folder the skill would write to on this machine (~/.claude, or
+# the one in CLAUDE_CONFIG_DIR)
+REAL_SETTINGS = environment.claude_home() / "settings.json"
 
 
 def _load_cli():
@@ -107,7 +110,7 @@ def sandbox(tmp_path, monkeypatch):
     user = tmp_path / "user"
     chome, home = user / ".claude", user / "video-analysis"
     chome.mkdir(parents=True)
-    monkeypatch.setenv("USERPROFILE", str(user))
+    isolate_home(monkeypatch, user)
     monkeypatch.setenv("VA_CLAUDE_HOME", str(chome))
     monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(home))
     monkeypatch.delenv("VA_WHISPERX_ENV", raising=False)
@@ -133,6 +136,15 @@ def item_of(data: dict, ident: str) -> dict:
 
 def line_of(out: str, ident: str) -> str:
     return next(l for l in out.splitlines() if l.startswith("[") and l.split("]", 1)[1].split()[0] == ident)
+
+
+def absolute_rules(folder: Path) -> list[str]:
+    """The rules for ``folder`` in Claude Code's absolute spelling on this system: //c/Users/x/** on Windows,
+    //data/x/** on macOS and Linux."""
+    path = folder.as_posix()
+    if os.name == "nt":
+        path = path[0].lower() + path[2:]                                      # C:/Users/x -> c/Users/x
+    return [f"{tool}(//{path.lstrip('/')}/**)" for tool in environment.RULE_TOOLS]
 
 
 def test_not_ready_without_permissions(sandbox, tools_ok, capsys):
@@ -287,6 +299,46 @@ def test_bad_settings_json_is_not_overwritten(sandbox, tools_ok, capsys):
     assert (chome / "settings.json").read_text(encoding="utf-8") == "{quebrado"
 
 
+def test_apply_permissions_outside_the_home(sandbox, tools_ok, capsys, monkeypatch, tmp_path):
+    """A central folder on another disk (VIDEO_ANALYSIS_HOME). On macOS and Linux no rule was written for it
+    and the action still said [OK], so the setup could never end."""
+    user, chome, home = sandbox
+    outside = tmp_path / "disco" / "video-analysis"
+    monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(outside))
+    code, out = run(capsys, "--apply-permissions", "--install-agents")
+    assert code == 0 and out.splitlines()[-1] == "Ready.", out
+    action = line_of(out, "apply-permissions")
+    assert action.startswith("[OK]") and "3 rule(s) added" in action and "(new file)" in action
+    data = json.loads((chome / "settings.json").read_text(encoding="utf-8"))
+    assert data == {"permissions": {"allow": absolute_rules(outside)}}
+    assert line_of(out, "permissions").startswith("[OK]")
+    code, out = run(capsys, "--apply-permissions", "--json")                  # and the check reads them back
+    data = json.loads(out)
+    assert code == 0 and data["actions"][0]["added"] == [] and data["actions"][0]["rules"] == absolute_rules(outside)
+    assert item_of(data, "permissions")["covered"]["Read"] == absolute_rules(outside)[0]
+
+
+def test_apply_permissions_without_a_rule_is_missing(sandbox, tools_ok, capsys, monkeypatch):
+    """A folder no rule can name (a network path on Windows, the root of the disk): merging nothing must not
+    read as "the rules were already in"."""
+    user, chome, home = sandbox
+    monkeypatch.setattr(environment, "workspace_rules", lambda *a, **k: [])
+    code, out = run(capsys, "--apply-permissions", "--install-agents")
+    action = line_of(out, "apply-permissions")
+    assert code == 1 and action.startswith("[MISSING]") and "already" not in action
+    assert f"no permission rule can name {home.as_posix()}" in action and "VIDEO_ANALYSIS_HOME" in action
+    assert action.endswith("-> setup.md, step 5 (permissions)") and not (chome / "settings.json").exists()
+    perm = line_of(out, "permissions")
+    assert perm.startswith("[MISSING]") and "--apply-permissions merges" not in perm
+    # rules written by hand already cover it (here, the bare tool names): nothing to add, and no error
+    (chome / "settings.json").write_text('{"permissions": {"allow": ["Read", "Edit"]}}', encoding="utf-8")
+    code, out = run(capsys, "--apply-permissions", "--install-agents")
+    action = line_of(out, "apply-permissions")
+    assert code == 0 and action.startswith("[OK]") and "nothing to add" in action
+    assert (chome / "settings.json").read_text(encoding="utf-8") == '{"permissions": {"allow": ["Read", "Edit"]}}'
+    assert not list(chome.glob("settings.json.bak-*"))
+
+
 def test_claude_home_flag_wins_over_env(sandbox, tools_ok, capsys, tmp_path):
     other = tmp_path / "outro-claude"
     code, out = run(capsys, "--claude-home", other, "--install-agents", "--json")
@@ -295,6 +347,28 @@ def test_claude_home_flag_wins_over_env(sandbox, tools_ok, capsys, tmp_path):
     assert (other / "workflows" / "video-analysis.js").read_bytes() == WORKFLOW_SRC.read_bytes()
     assert item_of(data, "workflow")["path"] == (other / "workflows" / "video-analysis.js").as_posix()
     assert not (sandbox[1] / "agents").exists() and not (sandbox[1] / "workflows").exists()
+
+
+def test_claude_config_dir_moves_the_claude_home(sandbox, tools_ok, capsys, monkeypatch, tmp_path):
+    """CLAUDE_CONFIG_DIR is where Claude Code reads its settings, agents and workflows: the setup must write
+    there, not to ~/.claude. VA_CLAUDE_HOME and --claude-home still come first."""
+    user, chome, home = sandbox
+    config = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    code, out = run(capsys, "--paths")
+    assert json.loads(out)["claude_home"] == chome.as_posix()                # VA_CLAUDE_HOME, set by the sandbox
+    monkeypatch.delenv("VA_CLAUDE_HOME")
+    code, out = run(capsys, "--paths")
+    assert json.loads(out) == {"home": home.as_posix(), "claude_home": config.as_posix()}
+    code, out = run(capsys, "--paths", "--claude-home", tmp_path / "outro")
+    assert json.loads(out)["claude_home"] == (tmp_path / "outro").as_posix()
+    code, out = run(capsys, "--install-agents", "--apply-permissions")
+    assert code == 0 and out.splitlines()[-1] == "Ready.", out
+    data = json.loads((config / "settings.json").read_text(encoding="utf-8"))
+    assert data["permissions"]["allow"] == environment.workspace_rules(home)
+    assert len(list((config / "agents").glob("*.md"))) == 2
+    assert (config / "workflows" / "video-analysis.js").read_bytes() == WORKFLOW_SRC.read_bytes()
+    assert sorted(p.name for p in user.iterdir()) == [".claude", "video-analysis"] and not list(chome.iterdir())
 
 
 def test_subprocess_with_env_override(sandbox, tmp_path):

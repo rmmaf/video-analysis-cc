@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 import prepare
+from conftest import isolate_home
 from va import environment, cache, contracts, transcript
 from va.common import as_posix, read_json, write_json
 
@@ -199,7 +200,7 @@ def sb(tmp_path, monkeypatch):
     """Sandbox: isolated workspace and Claude home, fake stages, environment checks stubbed."""
     user = tmp_path / "user"
     home, chome = user / "video-analysis", user / ".claude"
-    monkeypatch.setenv("USERPROFILE", str(user))
+    isolate_home(monkeypatch, user)
     monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(home))
     monkeypatch.setenv("VA_CLAUDE_HOME", str(chome))
     monkeypatch.delenv("VA_WHISPERX_ENV", raising=False)   # no transcription environment, unless a test sets one up

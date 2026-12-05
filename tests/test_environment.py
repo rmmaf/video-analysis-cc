@@ -2,13 +2,17 @@
 runtime checks.
 Everything runs against temporary homes: the real ~/.claude is never read or written here."""
 import json
+import ntpath
 import os
+import posixpath
 import re
+import stat
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
+from conftest import isolate_home
 from va import environment as A
 from va.common import as_posix
 
@@ -23,9 +27,31 @@ def homes(tmp_path, monkeypatch):
     user = tmp_path / "user"
     chome, ws = user / ".claude", user / "video-analysis"
     chome.mkdir(parents=True)
-    monkeypatch.setenv("USERPROFILE", str(user))
+    isolate_home(monkeypatch, user)
     monkeypatch.setenv(A.CLAUDE_HOME_ENV, str(chome))
     return user, chome, ws
+
+
+# The rules of each system, checked on any system: va.environment reads paths through ``_ospath``, so ntpath
+# gives the rules of Windows on Linux, and posixpath those of macOS and Linux on Windows. The user's folder
+# and the central folder are made up; only settings.json is a real file.
+
+@pytest.fixture
+def windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "_ospath", ntpath)
+    chome = tmp_path / "claude"
+    chome.mkdir()
+    user = PureWindowsPath(r"C:\Users\joana")
+    return user, chome, user / "video-analysis"
+
+
+@pytest.fixture
+def posix(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "_ospath", posixpath)
+    chome = tmp_path / "claude"
+    chome.mkdir()
+    user = PurePosixPath("/home/joana")
+    return user, chome, user / "video-analysis"
 
 
 def settings(chome: Path, allow=None, deny=None, ask=None, extra=None):
@@ -40,32 +66,97 @@ def settings(chome: Path, allow=None, deny=None, ask=None, extra=None):
     (chome / "settings.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def slash_form(p: Path) -> str:
-    drive, rest = os.path.splitdrive(str(p))
-    return f"//{drive[0].lower()}/{rest.replace(os.sep, '/').strip('/')}"
+def slash_form(p) -> str:
+    """Claude Code's absolute spelling: //c/Users/x for C:\\Users\\x, //home/x for /home/x."""
+    drive, rest = ntpath.splitdrive(str(p))
+    rest = rest.replace("\\", "/").strip("/")
+    return f"//{drive[0].lower()}/{rest}" if drive else f"//{rest}"
 
 
 # --- homes --------------------------------------------------------------------------------------
 
 def test_claude_home_precedence(tmp_path, monkeypatch):
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "u"))
-    monkeypatch.delenv(A.CLAUDE_HOME_ENV, raising=False)
+    """--claude-home > VA_CLAUDE_HOME > CLAUDE_CONFIG_DIR, where Claude Code itself looks when it is set >
+    ~/.claude."""
+    isolate_home(monkeypatch, tmp_path / "u")
     assert A.claude_home() == tmp_path / "u" / ".claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    assert A.claude_home() == tmp_path / "config"
     monkeypatch.setenv(A.CLAUDE_HOME_ENV, f'"{tmp_path / "env"}"')
     assert A.claude_home() == tmp_path / "env"
     assert A.claude_home(tmp_path / "cli") == tmp_path / "cli"
     assert A.claude_home("  ") == tmp_path / "env"
+    monkeypatch.setenv(A.CLAUDE_HOME_ENV, " ")                        # a blank variable does not count
+    assert A.claude_home() == tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
+    assert A.claude_home() == tmp_path / "u" / ".claude"
+
+
+def test_user_home_is_the_one_of_the_system(tmp_path, monkeypatch):
+    """Claude Code's ``~``: HOME on macOS and Linux, where a USERPROFILE (WSL can export the one of Windows)
+    must not move the skill's folders; %USERPROFILE% on Windows, where a HOME (Git Bash sets one) must not."""
+    user = isolate_home(monkeypatch, tmp_path / "user")
+    monkeypatch.setenv("HOME" if os.name == "nt" else "USERPROFILE", str(tmp_path / "outro"))
+    for name in (A.WHISPERX_ENV, A.DEEPFACE_ENV):
+        monkeypatch.delenv(name, raising=False)
+    assert A.user_home() == user and A.claude_home() == user / ".claude"
+    assert A.whisperx_env_dir() == user / "whisperx-env" and A.deepface_env_dir() == user / "deepface-env"
+    assert A.workspace_rules(user / "video-analysis")[:3] == PLAN_RULES[:3]
 
 
 # --- rules ---------------------------------------------------------------------------------------
 
-def test_workspace_rules_for_the_plan_path():
+def test_workspace_rules_for_the_plan_path(windows):
     assert A.workspace_rules(r"C:\Users\joana\video-analysis", r"C:\Users\joana") == PLAN_RULES
 
 
-def test_workspace_rules_outside_home(tmp_path):
+def test_workspace_rules_outside_home(windows):
+    user, chome, ws = windows
     rules = A.workspace_rules(r"D:\dados\va", r"C:\Users\joana")
     assert rules == ["Read(//d/dados/va/**)", "Edit(//d/dados/va/**)", "Write(//d/dados/va/**)"]
+    settings(chome, allow=rules)
+    assert A.permissions_status(r"D:\dados\va", chome, user)["ok"]
+    assert A.workspace_rules(r"\\server\share\va", user) == []        # no rule can name a network path
+
+
+def test_workspace_rules_on_macos_and_linux(posix):
+    user, chome, ws = posix
+    assert A.workspace_rules(ws, user) == PLAN_RULES[:3]              # under the home: one spelling
+    assert A.workspace_rules("/Volumes/SSD/video-analysis", user) == [
+        "Read(//Volumes/SSD/video-analysis/**)", "Edit(//Volumes/SSD/video-analysis/**)",
+        "Write(//Volumes/SSD/video-analysis/**)"]
+    assert A.workspace_rules("/home/joana-2/va", user) == [           # a neighbour of the home is outside it
+        "Read(//home/joana-2/va/**)", "Edit(//home/joana-2/va/**)", "Write(//home/joana-2/va/**)"]
+    assert A.workspace_rules("/", user) == []                         # never the whole disk
+
+
+def test_permissions_outside_home_on_macos_and_linux(posix):
+    """An external disk: the rules workspace_rules gives are the ones permissions_status accepts."""
+    user, chome, ws = posix
+    outside = "/Volumes/SSD/video-analysis"
+    settings(chome, allow=A.workspace_rules(outside, user))
+    st = A.permissions_status(outside, chome, user)
+    assert st["ok"] and st["covered"]["Read"] == "Read(//Volumes/SSD/video-analysis/**)"
+    assert st["detail"] == "Read, Edit and Write allowed for /Volumes/SSD/video-analysis"
+    # the rules of the home do not reach it, and with one slash the path is not absolute
+    settings(chome, allow=A.workspace_rules(ws, user) + ["Read(~/**)", "Edit(/Volumes/SSD/video-analysis/**)"])
+    assert A.permissions_status(outside, chome, user)["missing"] == ["Read", "Edit", "Write"]
+    settings(chome, allow=["Read(//Volumes/**)", "Edit(//Volumes/SSD/**)"], deny=["Edit(//Volumes/SSD/video-analysis/**)"])
+    st = A.permissions_status(outside, chome, user)
+    assert st["covered"]["Read"] == "Read(//Volumes/**)" and st["missing"] == []
+    assert st["blocked"] == ["deny: Edit(//Volumes/SSD/video-analysis/**)"]
+    settings(chome, allow=["Read(//d/va/**)", "Edit(//d/va/**)"])
+    assert A.permissions_status("/d/va", chome, user)["ok"]           # a folder named d, not the drive D:
+
+
+def test_rules_outside_home_are_accepted_on_this_system(homes, tmp_path):
+    """The same round trip with real folders and the path rules of the system that runs the tests."""
+    user, chome, ws = homes
+    outside = tmp_path / "disco" / "va"
+    rules = A.workspace_rules(outside)
+    assert rules == [f"{t}({slash_form(outside)}/**)" for t in A.RULE_TOOLS]
+    settings(chome, allow=rules)
+    assert A.permissions_status(outside, chome)["ok"] and not A.permissions_status(ws, chome)["ok"]
 
 
 def test_permissions_plan_rules_cover(homes):
@@ -90,12 +181,41 @@ def test_permissions_plan_rules_cover(homes):
     (lambda ws: [f"Read(~/outra/**)", "Edit(src/**)", "Bash(git *)"], False, ["Read", "Edit", "Write"]),
     (lambda ws: [f"Read(~/{ws.name[:5]}*/**)", f"Edit(~/{ws.name}/**)"], True, []),               # glob in the base
     (lambda ws: [], False, ["Read", "Edit", "Write"]),
+    (lambda ws: ["Read(/**)", "Edit(/**)"], False, ["Read", "Edit", "Write"]),                     # the Claude folder, not the home
 ])
-def test_permissions_coverage_variants(homes, make_allow, ok, missing):
-    user, chome, ws = homes
+def test_permissions_coverage_variants(windows, make_allow, ok, missing):
+    user, chome, ws = windows
     settings(chome, allow=make_allow(ws))
-    st = A.permissions_status(ws, chome)
+    st = A.permissions_status(ws, chome, user)
     assert st["ok"] is ok and st["missing"] == missing, st
+
+
+@pytest.mark.parametrize("make_allow, ok, missing", [
+    (lambda ws: [f"Read(~/{ws.name}/**)", f"Edit(~/{ws.name}/**)", f"Write(~/{ws.name}/**)"], True, []),
+    (lambda ws: [f"Read({slash_form(ws)}/**)", f"Edit({slash_form(ws)}/**)"], True, []),         # //home/…: absolute
+    (lambda ws: [f"Read({slash_form(ws).upper()}/**)", f"Edit({slash_form(ws)}/**)"], False, ["Read"]),   # the case counts
+    (lambda ws: [f"Read({ws}/**)", f"Edit({ws}/**)"], False, ["Read", "Edit", "Write"]),         # /home/…: relative
+    (lambda ws: ["Read(/**)", "Edit(/**)"], False, ["Read", "Edit", "Write"]),                     # the Claude folder, not the home
+    (lambda ws: ["Read(~/**)", f"Edit({slash_form(ws.parent)}/**)"], True, []),                    # ancestor folders
+    (lambda ws: ["Read(//**)", "Edit(//**)"], True, []),                                           # up to the root of the disk
+    (lambda ws: [f"Read(//c{ws}/**)", f"Edit(//c{ws}/**)"], False, ["Read", "Edit", "Write"]),   # /c/home/…: no drives
+])
+def test_permissions_coverage_variants_on_macos_and_linux(posix, make_allow, ok, missing):
+    user, chome, ws = posix
+    settings(chome, allow=make_allow(ws))
+    st = A.permissions_status(ws, chome, user)
+    assert st["ok"] is ok and st["missing"] == missing, st
+
+
+def test_single_slash_rules_are_relative_to_the_settings_file(homes):
+    """With one slash a path starts at the folder of settings.json: Read(/**) in the user settings used to
+    count as the whole user's home."""
+    user, chome, ws = homes
+    settings(chome, allow=["Read(/**)", "Edit(/**)"])
+    assert A.permissions_status(ws, chome)["missing"] == ["Read", "Edit", "Write"]
+    settings(chome, allow=["Read(/projetos/**)", "Edit(/projetos/**)"])
+    assert A.permissions_status(chome / "projetos" / "va", chome)["ok"]
+    assert A.permissions_status(user / "projetos" / "va", chome)["missing"] == ["Read", "Edit", "Write"]
 
 
 def test_permissions_deny_and_ask_block(homes):
@@ -125,7 +245,7 @@ def test_permissions_missing_or_bad_settings(homes):
 def test_permissions_default_claude_home_from_env(homes):
     user, chome, ws = homes
     settings(chome, allow=A.workspace_rules(ws))
-    assert A.permissions_status(ws)["ok"]                            # VA_CLAUDE_HOME / USERPROFILE of the sandbox
+    assert A.permissions_status(ws)["ok"]                            # VA_CLAUDE_HOME and the user folder of the sandbox
 
 
 # --- merge -----------------------------------------------------------------------------------------
@@ -183,6 +303,67 @@ def test_merge_permissions_refuses_bad_files(homes, content):
     with pytest.raises(A.SetupError):
         A.merge_permissions(path, PLAN_RULES)
     assert path.read_text(encoding="utf-8") == content and not list(chome.glob("settings.json.bak-*"))
+
+
+POSIX_FILES = pytest.mark.skipif(os.name == "nt", reason="Windows asks for a privilege to create symbolic links, "
+                                                         "and its files have no permission bits")
+
+
+@POSIX_FILES
+def test_merge_permissions_writes_through_a_symbolic_link(homes, tmp_path):
+    """A settings.json kept in a dotfiles repository: the link stays, and the file it points to gets the
+    rules. Replacing the link would leave the repository's copy behind."""
+    user, chome, ws = homes
+    real = tmp_path / "configs-git" / "claude-code" / "settings.json"
+    real.parent.mkdir(parents=True)
+    real.write_text('{"permissions": {"allow": ["Bash(git status)"]}}\n', encoding="utf-8")
+    before = real.read_bytes()
+    link = chome / "settings.json"
+    link.symlink_to(os.path.relpath(real, chome))                    # relative, as stow makes them
+    rules = A.workspace_rules(ws)
+    r = A.merge_permissions(link, rules, now=1_700_000_000)
+    assert r["changed"] and r["path"] == as_posix(link)
+    assert link.is_symlink() and os.readlink(link) == os.path.relpath(real, chome)
+    assert json.loads(real.read_text(encoding="utf-8"))["permissions"]["allow"] == ["Bash(git status)", *rules]
+    assert A.permissions_status(ws, chome)["ok"]
+    backups = list(chome.glob("settings.json.bak-*"))                 # the backup: a plain file next to the link
+    assert [as_posix(b) for b in backups] == [r["backup"]]
+    assert not backups[0].is_symlink() and backups[0].read_bytes() == before
+    assert sorted(p.name for p in real.parent.iterdir()) == ["settings.json"]
+
+
+@POSIX_FILES
+@pytest.mark.parametrize("mode", [0o600, 0o640], ids=["0600", "0640"])
+def test_merge_permissions_keeps_the_file_mode(homes, mode):
+    """A settings.json closed to other users (it may hold tokens in "env") stays closed, and so does its
+    backup; a more open one is not narrowed either."""
+    user, chome, ws = homes
+    path = chome / "settings.json"
+    path.write_text('{"env": {"EXEMPLO_TOKEN": "valor-de-teste"}}', encoding="utf-8")
+    os.chmod(path, mode)
+    old_umask = os.umask(0o022)                                       # the usual one: it made the backup 0644
+    try:
+        r = A.merge_permissions(path, A.workspace_rules(ws))
+    finally:
+        os.umask(old_umask)
+    assert r["changed"] and stat.S_IMODE(os.stat(path).st_mode) == mode
+    assert stat.S_IMODE(os.stat(r["backup"]).st_mode) == mode
+
+
+def test_merge_permissions_goes_on_when_the_disk_refuses_the_mode(homes, monkeypatch):
+    """Some network and external disks refuse a change of mode: keeping the mode must not stop the merge."""
+    user, chome, ws = homes
+    path = chome / "settings.json"
+    path.write_text("{}", encoding="utf-8")
+
+    def refuse(*args, **kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(A.os, "chmod", refuse)
+        r = A.merge_permissions(path, A.workspace_rules(ws))
+    assert r["changed"] and A.permissions_status(ws, chome)["ok"]
+    assert Path(r["backup"]).read_text(encoding="utf-8") == "{}"
 
 
 # --- agents ------------------------------------------------------------------------------------------

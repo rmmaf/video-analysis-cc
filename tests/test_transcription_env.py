@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import isolate_home
 from va import TRANSCRIBE_DEFAULTS, environment as E
 
 PUNKT_FILES = TRANSCRIBE_DEFAULTS["punkt_files"]
@@ -70,7 +71,7 @@ def status(tmp_path, monkeypatch, gpu=None, punkt=True, **site):
 
 def test_env_dir_default_override_and_login(tmp_path, monkeypatch):
     monkeypatch.delenv("VA_WHISPERX_ENV", raising=False)
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "user"))
+    isolate_home(monkeypatch, tmp_path / "user")
     assert E.whisperx_env_dir() == tmp_path / "user" / "whisperx-env"
     monkeypatch.setenv("VA_WHISPERX_ENV", f'"{tmp_path / "outro"}"')
     assert E.whisperx_env_dir() == tmp_path / "outro" and E.nltk_dir() == tmp_path / "outro" / "nltk_data"
@@ -210,8 +211,7 @@ def test_find_uv(monkeypatch, tmp_path):
     monkeypatch.setattr(E.importlib.util, "find_spec", lambda name: object() if name == "uv" else None)
     assert E.find_uv() == [sys.executable, "-m", "uv"]
     monkeypatch.setattr(E.importlib.util, "find_spec", lambda name: None)
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv("HOME", str(tmp_path))
+    isolate_home(monkeypatch, tmp_path)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     assert E.find_uv() is None
     exe = tmp_path / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv")

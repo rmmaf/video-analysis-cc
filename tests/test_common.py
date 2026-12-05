@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import va
+from conftest import isolate_home
 from va import common as C
 
 NFD = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
@@ -451,10 +452,9 @@ def test_as_posix():
 # --- workspace ---------------------------------------------------------------------------------
 
 def test_workspace_home_precedence(tmp_path, monkeypatch):
-    """--home (cli_value) > env VIDEO_ANALYSIS_HOME > %USERPROFILE%\\video-analysis."""
+    """--home (cli_value) > env VIDEO_ANALYSIS_HOME > ~/video-analysis."""
     env_home, cli_home, profile = tmp_path / "env", tmp_path / "cli", tmp_path / "profile"
-    monkeypatch.setenv("USERPROFILE", str(profile))
-    monkeypatch.delenv("VIDEO_ANALYSIS_HOME", raising=False)
+    isolate_home(monkeypatch, profile)
     assert C.workspace_home() == profile / "video-analysis"
     assert C.workspace_home(str(cli_home)) == cli_home
     assert C.workspace_home(cli_home) == cli_home
@@ -470,6 +470,14 @@ def test_workspace_home_precedence(tmp_path, monkeypatch):
     assert C.workspace_home().is_absolute()
     rel = C.workspace_home("rel-home")
     assert rel.is_absolute() and rel.name == "rel-home"
+
+
+def test_workspace_home_default_is_in_the_user_home_of_the_system(tmp_path, monkeypatch):
+    """~ is HOME on macOS and Linux, where a USERPROFILE (WSL can export the one of Windows) does not move the
+    central folder, and %USERPROFILE% on Windows, where a HOME (Git Bash sets one) does not."""
+    user = isolate_home(monkeypatch, tmp_path / "user")
+    monkeypatch.setenv("HOME" if os.name == "nt" else "USERPROFILE", str(tmp_path / "outro"))
+    assert C.workspace_home() == user / "video-analysis"
 
 
 def test_va_home_fixture(va_home):

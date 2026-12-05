@@ -748,7 +748,7 @@ def _duration(info) -> float:
 
 def env_status(ctx: Ctx) -> tuple[dict, dict]:
     """(``env`` of the envelope, agents_status). The Claude home is the one check_environment.py checks
-    by default (env VA_CLAUDE_HOME, else %USERPROFILE%\\.claude). ``workflow_current``: the saved
+    by default (env VA_CLAUDE_HOME, else CLAUDE_CONFIG_DIR, else ~/.claude). ``workflow_current``: the saved
     workflow (<claude home>/workflows/video-analysis.js) is byte-identical to the skill's script, so
     the Workflow can run it by name; otherwise the skill passes the script inline."""
     chome = environment.claude_home()

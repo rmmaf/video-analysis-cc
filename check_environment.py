@@ -10,7 +10,7 @@ Read-only, except with the four action options, which the setup runs after the p
     python check_environment.py --install-transcription  # the WhisperX environment of the videos without subtitles (GBs)
     python check_environment.py --install-deepface       # optional: the DeepFace environment of the webcam timeline (about 350 MB)
     python check_environment.py --home FOLDER            # another central folder (default: VIDEO_ANALYSIS_HOME or %USERPROFILE%\\video-analysis)
-    python check_environment.py --claude-home FOLDER     # another Claude Code folder (default: VA_CLAUDE_HOME or %USERPROFILE%\\.claude)
+    python check_environment.py --claude-home FOLDER     # another Claude Code folder (default: VA_CLAUDE_HOME, CLAUDE_CONFIG_DIR or %USERPROFILE%\\.claude)
 
 On macOS the command is ``python3``. The names of before the rename still work: verificar_ambiente.py (it
 runs this file), --instalar-agentes and --aplicar-permissoes.
@@ -127,6 +127,15 @@ def action_install_workflow(chome: Path) -> dict:
 def action_permissions(home: Path, chome: Path) -> dict:
     rules = environment.workspace_rules(home)
     target = chome / "settings.json"
+    if not rules:   # an empty merge would read as "the rules were already in" while the prompts go on
+        perm = environment.permissions_status(home, chome)
+        if perm["ok"]:
+            return item("apply-permissions", "ok", f"nothing to add: the rules in {as_posix(target)} already cover "
+                        f"{as_posix(home)}; nothing was written", added=[], backup=None, rules=rules)
+        return item("apply-permissions", "missing",
+                    f"no permission rule can name {as_posix(home)} (a network path, or the root of the disk), so "
+                    f"nothing was written to {as_posix(target)}: point VIDEO_ANALYSIS_HOME to a folder on a local "
+                    "disk", rules=rules)
     try:
         r = environment.merge_permissions(target, rules)
     except (environment.SetupError, OSError) as exc:
@@ -241,7 +250,7 @@ def checks(home: Path, chome: Path) -> list[dict]:
     perm = environment.permissions_status(home, chome)
     rules = environment.workspace_rules(home)
     detail = perm["detail"]
-    if not perm["ok"] and not perm["blocked"]:
+    if not perm["ok"] and not perm["blocked"] and rules:
         detail += " (--apply-permissions merges: " + ", ".join(rules) + ")"
     items.append(item("permissions", "ok" if perm["ok"] else "missing", detail, rules=rules,
                       covered=perm["covered"], blocked=perm["blocked"]))
@@ -277,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="optional: creates the DeepFace environment of the webcam timeline (python -m venv, "
                          "deepface==0.0.104, YuNet weights; about 350 MB)")
     ap.add_argument("--home", help="central folder (default: VIDEO_ANALYSIS_HOME or %%USERPROFILE%%\\video-analysis)")
-    ap.add_argument("--claude-home", help="Claude Code folder (default: VA_CLAUDE_HOME or %%USERPROFILE%%\\.claude)")
+    ap.add_argument("--claude-home", help="Claude Code folder (default: VA_CLAUDE_HOME, CLAUDE_CONFIG_DIR or %%USERPROFILE%%\\.claude)")
     a = ap.parse_args(argv)
     home = workspace_home(a.home)
     chome = environment.claude_home(a.claude_home)

@@ -504,8 +504,9 @@ def as_posix(p: str | os.PathLike) -> str:
 
 def workspace_home(cli_value: str | os.PathLike | None = None) -> Path:
     """Workspace root: ``cli_value`` (--home), else env VIDEO_ANALYSIS_HOME, else
-    %USERPROFILE%\\video-analysis (spec section 2: "--home PATH, default: env
-    VIDEO_ANALYSIS_HOME or %USERPROFILE%\\video-analysis"). Blank values and surrounding
+    ~/video-analysis (spec section 2: "--home PATH, default: env
+    VIDEO_ANALYSIS_HOME or %USERPROFILE%\\video-analysis"; ``~`` is %USERPROFILE% on Windows and
+    HOME on macOS and Linux, where a USERPROFILE does not count). Blank values and surrounding
     double quotes are ignored. Returned absolute; nothing is created."""
     cli = os.fspath(cli_value).strip().strip('"').strip() if cli_value is not None else ""
     env = os.environ.get(WORKSPACE_ENV, "").strip().strip('"').strip()
@@ -514,6 +515,5 @@ def workspace_home(cli_value: str | os.PathLike | None = None) -> Path:
     elif env:
         value = env
     else:
-        base = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-        value = os.path.join(base, WORKSPACE_DEFAULT_NAME)
+        value = os.path.join(os.path.expanduser("~"), WORKSPACE_DEFAULT_NAME)
     return Path(os.path.abspath(os.path.expanduser(value)))
