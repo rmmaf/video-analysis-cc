@@ -19,8 +19,11 @@ from va.dedup import effective_frame_params, frame_params_for_output
 from va.extract import analysis_size, output_size, run_frames_stage
 from va.probe import ProbeError, probe_video
 
-pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                                reason="needs ffmpeg and ffprobe on PATH")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+                       reason="needs ffmpeg and ffprobe on PATH"),
+    pytest.mark.skipif(not synth.has_x264(), reason=synth.X264_MISSING),   # Fedora's ffmpeg-free, for one
+]
 
 VARIANTS = [(name, 28, 0, False) for name in synth.SCENARIOS] + [
     ("static_text", 32, 0, False),     # zero false changes on static content at CRF 32

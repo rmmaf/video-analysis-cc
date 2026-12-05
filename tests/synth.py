@@ -13,6 +13,11 @@ sensor noise), instead of lavfi testsrc2, which is mostly static and not camera-
 
 Videos are cached per SCENARIO_VERSION under %TEMP%/va-synth-v<N> (or env VA_SYNTH_DIR, where a
 video of another version is rendered again).
+
+An ffmpeg without the libx264 encoder (Fedora's ffmpeg-free, for one) cannot render them: ``has_x264()``
+says so before anything is drawn, the tests that need the videos skip with ``X264_MISSING`` as the reason,
+and ``render()`` raises ``MissingEncoder``. The CI has x264, so there that skip fails the run
+(VA_STRICT_SKIPS, tests/strict_skips.py).
 """
 from __future__ import annotations
 
@@ -49,6 +54,29 @@ def font(size: int, mono: bool = False) -> ImageFont.ImageFont:
         return ImageFont.load_default(size=size)
     except TypeError:   # Pillow before 10.1: load_default() takes no size and gives one small bitmap font
         return ImageFont.load_default()
+
+
+X264_MISSING = "ffmpeg without the libx264 encoder: the synthetic videos of tests/synth.py are encoded with it"
+
+
+class MissingEncoder(RuntimeError):
+    """The ffmpeg on PATH has no libx264 encoder (``X264_MISSING``)."""
+
+
+@lru_cache(maxsize=None)
+def has_x264(ffmpeg: str | None = None) -> bool:
+    """Whether ``ffmpeg`` (default: the one on PATH) lists the libx264 encoder in ``ffmpeg -encoders``.
+    False without an ffmpeg, or when it cannot be run."""
+    ffmpeg = ffmpeg or shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    try:
+        proc = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-encoders"], capture_output=True, timeout=60,
+                              stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    # each encoder is a line "<flags> <name> <description>", as " V....D libx264  libx264 H.264 / AVC ..."
+    return any(line.split()[1:2] == ["libx264"] for line in proc.stdout.decode("utf-8", "replace").splitlines())
 
 
 def synth_dir() -> Path:
@@ -671,6 +699,8 @@ def render(name: str, out_dir: str | os.PathLike | None = None, *, crf: int = 28
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("ffmpeg not found")
+    if not has_x264(ffmpeg):
+        raise MissingEncoder(X264_MISSING)
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
     if vfr:

@@ -1309,6 +1309,8 @@ def test_real_prepare_and_resume_on_this_system(sb, skill_dir):
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         pytest.skip("needs ffmpeg and ffprobe on PATH")
     synth = pytest.importorskip("synth", reason="tests/synth.py needs numpy and Pillow")
+    if not synth.has_x264():
+        pytest.skip(synth.X264_MISSING)
     source, _truth = synth.render("small_changes")                 # 20 s; rendered once and kept in VA_SYNTH_DIR
     video = sb.vids / "curso" / "aula.mp4"
     video.parent.mkdir(parents=True)
