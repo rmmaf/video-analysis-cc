@@ -561,11 +561,11 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 - `cache.py` (WP3) writes `stage.json` last, atomically (tmp file + `os.replace`).
 - Completed stage directories are never overwritten; new parameters always produce a new directory.
 
-**Lock:** `cache/<key>/.lock` created with `O_CREAT|O_EXCL`, carrying a pid and a heartbeat mtime refreshed every 30 s. It's stale after 10 min without a heartbeat. A second process waits, polling every 2 s up to 30 min.
+**Lock:** `cache/<key>/.lock` created with `O_CREAT|O_EXCL`, carrying a token, the host, a pid and its start time, and a heartbeat mtime refreshed every 30 s. It's stale after 10 min without a heartbeat, or at once when its process has ended on this machine (`os.kill(pid, 0)` on macOS and Linux, `OpenProcess` on Windows; a different start time means a reused pid). A second process waits, polling every 2 s up to 30 min. The heartbeat renews only a lock that still carries its token, and each stage calls `VideoLock.check()` right before it publishes: a lock taken meanwhile (the computer slept) raises `LockLost` and nothing is published. `SIGTERM` and `SIGHUP` (`SIGBREAK` on Windows) take the Ctrl+C path, in the extraction workers too.
 
 **Other:**
 - `--force` rebuilds the named stage and everything downstream.
-- `last_used` is touched on every use; `--gc DAYS` deletes whole `video_key` directories older than that and prints the space freed.
+- `last_used` is touched on every use; `--gc DAYS` deletes whole `video_key` directories older than that and prints the space freed. It considers only directories named like a `video_key` (`<slug>-<8 hex>`), takes both locks of each without waiting (a directory in use is skipped), renames it out of the way and then deletes it, and lists the unfinished runs whose cache it deleted.
 - `--resume` also rebuilds missing stage directories from the params stored in `run.json`. This is deterministic, so existing reports stay valid.
 
 ---
@@ -577,9 +577,9 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 3. Use pathlib everywhere and subprocess with **argument lists** (never `shell=True` or string commands); ffmpeg receives the UTF-16 command line correctly. Never put source paths inside filter strings.
 4. Unicode-tolerant resolution: walk each path component; if the literal name doesn't exist, scan the folder for an entry whose NFC.casefold matches. This handles Mac NFD names, `’`, and accents. A name that does exist still comes back as its folder lists it: APFS also opens a file typed in another case or normalization, and NTFS one typed in another case, and the typed spelling must not reach the titles and the JSON files. Glob only when `*` or `?` is present and the literal path is missing. `[KPI] …` names exist, so square brackets never trigger globbing.
 5. Same-basename VTT: scan the directory once and require an exact NFC.casefold stem match with a `.vtt` extension. On failure, list candidates in the same folder: stems that are a prefix of the video stem (like "Indicador KPI.vtt" next to "Indicador KPI-20260415_101233-Gravação de Reunião.mp4") plus `difflib` ratio ≥ 0.6. Print a `Rename-Item -LiteralPath '…' -NewName '…'` suggestion; never rename automatically.
-6. Never `os.kill(pid, 0)` on Windows: it calls TerminateProcess. Use heartbeat locks.
+6. Never `os.kill(pid, 0)` on Windows: it calls TerminateProcess. Use heartbeat locks; to see whether a lock's process still runs, `OpenProcess` and `GetExitCodeProcess` (`cache.process_state`).
 7. ffmpeg options: `-nostdin` + `stdin=DEVNULL`; stderr to a file or a draining thread, never an undrained PIPE; `CREATE_NO_WINDOW`; kill children in `finally`; `-skip_frame:v` (not `-skip_frame`); `-map 0:v:N -an -sn -dn`.
-8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames; retry deletes with backoff; delete folders with `cache.rmtree_robust`, which clears the read-only bit: `shutil.rmtree(onexc=…)` from Python 3.12 on and `onerror=…` on 3.10 and 3.11, which do not have `onexc`.
+8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames, unless a failed rename leaves things whole (`--gc` renames a folder before deleting it, retries, and keeps it whole when the rename keeps failing); retry deletes with backoff; delete folders with `cache.rmtree_robust`, which clears the read-only bit: `shutil.rmtree(onexc=…)` from Python 3.12 on and `onerror=…` on 3.10 and 3.11, which do not have `onexc`.
 9. Multiprocessing uses spawn: keep the `__main__` guard, top-level worker functions in `va/`, and plain-data arguments.
 10. MAX_PATH: generated paths stay ≤ ~130 chars; warn if a source path is longer than 240.
 11. JSON and MD use forward slashes, which avoids escaping. Store the on-disk path as-is (it may be NFD) and use an NFC `title` for display.

@@ -1,9 +1,13 @@
-"""va.cache: keys, stage folders and stage.json validity, heartbeat locks (never os.kill), GC and
-the per-video worker (stage functions simulated)."""
+"""va.cache: keys, stage folders and stage.json validity, heartbeat locks (they never signal a process),
+the lock of an ended process, a lock taken meanwhile (LockLost), GC, the stop signals and the per-video
+worker (stage functions simulated)."""
 import dataclasses
 import json
 import os
+import socket
 import stat
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -21,10 +25,15 @@ NFD = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
 
 @pytest.fixture(autouse=True)
 def no_kill(monkeypatch):
-    """Locks must never signal a process (on Windows os.kill calls TerminateProcess)."""
-    def boom(*a, **k):
-        raise AssertionError("os.kill must never be called")
-    monkeypatch.setattr(os, "kill", boom)
+    """Locks must never signal a process (on Windows os.kill calls TerminateProcess). On macOS and Linux,
+    os.kill(pid, 0) only asks whether the process exists: that alone is allowed."""
+    real = os.kill
+
+    def guarded(pid, sig):
+        if os.name == "nt" or sig != 0:
+            raise AssertionError(f"os.kill({pid}, {sig}) must never be called")
+        return real(pid, sig)
+    monkeypatch.setattr(os, "kill", guarded)
 
 
 @pytest.fixture
@@ -261,6 +270,130 @@ def test_lock_release_keeps_foreign_lock(tmp_path):
     assert p.exists()
 
 
+def _ended_pid() -> int:
+    """The pid of a process of this machine that has just ended (and was collected)."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait(timeout=60)
+    return proc.pid
+
+
+def test_lock_records_its_process(tmp_path):
+    p = tmp_path / ".lock"
+    with K.VideoLock(p):
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    assert doc["pid"] == os.getpid() and doc["host"] == socket.gethostname()
+    assert doc["started"] == K.process_state(os.getpid())[1] and doc["pidns"] == K._pid_namespace()
+    if sys.platform.startswith("linux"):
+        assert doc["started"] and doc["pidns"]                     # what tells a reused pid apart
+
+
+def test_lock_of_an_ended_process_is_taken_at_once(tmp_path):
+    """A prepare.py killed hard (the task manager, SIGKILL, TerminateProcess on Windows, where no handler runs)
+    leaves its lock with a fresh heartbeat: the next one used to wait about 10 minutes for it to go stale."""
+    p = tmp_path / ".lock"
+    dead = {"token": "morto", "pid": _ended_pid(), "host": socket.gethostname(), "started": "1",
+            "pidns": K._pid_namespace(), "created": "agora"}
+    p.write_text(json.dumps(dead), encoding="utf-8")
+    msgs = []
+    t0 = time.monotonic()
+    lk = K.VideoLock(p, wait_s=0, on_wait=msgs.append).acquire()
+    assert time.monotonic() - t0 < 5 and lk.broke_stale and not msgs
+    assert json.loads(p.read_text(encoding="utf-8"))["token"] == lk.token
+    lk.release()
+    assert not p.exists() and not list(tmp_path.glob(".lock.stale-*"))
+
+
+@pytest.mark.parametrize("change, state, gone", [
+    ({}, (False, None), True),                                       # no process with that pid
+    ({}, (True, "100"), False),                                      # the same process, alive
+    ({}, (True, "999"), True),                                       # a later process reusing the pid
+    ({}, (True, None), False),                                       # alive, start unknown (macOS): wait
+    ({"started": None}, (True, "999"), False),                       # a lock without its start: wait
+    ({}, (None, None), False),                                       # cannot tell
+    ({"host": "outra-maquina"}, None, False),                        # another machine sharing the folder
+    ({"pidns": "pid:[1]"}, None, False),                             # another container (Linux)
+    ({"pid": True}, None, False),
+    ({"pid": -5}, None, False),
+    ({"pid": None}, None, False),
+])
+def test_owner_gone(monkeypatch, change, state, gone):
+    calls = []
+    monkeypatch.setattr(K, "process_state", lambda pid: calls.append(pid) or state)
+    doc = {"token": "t", "pid": 4242, "host": socket.gethostname(), "started": "100", "pidns": K._pid_namespace(),
+           **change}
+    assert K.owner_gone(json.dumps(doc)) is gone
+    assert calls == ([] if state is None else [4242])               # another machine's pid is never looked up
+    assert K.owner_gone(None) is False and K.owner_gone("{corrompido") is False and K.owner_gone("[]") is False
+
+
+class FakeKernel32:
+    """OpenProcess, GetExitCodeProcess, GetProcessTimes, CloseHandle: Windows simulated (``procs``: pid -> (exit
+    code, creation time); ``denied``: pids that exist under another user)."""
+
+    def __init__(self, procs, denied=(), times_fail=False):
+        self.procs, self.denied, self.times_fail = procs, set(denied), times_fail
+        self.error, self.closed = 0, []
+
+    def OpenProcess(self, access, inherit, pid):
+        assert access == 0x1000 and not inherit                   # PROCESS_QUERY_LIMITED_INFORMATION only
+        if pid in self.procs:
+            return 1000 + pid
+        self.error = 5 if pid in self.denied else 87 if pid > 0 else 6
+        return None
+
+    def GetExitCodeProcess(self, handle, code):
+        code._obj.value = self.procs[handle - 1000][0]
+        return 1
+
+    def GetProcessTimes(self, handle, created, *others):
+        assert len(others) == 3
+        if self.times_fail:
+            return 0
+        created._obj.value = self.procs[handle - 1000][1]
+        return 1
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
+        return 1
+
+
+def test_win_process_state_by_simulation():
+    """Windows: no signal at all (os.kill would end the process); a process that ended but that something
+    still holds a handle on answers with its exit code, not STILL_ACTIVE (259)."""
+    k32 = FakeKernel32({10: (259, 133_000_000_000_000_000), 11: (0, 133_000_000_000_000_001)}, denied={12})
+    api = (k32, lambda: k32.error)
+    assert K._win_process_state(10, api) == (True, "133000000000000000")
+    assert K._win_process_state(11, api) == (False, None)          # exited
+    assert K._win_process_state(12, api) == (True, None)           # access denied: it exists
+    assert K._win_process_state(13, api) == (False, None)          # ERROR_INVALID_PARAMETER: no such process
+    assert K._win_process_state(-1, api) == (None, None)           # another error: cannot tell
+    assert k32.closed == [1010, 1011]                               # every handle opened is closed
+    k32.times_fail = True
+    assert K._win_process_state(10, api) == (True, None)
+
+
+def test_heartbeat_does_not_renew_a_lock_taken_meanwhile(tmp_path):
+    """After a sleep of more than 10 minutes another process broke this lock and holds its own: the heartbeat
+    used to refresh that other lock, and nothing ever read ``lost``."""
+    p = tmp_path / ".lock"
+    lk = K.VideoLock(p, heartbeat_s=3600).acquire()
+    lk.check()                                                      # still ours: no error
+    old = time.time() - 3600
+    p.write_text(json.dumps({"token": "outro", "pid": 1, "host": "outra-maquina"}), encoding="utf-8")
+    os.utime(p, (old, old))
+    lk.heartbeat_s = 0.01
+    beat = threading.Thread(target=lk._beat)                        # one heartbeat, now
+    beat.start()
+    beat.join(10)
+    assert not beat.is_alive() and lk.lost
+    assert abs(p.stat().st_mtime - old) < 1                         # not renewed
+    with pytest.raises(K.LockLost) as exc:
+        lk.check()
+    assert "taken by another process" in str(exc.value) and "outra-maquina" in str(exc.value)
+    lk.release()
+    assert json.loads(p.read_text(encoding="utf-8"))["token"] == "outro"   # the other one's lock stays
+
+
 # --- GC ----------------------------------------------------------------------------------------------
 
 def test_gc_cache(tmp_path):
@@ -304,6 +437,101 @@ def test_gc_cache_skips_a_video_being_transcribed(tmp_path):
     assert chunk.is_file()
     os.utime(entry / ".transcript.lock", (old, old))
     assert [r["key"] for r in K.gc_cache(cache_dir, 30, now=now)["removed"]] == [entry.name]
+
+
+def _old_entry(cache_dir: Path, name: str, days: float = 40) -> Path:
+    entry = cache_dir / name
+    (entry / "frames-k").mkdir(parents=True)
+    (entry / "frames-k" / "F0001.jpg").write_bytes(b"x" * 100)
+    K.touch_last_used(entry)
+    t = time.time() - days * 86400
+    os.utime(entry / "last_used", (t, t))
+    return entry
+
+
+def test_gc_cache_keeps_folders_that_are_not_the_skills(tmp_path):
+    """VIDEO_ANALYSIS_HOME on a folder that already had a cache/ of the person's: --gc deleted any folder in
+    it unused for DAYS, and with --gc 0 all of them. Only folders named like a video's key are the skill's."""
+    cache_dir = tmp_path / "cache"
+    video = _old_entry(cache_dir, "aula-1a2b3c4d")
+    figures = cache_dir / "figuras-da-tese"
+    figures.mkdir()
+    (figures / "fig1.png").write_bytes(b"png")
+    old = time.time() - 45 * 86400
+    os.utime(figures, (old, old))
+    others = [cache_dir / name for name in ("Fotos 2025", "aula-1A2B3C4D", "aula-1a2b3c4", "backup_12345678")]
+    for d in others:
+        d.mkdir()
+    res = K.gc_cache(cache_dir, 0)
+    assert [r["key"] for r in res["removed"]] == ["aula-1a2b3c4d"] and not video.exists()
+    assert res["foreign"] == sorted([figures.name] + [d.name for d in others], key=lambda n: n.casefold())
+    assert (figures / "fig1.png").read_bytes() == b"png" and all(d.is_dir() for d in others)
+    assert not [p for p in cache_dir.iterdir() if ".gc-" in p.name]
+
+
+def test_gc_cache_holds_both_locks_while_it_deletes(tmp_path, monkeypatch):
+    """A prepare.py that starts on the video while --gc measures and deletes its folder: --gc used to take no
+    lock, so the prepare took one and validated its stages, and --gc then deleted the folder under it."""
+    cache_dir = tmp_path / "cache"
+    entry = _old_entry(cache_dir, "aula-1a2b3c4d")
+    seen = []
+    real_size = K.dir_size
+
+    def prepare_meanwhile(path):
+        for name in K.LOCK_FILES:
+            with pytest.raises(K.LockTimeout):
+                K.VideoLock(Path(path) / name, wait_s=0.2, poll_s=0.05).acquire()
+            seen.append(name)
+        return real_size(path)
+    monkeypatch.setattr(K, "dir_size", prepare_meanwhile)
+    res = K.gc_cache(cache_dir, 30)
+    assert seen == list(K.LOCK_FILES) and [r["key"] for r in res["removed"]] == [entry.name] and not entry.exists()
+
+
+def test_gc_cache_skips_a_folder_in_use_and_rechecks_under_the_locks(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "cache"
+    busy, used = _old_entry(cache_dir, "aula-1a2b3c4d"), _old_entry(cache_dir, "prova-5e6f7a8b")
+    with K.VideoLock(busy / ".lock"):                               # a live prepare.py of this machine
+        res = K.gc_cache(cache_dir, 0)
+        assert res["skipped"] == [{"key": busy.name, "reason": "in use (active lock)"}] and busy.is_dir()
+        assert json.loads((busy / ".lock").read_text(encoding="utf-8"))["pid"] == os.getpid()
+    assert [r["key"] for r in res["removed"]] == [used.name]
+    # used just before --gc took the locks (a prepare.py that has finished meanwhile): kept
+    used = _old_entry(cache_dir, "prova-5e6f7a8b")
+    real_acquire = K.VideoLock.acquire
+
+    def acquire(self):
+        if self.path == used / ".lock":
+            K.touch_last_used(used)
+        return real_acquire(self)
+    monkeypatch.setattr(K.VideoLock, "acquire", acquire)
+    res = K.gc_cache(cache_dir, 30)
+    assert res["kept"] == 1 and [r["key"] for r in res["removed"]] == [busy.name]   # busy is free now
+    assert (used / "frames-k" / "F0001.jpg").is_file() and not list(used.glob(".*lock"))   # locks released
+
+
+def test_gc_cache_leaves_whole_a_folder_it_cannot_move(tmp_path, monkeypatch):
+    """Windows: a file open in the folder (an image viewer, an analysis reading its batches) stops the move;
+    the folder stays whole and is reported, instead of half deleted. A move that an earlier --gc could not
+    finish deleting is deleted by the next one."""
+    cache_dir = tmp_path / "cache"
+    entry = _old_entry(cache_dir, "aula-1a2b3c4d")
+    real_rename = os.rename
+
+    def busy(src, dst):
+        if Path(src) == entry:
+            raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+        return real_rename(src, dst)
+    monkeypatch.setattr(os, "rename", busy)
+    res = K.gc_cache(cache_dir, 0)
+    assert res["removed"] == [] and [f["key"] for f in res["failed"]] == [entry.name]
+    assert (entry / "frames-k" / "F0001.jpg").is_file() and (entry / "last_used").is_file()
+    assert not list(entry.glob(".*lock"))
+    monkeypatch.setattr(os, "rename", real_rename)
+    grave = cache_dir / "prova-5e6f7a8b.gc-0a1b2c3d"
+    (grave / "frames-k").mkdir(parents=True)
+    res = K.gc_cache(cache_dir, 0)
+    assert [r["key"] for r in res["removed"]] == [entry.name] and res["foreign"] == [] and not grave.exists()
 
 
 # --- worker ---------------------------------------------------------------------------------------------
@@ -401,6 +629,28 @@ def test_prepare_video_interrupt_releases_lock(tmp_path, fakes):
     assert not (Path(job["video_dir"]) / ".lock").exists()
 
 
+def test_prepare_video_whose_lock_was_taken_does_not_publish(tmp_path, fakes, monkeypatch):
+    """The computer slept for more than 10 minutes during the extraction, and another prepare.py broke the lock
+    and holds its own: the frames this one made are not published (no stage.json), nor what follows."""
+    job = _job(tmp_path, fakes)
+    lock = Path(job["video_dir"]) / ".lock"
+    real = fakes["run_frames_stage"]
+
+    def taken_meanwhile(src, info, params, out_dir, progress=None):
+        res = real(src, info, params, out_dir, progress)
+        lock.write_text(json.dumps({"token": "outro", "pid": 4242, "host": "outra-maquina"}), encoding="utf-8")
+        return res
+    monkeypatch.setitem(K.STAGE_OVERRIDES, "run_frames_stage", taken_meanwhile)
+    r = K.prepare_video(job)
+    assert not r["ok"] and r["error"]["code"] == "video_failed"
+    assert r["error"]["detail"].startswith("frames: lock ") and "taken by another process" in r["error"]["detail"]
+    vdir = Path(job["video_dir"])
+    assert (vdir / f"cues-{job['keys']['cues']}" / "stage.json").is_file()          # published before: kept
+    assert not (vdir / f"frames-{job['keys']['frames']}" / "stage.json").exists()
+    assert not (vdir / f"batches-{job['keys']['batches']}").exists()
+    assert json.loads(lock.read_text(encoding="utf-8"))["token"] == "outro"         # the other one's, left alone
+
+
 def test_prepare_video_stage_unavailable(tmp_path, fakes, monkeypatch):
     job = _job(tmp_path, fakes)
 
@@ -486,3 +736,62 @@ def test_prepare_video_reprobes_a_cached_info_before_building(tmp_path, fakes, m
     (Path(job["video_dir"]) / f"frames-{job['keys']['frames']}" / "stage.json").unlink()
     r = K.prepare_video({**job, "info": cached, "info_from_cache": True})
     assert r["ok"] and len(probes) == 1 and _calls(tmp_path) == ["frames", "batches"]
+
+
+# --- stop signals ----------------------------------------------------------------------------------------
+
+class FakeSignal:
+    """The signal module of a system: Windows has SIGBREAK and no SIGHUP; macOS and Linux the reverse."""
+
+    def __init__(self, **sigs):
+        self.__dict__.update(sigs)
+        self.set = {}
+
+    def signal(self, sig, handler):
+        if sig == 9:
+            raise OSError(22, "Invalid argument")                  # a signal no program can catch
+        self.set[sig] = handler
+
+
+@pytest.mark.parametrize("system, sigs, names", [
+    ("windows", {"SIGINT": 2, "SIGTERM": 15, "SIGBREAK": 21}, ["SIGTERM", "SIGBREAK"]),
+    ("posix", {"SIGINT": 2, "SIGTERM": 15, "SIGHUP": 1}, ["SIGTERM", "SIGHUP"]),
+])
+def test_stop_signals_take_the_ctrl_c_path_once(monkeypatch, system, sigs, names):
+    """SIGTERM (the end of a task), SIGHUP (of its terminal) and SIGBREAK (Ctrl+Break on Windows) used to
+    end prepare.py at once: no JSON, the lock left behind, the request not marked. Now they raise
+    KeyboardInterrupt, the path of Ctrl+C, once: a second signal does not cut the way out short."""
+    fake = FakeSignal(**sigs)
+    monkeypatch.setattr(K, "signal", fake)
+    for key in ("asked", "worker", "busy"):
+        monkeypatch.setitem(K._stop, key, False)
+    assert K.handle_stop_signals() == names
+    assert set(fake.set) == {sigs[n] for n in names} and set(fake.set.values()) == {K._on_stop_signal}
+    assert K.handle_stop_signals(("SIGTERM", "SIGKILL")) == ["SIGTERM"]   # absent here: skipped
+    fake.SIGKILL = 9
+    assert K.handle_stop_signals(("SIGKILL",)) == []                       # refused by the system: skipped
+    with pytest.raises(KeyboardInterrupt):
+        K._on_stop_signal(15, None)
+    assert K._on_stop_signal(15, None) is None                             # the second one changes nothing
+
+
+def test_stop_signals_in_a_pool_worker(tmp_path, fakes, monkeypatch):
+    """A worker (cache.child_init) stops the Ctrl+C way inside a video (its lock released, ffmpeg killed), exits
+    between two videos, and takes no new video once told to stop (one may already be queued for it)."""
+    for key, value in (("asked", False), ("worker", True), ("busy", True)):
+        monkeypatch.setitem(K._stop, key, value)
+    with pytest.raises(KeyboardInterrupt):
+        K._on_stop_signal(15, None)
+    monkeypatch.setitem(K._stop, "asked", False)
+    monkeypatch.setitem(K._stop, "busy", False)
+    with pytest.raises(SystemExit):
+        K._on_stop_signal(15, None)
+    job = _job(tmp_path, fakes)
+    with pytest.raises(KeyboardInterrupt):
+        K.pool_job(job)                                                    # told to stop: no new video
+    assert not Path(job["video_dir"]).exists() and not K._stop["busy"]
+    monkeypatch.setitem(K._stop, "asked", False)
+    seen = []
+    real = fakes["run_cues_stage"]
+    monkeypatch.setitem(K.STAGE_OVERRIDES, "run_cues_stage", lambda *a: seen.append(K._stop["busy"]) or real(*a))
+    assert K.pool_job(job)["ok"] and seen == [True] and not K._stop["busy"]

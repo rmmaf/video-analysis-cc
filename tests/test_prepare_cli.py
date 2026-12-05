@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1692,6 +1693,31 @@ def test_gc_mode(sb, capsys):
     assert code == 0 and len(env["gc"]["removed"]) == 1
 
 
+def test_gc_keeps_foreign_folders_and_lists_the_unfinished_runs(sb, capsys):
+    """VIDEO_ANALYSIS_HOME on a folder whose cache/ already had the person's own folders: --gc used to delete
+    them. And a run not analysed to the end loses its batches to --gc: the result says which runs, whose
+    --resume rebuilds them."""
+    _, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2]))   # two videos, not analysed yet
+    unfinished = env["run_id"]
+    _, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))         # one video, analysed to the end
+    (Path(env["run_dir"]) / "v1" / "relatorio.md").write_text("# Relatório\n", encoding="utf-8")
+    foreign = sb.home / "cache" / "minhas-figuras"
+    foreign.mkdir()
+    (foreign / "fig1.png").write_bytes(b"png")
+    old = time.time() - 45 * 86400
+    os.utime(foreign, (old, old))
+    code, env, _ = run_cli(capsys, "--gc", "0")
+    gc = env["gc"]
+    assert code == 0 and len(gc["removed"]) == 2 and gc["skipped"] == [] and gc["failed"] == []
+    assert gc["foreign"] == ["minhas-figuras"] and (foreign / "fig1.png").read_bytes() == b"png"
+    assert [r["run_id"] for r in gc["unfinished_runs"]] == [unfinished]
+    assert gc["unfinished_runs"][0]["keys"] == sorted(r["key"] for r in gc["removed"])
+    assert gc["unfinished_runs"][0]["run_dir"] == as_posix(sb.home / "runs" / unfinished)
+    assert any("minhas-figuras" in w for w in env["warnings"]) and any(unfinished in w for w in env["warnings"])
+    code, env, _ = run_cli(capsys, "--resume", unfinished)                         # the resume rebuilds the cache
+    assert code == 0 and all(v["cache_hit"]["frames"] is False for v in env["videos"])
+
+
 def test_status_refreshes_from_progress_files(sb, monkeypatch):
     ctx = prepare.Ctx()
     ctx.home, ctx.run_id = sb.home, "20261006-000000-x"
@@ -1751,6 +1777,150 @@ def test_jobs_2_spawn_pool_subprocess(sb, skill_dir):
     assert "2 in parallel" in err
     assert sorted(calls(sb)) == sorted(["cues", "frames", "batches"] * 3)
     assert not list((skill_dir / "scripts").rglob("__pycache__"))
+
+
+# --- real processes: stopped from outside --------------------------------------------------------------------------
+
+# The fake stages, with a frames stage that behaves like the real one with its ffmpeg: a child process, killed in
+# ``finally``. It waits until prepare.py is stopped; VA_TEST_READY gets a file named "<pid>-<child pid>" (the
+# process that runs the stage: prepare.py, or a pool worker). The child reads its stdin until it closes, as
+# transcribe.py and webcam_mask.py do with --watch-stdin, so it never outlives a process killed hard.
+BLOCKING_SRC = FAKE_SRC + r'''
+
+import subprocess
+import sys
+
+_run_frames_stage = run_frames_stage
+
+
+def run_frames_stage(src, info, params, out_dir, progress=None):
+    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.buffer.read()"], stdin=subprocess.PIPE)
+    try:
+        (Path(os.environ["VA_TEST_READY"]) / f"{os.getpid()}-{child.pid}").write_text("", encoding="utf-8")
+        child.wait()
+    finally:
+        child.kill()
+        child.wait()
+    return _run_frames_stage(src, info, params, out_dir, progress)
+'''
+
+
+def wait_for(cond, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return bool(cond())
+
+
+def start_blocking_prepare(sb, skill_dir, videos, jobs: int):
+    """prepare.py on ``videos`` with the blocking frames stage; returns (process, ready folder, stderr file)
+    once ``min(jobs, len(videos))`` frames stages are under way."""
+    shim, ready, err = sb.tmp / "shim_blocking.py", sb.tmp / "ready", sb.tmp / "prepare.err"
+    shim.write_text(BLOCKING_SRC, encoding="utf-8")
+    ready.mkdir()
+    env = {**os.environ, "VA_STAGES_SHIM": str(shim), "VA_TEST_READY": str(ready), "PYTHONIOENCODING": "utf-8"}
+    with open(err, "wb") as fh:
+        proc = subprocess.Popen([sys.executable, "-B", str(skill_dir / "scripts" / "prepare.py"), "--request",
+                                 str(write_request(sb, videos)), "--jobs", str(jobs)],
+                                stdout=subprocess.PIPE, stderr=fh, env=env)
+    want = min(jobs, len(videos))
+    if not wait_for(lambda: len(list(ready.iterdir())) >= want or proc.poll() is not None, 180):
+        proc.kill()
+        proc.wait(timeout=60)
+        pytest.fail("prepare.py did not reach the frames stage in 3 min: " + err.read_text("utf-8", "replace")[-3000:])
+    if proc.poll() is not None:
+        out = proc.stdout.read().decode("utf-8", "replace")
+        if proc.returncode == 3:
+            pytest.skip(f"environment without ffmpeg/numpy/Pillow: {out[-300:]}")
+        pytest.fail(f"prepare.py ended with {proc.returncode}: {out[-2000:]}" + err.read_text("utf-8", "replace")[-3000:])
+    return proc, ready, err
+
+
+def gone(pid: int) -> bool:
+    """macOS and Linux: no process with this pid any more (a zombie, ended but not collected, counts as gone)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            return fh.read().rsplit(b")", 1)[1].split()[0] in (b"Z", b"X")
+    except (OSError, IndexError):
+        return False
+
+
+def kill_left(proc, ready) -> None:
+    """macOS and Linux, after a failure too: nothing the test started stays running (the workers of a prepare.py
+    that died without stopping them keep the frames stage, and its child, alive for good)."""
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait(timeout=60)
+    for marker in ready.iterdir():
+        for pid in (int(p) for p in marker.name.split("-")):
+            if pid != proc.pid and not gone(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM a program can catch: TerminateProcess runs no "
+                                            "handler (the next prepare.py takes the lock at once instead)")
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_sigterm_takes_the_ctrl_c_path(sb, skill_dir, jobs):
+    """The end of a task (SIGTERM: Esc, TaskStop, the session ending) used to kill prepare.py at once: exit 143, no
+    JSON, the request not marked, the lock left behind (and the next prepare.py of the video waited ~10 min for it),
+    ffmpeg orphaned. Now it is a Ctrl+C, in the pool workers too (--jobs 2): exit 130 and the JSON, no lock left,
+    the request renamed, and no worker or child process alive."""
+    proc, ready, err = start_blocking_prepare(sb, skill_dir, [sb.v1, sb.v2], jobs)
+    try:
+        assert len(list((sb.home / "cache").glob("*/.lock"))) == min(jobs, 2)   # held by the stages under way
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=120)
+        log = err.read_text("utf-8", "replace")
+        assert proc.returncode == 130, log[-3000:]
+        lines = out.decode("utf-8").splitlines()
+        assert len(lines) == 1, out
+        env = json.loads(lines[0])
+        assert env["ok"] is False and env["error"]["code"] == "interrupted" and env["mode"] == "prepare"
+        assert not list((sb.home / "cache").glob("*/.lock"))
+        assert not list((sb.home / "cache").glob("*/.transcript.lock"))
+        assert (sb.requests / "request.error.md").is_file() and not (sb.requests / "request.md").exists()
+        assert read_json(Path(env["run_dir"]) / "status.json")["state"] == "error"
+        pairs = [tuple(int(p) for p in f.name.split("-")) for f in ready.iterdir()]
+        pids = {child for _, child in pairs} | ({stage for stage, _ in pairs} - {proc.pid})
+        assert len(pids) == (1 if jobs == 1 else 4)                 # the child; or the 2 workers and their children
+        assert wait_for(lambda: all(gone(p) for p in pids), 30), [p for p in pids if not gone(p)]
+        assert "Traceback" not in log, log[-3000:]
+    finally:
+        kill_left(proc, ready)
+
+
+def test_a_lock_left_by_a_prepare_killed_hard_is_taken_at_once(sb, skill_dir):
+    """Killed from outside with no handler run (the task manager or TerminateProcess on Windows, SIGKILL on macOS
+    and Linux), prepare.py leaves its lock behind with a fresh heartbeat: the next prepare.py of the video used to
+    wait about 10 minutes for it. A lock whose process has ended on this machine is taken at once."""
+    proc, ready, _err = start_blocking_prepare(sb, skill_dir, [sb.v2], 1)
+    (marker,) = list(ready.iterdir())
+    pid = int(marker.name.split("-")[0])                            # prepare.py itself (not a venv launcher)
+    (lock,) = list((sb.home / "cache").glob("*/.lock"))
+    try:
+        assert json.loads(lock.read_text(encoding="utf-8"))["pid"] == pid
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))    # Windows: TerminateProcess
+        proc.wait(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=60)
+    assert lock.is_file() and time.time() - lock.stat().st_mtime < cache.LOCK_STALE_S   # left, and not stale
+    t0 = time.monotonic()
+    with cache.VideoLock(lock, wait_s=0) as taken:
+        assert taken.broke_stale and time.monotonic() - t0 < 5
+    assert not lock.exists()
 
 
 # --- real processes: the real stages on a synthetic video, prepare and then resume -------------------------------

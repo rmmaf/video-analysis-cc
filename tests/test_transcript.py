@@ -679,6 +679,27 @@ def test_make_keeps_the_gc_away_while_it_transcribes(tmp_path, video, monkeypatc
     assert gcs[1]["removed"] == [] and gcs[1]["skipped"] == [{"key": vdir.name, "reason": "in use (active lock)"}]
 
 
+def test_make_does_not_publish_when_its_lock_was_taken(tmp_path, video, monkeypatch):
+    # hours of transcription, and the computer slept for more than 10 minutes: another prepare.py broke
+    # .transcript.lock and holds its own. This one publishes nothing: no stage.json, no subtitles in the cache
+    # or next to the video, and the other one's lock stays
+    lock = tmp_path / "cache" / T.LOCK_NAME
+
+    class TakenMeanwhile(FakeDriver):
+        def __call__(self, cmd, log_path, env=None):
+            code = super().__call__(cmd, log_path, env)
+            write_json(lock, {"token": "outro", "pid": 4242, "host": "outra-maquina"})
+            return code
+
+    with pytest.raises(cache.LockLost) as exc:
+        make(tmp_path, video, monkeypatch, TakenMeanwhile())
+    assert "taken by another process" in str(exc.value)
+    sdir = Path(plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")})["sdir"])
+    assert (sdir / "asr.json").is_file() and not (sdir / "stage.json").exists() and not list(sdir.glob("*.vtt"))
+    assert os.listdir(video.parent) == ["aula.mp4"]
+    assert read_json(lock)["token"] == "outro"
+
+
 def test_driver_env(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", "C:/vazamento")
     ff = tmp_path / "ff" / "ffmpeg.exe"
