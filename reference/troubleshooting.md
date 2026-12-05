@@ -82,10 +82,15 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 
 - **Cause:** `invalid_request` (a missing or repeated section, text before `# videos`, an option line
   without `:`), `missing_objective`, `invalid_option` (an unknown key or a value outside the accepted ones)
-  or `invalid_usage` (command options that do not go together). The `detail` says which.
+  or `invalid_usage` (command options that do not go together, or `--resume does not accept …`: an option
+  a resume would ignore, such as `--language` or `--range`). The `detail` says which. A `detail` that ends
+  with `write the request in the order '# videos', '# options', '# objective'` comes from a request with
+  the objective before `# options` and a line of the objective that looks like a heading (`# Opções`).
 - **What to do:** fix it and write the request again, in the format of [`contracts.md`](contracts.md),
-  section 1. An error found in the request itself did not consume it: the request file is still there, so
-  read it before the Write. An `invalid_usage` that starts with `--skill:` is the next entry.
+  section 1: the objective last, never edited. An error found in the request itself did not consume it:
+  the request file is still there, so read it before the Write. For a refused resume, run it again without
+  that option (it changed nothing); another language or range is a new analysis. An `invalid_usage` that
+  starts with `--skill:` is the next entry.
 
 ### `--skill: … is not accepted`, or `--skill: --request takes only …` (exit code 2)
 
@@ -163,7 +168,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 ### The last line of stdout did not come through whole
 
 - **What to do:** read `<run_dir>/prepare.json`, which has the same JSON. The `run_dir` is the first line
-  of stderr (`run_dir: …`).
+  of stderr (`run_dir: …`). A refused `--resume` does not write it (the file there is the previous call's):
+  its JSON is the newest `<home>/logs/resume-<…>-<run_id>.json`.
 
 ### "File has not been read yet" when writing the request
 

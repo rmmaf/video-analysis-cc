@@ -106,22 +106,23 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
    `<home>/requests/request-<date>T<time>Z-<6 hex>.md`. That path, `<request>` below, belongs to this
    analysis only: another session, or another analysis in this one, gets another. With exit code 1,
    `request` is null and `error` says why the central folder cannot be used: give the reason and offer
-   `/video-analysis setup`. With Write, save the request at `<request>` (a new file: no Read first). The
-   objective goes in verbatim, with quotes and line breaks: nothing goes through the shell. In
-   `# options`, with the keys of the table above: `roles` always, `language` if the objective is not in
-   Portuguese, and only the other options given (`num_speakers` only when the user said it: otherwise
-   step 4 asks, when a video needs it).
+   `/video-analysis setup`. With Write, save the request at `<request>` (a new file: no Read first), in
+   this order, the objective last. The objective goes in verbatim, with quotes and line breaks: nothing
+   goes through the shell, and from `# objective` to the end of the file it is the user's text, even a line
+   such as `# Opções`. In `# options`, with the keys of the table above: `roles` always, `language` if the
+   objective is not in Portuguese, and only the other options given (`num_speakers` only when the user said
+   it: otherwise step 4 asks, when a video needs it).
 
    ```
    # videos
    C:/Users/<user>/Downloads/prazo_real_entregas.mp4
 
-   # objective
-   <the user's text, verbatim>
-
    # options
    roles: inline
    max_batches: 2
+
+   # objective
+   <the user's text, verbatim>
    ```
 
    On macOS and Linux, the paths start at `/`: `/Users/<user>/Movies/prazo_real_entregas.mp4`,
@@ -277,8 +278,8 @@ conversation (the name of the folder of its `run_dir`). With neither of the two,
 the most recent one (`latest`), be careful: the user runs several sessions, and the most recent one may
 come from **any** of them. Find it with Glob in `<home>/runs/*/run.json`, `<home>` as in step 3: the one
 whose folder has the greatest name, which starts with `YYYYMMDD-HHMMSS`. Confirm the run_id with the user
-and only then run with that id: `--resume` already changes the run's files. With `--skill`, `--resume`
-takes only a run_id, never `latest` or a path.
+and only then run with that id: an accepted `--resume` changes the run's files (a refused one changes
+nothing). With `--skill`, `--resume` takes only a run_id, never `latest` or a path.
 
 ```bash
 python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --resume <run_id> --roles inline
@@ -286,7 +287,8 @@ python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --resume <run_id> --role
 
 Replace `inline` with the mode from step 2 and add `--max-batches N` and `--curation plan|batches` only if
 the user asked for each one; without `--curation`, the run's curation applies (a run older than the
-option comes back with `batches`). Then, steps 5 to 7. The Workflow restarts at the 1st batch without a
+option comes back with `batches`). The videos, the objective, the language and the range stay the run's:
+for others, a new analysis, which reuses the cache. Then, steps 5 to 7. The Workflow restarts at the 1st batch without a
 report; a video with a finished `relatorio.md` is left out.
 
 ## Setup

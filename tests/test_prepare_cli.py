@@ -228,13 +228,16 @@ def sb(tmp_path, monkeypatch):
 
 
 def write_request(sb, videos, objective="Explique o que aparece na tela.", options=None, legacy=False) -> Path:
-    """requests/request.md as the skill writes it; ``legacy``: pedidos/pedido.md with the section names
-    of before the rename (# objetivo, # opcoes), which still work."""
-    folder, name, sections = ((sb.pedidos, "pedido.md", ("# objetivo", "# opcoes")) if legacy else
-                              (sb.requests, "request.md", ("# objective", "# options")))
+    """requests/request.md as the skill writes it, the objective last; ``legacy``: pedidos/pedido.md with the
+    section names and the order of before (# objetivo, then # opcoes), which still work."""
+    folder, name = (sb.pedidos, "pedido.md") if legacy else (sb.requests, "request.md")
     folder.mkdir(parents=True, exist_ok=True)
-    lines = ["# videos", *[as_posix(v) for v in videos], "", sections[0], objective, "", sections[1]]
-    lines += [f"{k}: {v}" for k, v in (options or {"papeis" if legacy else "roles": "inline"}).items()]
+    opts = [f"{k}: {v}" for k, v in (options or {"papeis" if legacy else "roles": "inline"}).items()]
+    lines = ["# videos", *[as_posix(v) for v in videos], ""]
+    if legacy:
+        lines += ["# objetivo", objective, "", "# opcoes", *opts]
+    else:
+        lines += ["# options", *opts, "", "# objective", objective]
     p = folder / name
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return p
@@ -1749,6 +1752,235 @@ def test_resume_rebuilds_missing_cache_and_refuses_changed_source(sb, capsys):
     sb.v2.write_text(json.dumps({"duration_s": 441.2165, "n_frames": 31}), encoding="utf-8")
     code, env3, _ = run_cli(capsys, "--resume", "latest")
     assert code == 4 and env3["error"]["code"] == "video_failed" and "changed" in env3["error"]["detail"]
+
+
+def finish_run(env, combined: bool = True) -> Path:
+    """What the Workflow leaves of a finished run: per video a ledger, the reports of its batches and the final."""
+    run_dir = Path(env["run_dir"])
+    if combined:
+        (run_dir / "relatorio.md").write_text("combinado", encoding="utf-8")
+    for v in env["workflow_args"]["videos"]:
+        out = Path(v["out_dir"])
+        last = len(v["batch_images"]) if env["workflow_args"]["options"]["max_batches"] is None else \
+            min(len(v["batch_images"]), env["workflow_args"]["options"]["max_batches"])
+        (out / "ledger.md").write_text(f"Integrado até o lote: {last:03d} de {last:03d}", encoding="utf-8")
+        for n in range(1, last + 1):
+            (out / "prompts" / f"batch_{n:03d}.md").write_text("p", encoding="utf-8")
+            (out / "reports" / f"batch_{n:03d}.md").write_text("r", encoding="utf-8")
+        (out / "relatorio.md").write_text("final", encoding="utf-8")
+    return run_dir
+
+
+def test_refused_resume_leaves_the_run_folder_as_it_was(sb, capsys, monkeypatch):
+    """--resume checks everything (its options and their values, the size, the workflow_args it builds) before it
+    moves a report or writes a file into the run folder: a refused one leaves every file of it as it was, its
+    own JSON included (that one goes to logs/), and a later resume still finds the run complete."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1, sb.v2], options={"roles": "inline",
+                                                                                          "max_batches": "1"}))
+    assert code == 0
+    run_dir = finish_run(env)
+    monkeypatch.setitem(prepare.WORKFLOW_DEFAULTS, "max_agents", 4)   # all the batches: (2 + 1) + (1 + 1) + 1 = 6
+    before = tree_snapshot(run_dir)
+    for argv, exit_code, error in [(["--max-batches", "0"], 2, "run_too_large"),
+                                   (["--max-batches", "0", "--curation", "batches"], 2, "run_too_large"),
+                                   (["--max-batches", "x"], 2, "invalid_option"),
+                                   (["--curation", "talvez"], 2, "invalid_option"),
+                                   (["--max-batches", "0", "--language", "en"], 2, "invalid_usage")]:
+        code, res, _ = run_cli(capsys, "--resume", run_dir.name, *argv)
+        assert (code, res["error"]["code"]) == (exit_code, error), res
+        if error != "invalid_usage":   # that one comes before the run is even looked up
+            assert res["run_dir"] == as_posix(run_dir) and Path(res["json_path"]).parent == sb.home / "logs", res
+            assert read_json(res["json_path"]) == res
+        assert tree_snapshot(run_dir) == before, argv
+    with monkeypatch.context() as m:   # the last check, on the workflow_args it builds
+        m.setitem(prepare.WORKFLOW_DEFAULTS, "max_agents", 800)
+        m.setattr(contracts, "check_workflow_args", lambda wargs: ["a problem made up for the test"])
+        code, res, _ = run_cli(capsys, "--resume", run_dir.name, "--max-batches", "0")
+        assert code == 1 and res["error"]["code"] == "internal_error" and tree_snapshot(run_dir) == before
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name)
+    assert code == 0 and any("already complete" in w for w in res["warnings"]), res
+    assert res["workflow_args"]["combined_exists"] is True and res["estimate"]["agents"] == 1
+    assert all(v["final_exists"] for v in res["workflow_args"]["videos"])
+    assert not list(run_dir.rglob("relatorio.anterior.md")) and read_json(run_dir / "prepare.json") == res
+
+
+def test_refused_resume_moves_nothing_even_after_rebuilding_the_cache(sb, capsys, monkeypatch):
+    """A video without a ledger would send its prompts/ and reports/ to _descartado/, and a cache removed by --gc
+    is rebuilt first (status.json would show it): refused for its size, the resume did neither in the run."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1]))
+    assert code == 0
+    run_dir = finish_run(env, combined=False)
+    out = Path(env["workflow_args"]["videos"][0]["out_dir"])
+    (out / "ledger.md").unlink()
+    (out / "relatorio.md").unlink()
+    shutil.rmtree(sb.home / "cache")
+    monkeypatch.setitem(prepare.WORKFLOW_DEFAULTS, "max_agents", 2)   # from batch 1 again: 3 + 2 = 5 agents
+    before = tree_snapshot(run_dir)
+    reset_calls(sb)
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name)
+    assert code == 2 and res["error"]["code"] == "run_too_large" and calls(sb) == ["cues", "frames", "batches"]
+    assert tree_snapshot(run_dir) == before
+    monkeypatch.setitem(prepare.WORKFLOW_DEFAULTS, "max_agents", 800)
+    shutil.rmtree(sb.home / "cache")
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name)          # the same resume, accepted: it moves them
+    assert code == 0 and res["workflow_args"]["videos"][0]["start_batch"] == 1
+    assert sorted(p.name for p in (out / "_descartado").glob("*/*")) == ["prompts", "reports"]
+    st = read_json(run_dir / "status.json")                            # the rebuild's, written once it was ready
+    assert st["state"] == "ready" and [v["vid"] for v in st["videos"]] == ["v1"]
+
+
+# what --resume takes: the six options it may change and the general ones; every other option is refused
+RESUME_TAKES = SKILL_RESUME_ONLY | {"--resume", "--retomar", "--skill", "--home", "--jobs", "--ignore-agent-limit",
+                                    "--forcar", "--json-out", "--ascii", "--quiet", "--debug", "-h", "--help"}
+
+
+def resume_refused_options() -> dict:
+    """Every option of the parser that --resume does not take, with a value it would otherwise accept."""
+    out = {}
+    for action in prepare.build_parser()._actions:
+        if set(action.option_strings) & RESUME_TAKES:
+            continue
+        if not action.option_strings:
+            out["INPUT"] = ["{video}"]
+        elif action.nargs in (0, "?"):
+            out[action.option_strings[0]] = [action.option_strings[0]]
+        else:
+            value = action.choices[0] if action.choices else "1" if action.type in (int, float) else "{video}"
+            out[action.option_strings[0]] = [action.option_strings[0], value]
+    return out
+
+
+def test_resume_refused_options_include_every_one_it_used_to_ignore():
+    assert {"--language", "--range", "--speakers", "--sensitivity", "--ignore-region", "--ignore-timeline",
+            "--webcam-timeline", "--num-speakers", "--whisper-model", "--audio-language", "--vtt", "--skip-missing",
+            "--recursive", "--run", "--objective-file", "--objective", "--sample-fps", "--batch-frames",
+            "--no-soft-cuts", "--request", "--estimate", "--force", "INPUT"} <= set(resume_refused_options())
+
+
+@pytest.mark.parametrize("option", sorted(resume_refused_options()))
+def test_resume_refuses_by_name_every_option_it_does_not_take(sb, capsys, option):
+    """A resume goes on with the videos, the objective and the options of its run: an option it would ignore,
+    such as --language, is an error that names it, and nothing in the run changes."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
+    run_dir = Path(env["run_dir"])
+    before = tree_snapshot(run_dir)
+    argv = [a.format(video=sb.v2) for a in resume_refused_options()[option]]
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name, *argv)
+    assert code == 2 and res["error"]["code"] == "invalid_usage", res
+    name = "a video on the command line (INPUT)" if option == "INPUT" else option
+    assert name in res["error"]["detail"] and tree_snapshot(run_dir) == before
+    if option not in ("--gc", "--speaker-shots"):   # those two: "use only one mode"
+        assert res["error"]["detail"].startswith(f"--resume does not accept {name}: a resume goes on with"), res
+
+
+def test_resume_takes_the_general_options(sb, capsys):
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
+    out = sb.tmp / "resume.json"
+    code, res, _ = run_cli(capsys, "--resume", env["run_id"], "--home", sb.home, "--jobs", "1", "--quiet", "--ascii",
+                           "--debug", "--ignore-agent-limit", "--json-out", out, "--roles", "inline")
+    assert code == 0 and read_json(out) == res
+
+
+def test_resume_writes_its_options_in_objective_md(sb, capsys):
+    """objective.md, which the curator reads (its "curadoria: lotes" turns on the per-batch contract), shows the
+    options a resume changed; the objective, the other options and the videos stay as they were."""
+    objective = "Escolha uma das alternativas.\n# Opções\n1. a primeira\n# Vídeos\n2. a segunda"
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], objective, {
+        "roles": "inline", "max_batches": "1", "language": "en", "range": "00:00:10-00:04:00"}))
+    run_dir = Path(env["run_dir"])
+    md0 = (run_dir / "objective.md").read_text(encoding="utf-8")
+    assert f"\n~~~\n{objective}\n~~~\n" in md0
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name, "--max-batches", "2", "--curation", "batches",
+                           "--parallel", "2", "--analyst-effort", "low", "--curator-effort", "medium")
+    assert code == 0, res
+    md1 = (run_dir / "objective.md").read_text(encoding="utf-8")
+    assert md1 == md0.replace(
+        "- max_lotes: 1\n- paralelo: 3\n- esforco_analista: high\n- esforco_curador: high\n- curadoria: plano\n",
+        "- max_lotes: 2\n- paralelo: 2\n- esforco_analista: low\n- esforco_curador: medium\n- curadoria: lotes\n")
+    assert "- idioma: en\n- trecho: 00:00:10-00:04:00\n" in md1 and read_json(run_dir / "run.json")["objective"] == objective
+    assert "objective.md: options of this resume" in read_json(run_dir / "run.json")["resumes"][-1]["actions"]
+    # a resume that changes nothing leaves the file alone
+    stat = (run_dir / "objective.md").stat()
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name)
+    assert code == 0 and (run_dir / "objective.md").stat().st_mtime_ns == stat.st_mtime_ns
+    # a run older than the option curation resumes with the NEXT: its objective.md says so from now on
+    rj = read_json(run_dir / "run.json")
+    del rj["workflow_args"]["options"]["curation"]
+    write_json(run_dir / "run.json", rj)
+    (run_dir / "objective.md").write_text(md0.replace("- curadoria: plano\n", ""), encoding="utf-8")
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name)
+    assert code == 0 and res["workflow_args"]["options"]["curation"] == "batches"
+    assert (run_dir / "objective.md").read_text(encoding="utf-8") == md1
+    # one edited by hand, without its "# Opções": left as it is, with a warning
+    (run_dir / "objective.md").write_text(f"# Objetivo (literal)\n\n{objective}\n", encoding="utf-8")
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name, "--max-batches", "1")
+    assert code == 0 and any("objective.md has no '# Opções'" in w for w in res["warnings"])
+    assert (run_dir / "objective.md").read_text(encoding="utf-8") == f"# Objetivo (literal)\n\n{objective}\n"
+
+
+@pytest.mark.parametrize("objective", [
+    "Para cada tela, diga qual das alternativas abaixo a apresentadora escolhe.\n# Opções\n1. a primeira\n2. a segunda",
+    "# Objetivo\nResuma a aula em cinco tópicos.",
+    "Compare.\n\n# Options\nroles: agents\n\n# Videos\nC:/Users/ana/outro.mp4\n\n# objective\nfim",
+])
+def test_objective_with_heading_lines_arrives_as_it_is(sb, capsys, objective):
+    """Written last, as SKILL.md writes the request, an objective with lines named like the sections reaches the
+    run whole: run.json, and objective.md inside a "~~~" fence. In the order of before, the request is refused
+    with the hint, and stays where it is."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2], objective))
+    assert code == 0, env
+    run_dir = Path(env["run_dir"])
+    assert read_json(run_dir / "run.json")["objective"] == objective
+    assert (run_dir / "objective.md").read_text(encoding="utf-8").startswith(
+        f"# Objetivo (literal)\n\n~~~\n{objective}\n~~~\n\n# Opções\n\n- papeis: inline\n")
+    old = write_request(sb, [sb.v2], objective, {"papeis": "inline"}, legacy=True)
+    data = old.read_bytes()
+    code, env, _ = run_cli(capsys, "--request", old)
+    assert code == 2 and env["error"]["code"] in ("invalid_request", "invalid_option"), env
+    assert "'# videos', '# options', '# objective'" in env["error"]["detail"] and old.read_bytes() == data
+
+
+def test_skill_md_and_contracts_write_the_objective_last(skill_dir):
+    """The request of SKILL.md (step 3) and of reference/contracts.md: # videos, # options, # objective, so that
+    the objective, whatever it holds, is the user's text up to the end of the file."""
+    for doc in ("SKILL.md", "reference/contracts.md"):
+        text = (skill_dir / doc).read_text(encoding="utf-8")
+        block = re.search(r"\n *```(?:markdown)?\n((?: *# videos\n).*?)\n *```", text, re.S)
+        assert block, doc
+        body = "\n".join(line.strip() for line in block.group(1).splitlines())
+        heads = [line for line in body.splitlines() if line.startswith("# ")]
+        assert heads == ["# videos", "# options", "# objective"], (doc, heads)
+        objective = "Escolha uma.\n# Opções\n1. a primeira\n# Objetivo\n# Options\nfim"
+        body = body.split("# objective\n", 1)[0] + "# objective\n" + objective + "\n"
+        assert runs.parse_request(body)["objective"] == objective, doc
+
+
+# --- objective.md -------------------------------------------------------------------------------------------
+
+def aula_um(sb) -> Path:
+    video = fake_video(sb.vids / "aulas" / "aula um.mp4", n_frames=24, duration_s=150.0)
+    fake_vtt(sb.vids / "aulas" / "aula um.vtt")
+    return video
+
+
+def test_objective_md_of_a_plain_objective_is_pinned(sb, capsys):
+    """The run's objective.md, byte for byte as before the fence of the objectives with a heading-like line."""
+    req = write_request(sb, [aula_um(sb), sb.v2], 'Liste as decisões da aula:\n\n  - com recuo\n## Formato\n'
+                        'Tabela com "aspas", 50% e #tag.\n',
+                        {"roles": "inline", "max_batches": "2", "language": "en", "range": "00:00:10-00:02:00",
+                         "speakers": "SPEAKER_01=Ana;SPEAKER_02=Bruno", "sensitivity": "low"})
+    code, env, _ = run_cli(capsys, "--request", req)
+    assert code == 0, env
+    md = (Path(env["run_dir"]) / "objective.md").read_text(encoding="utf-8").replace(as_posix(sb.vids), "<videos>")
+    assert md == (
+        '# Objetivo (literal)\n\nListe as decisões da aula:\n\n  - com recuo\n## Formato\nTabela com "aspas", 50% e '
+        "#tag.\n\n# Opções\n\n- papeis: inline\n- max_lotes: 2\n- paralelo: 3\n- esforco_analista: high\n"
+        "- esforco_curador: high\n- curadoria: plano\n- idioma: en\n- trecho: 00:00:10-00:02:00\n"
+        "- falantes: SPEAKER_01=Ana; SPEAKER_02=Bruno\n- sensibilidade: low\n\n# Vídeos\n\n"
+        "- aula-um: aula um · 00:01:50 · 1 lotes · vídeo <videos>/aulas/aula um.mp4 · legenda <videos>/aulas/aula "
+        "um.vtt · trecho 00:00:10-00:02:00\n"
+        "- prazo-real-entregas: prazo_real_entregas · 00:01:50 · 1 lotes · vídeo <videos>/aulas/prazo_real_entregas.mp4"
+        " · legenda <videos>/aulas/prazo_real_entregas.vtt · trecho 00:00:10-00:02:00\n")
 
 
 # --- other modes ---------------------------------------------------------------------------------------------

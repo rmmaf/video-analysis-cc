@@ -1,10 +1,10 @@
 """Run folders, the request file (request.md), resume scan and workflow_args (plan, unified
 contract items 1-4; design-agentic DL-2, DL-5, DL-6, DL-11, DL-12).
 
-- ``parse_request``: sections ``# videos`` (one path per line), ``# objective`` (literal text) and
-  ``# options`` (``key: value``; the value is the rest of the line after the first ":").
-  Headings are matched without accents or case; the Portuguese names of before the rename
-  (``# objetivo``, ``# opcoes``, also "# Opções") still work.
+- ``parse_request``: sections ``# videos`` (one path per line), ``# options`` (``key: value``; the value
+  is the rest of the line after the first ":") and ``# objective`` (literal text). Headings are matched
+  without accents or case; the Portuguese names of before the rename (``# objetivo``, ``# opcoes``, also
+  "# Opções") still work. An objective written last runs to the end of the file, headings included.
 - ``normalize_options``: validates the option values (request or CLI) into typed values, under the
   keys of ``OPTION_KEYS`` (the request's keys and the command-line options: --max-batches ->
   max_batches). The Portuguese keys of before the rename (``OPTION_NAMES``) still work.
@@ -16,6 +16,10 @@ contract items 1-4; design-agentic DL-2, DL-5, DL-6, DL-11, DL-12).
   video starts at batch 1; ``relatorio.md`` becomes ``relatorio.anterior.md`` when work remains. The
   final report is never ``report.md`` (Claude Code blocks subagents from writing report.md, summary.md
   and findings.md); a legacy ``report.md`` of an older run still counts as the final (``_settle_final``).
+  ``plan_video`` and ``plan_combined`` give the same state without touching anything, with the moves that
+  ``apply_moves`` makes later: prepare.py --resume moves nothing before all its checks passed.
+- ``objective_markdown``: the run's objective.md; ``objective_options`` puts new values of the options a
+  resume changes in it, and nothing else.
 - ``build_workflow_args``: the v1 object the Workflow script validates.
 - ``new_request_path``: one request file per call, ``requests/request-<UTC stamp>-<6 hex>.md``, so two
   sessions never write the same file. ``load_request`` reads it once and ``settle_request`` ends it:
@@ -49,7 +53,8 @@ from .common import (as_posix, atomic_write_bytes, fmt_hms, is_appledouble, ms_t
 __all__ = [
     "FINAL_MD", "LEGACY_FINAL_MD", "OPTION_KEYS", "OPTION_NAMES", "REQUEST_MD", "RunError", "build_workflow_args",
     "consume_request", "copy_roles", "estimate_agents", "find_run", "new_run", "normalize_options",
-    "objective_markdown", "parse_range", "parse_request", "read_request", "resume_combined", "resume_video",
+    "objective_markdown", "objective_options", "parse_range", "parse_request", "read_request", "resume_combined",
+    "resume_video", "plan_combined", "plan_video", "apply_moves",
     "run_slug",
     "scaffold_video",
     "REQUEST_MAX_AGE_DAYS", "check_run_names", "in_requests", "is_generated_request", "is_run_id", "load_request",
@@ -92,6 +97,9 @@ _SECTIONS = {"videos": "videos", "video": "videos", "objective": "objective", "o
              "options": "options", "option": "options", "opcoes": "options", "opcao": "options"}
 _HEADING_RE = re.compile(r"^#[ \t]+(\S.*?)[ \t#]*$")
 _BULLET_RE = re.compile(r"^(?:[-*+][ \t]+)")
+# the end of an error that a line of the objective may have caused, in a request with the objective before '# options'
+_LAST_HINT = ("; if a line of the objective looks like a heading, write the request in the order '# videos', "
+              "'# options', '# objective': the objective, last, is taken as it is up to the end of the file")
 
 
 def _strip_quotes(s: str) -> str:
@@ -102,24 +110,47 @@ def _strip_quotes(s: str) -> str:
     return s
 
 
+def _section(line: str) -> str | None:
+    m = _HEADING_RE.match(line)
+    return _SECTIONS.get(fold(m.group(1))) if m else None
+
+
 def parse_request(text: str) -> dict:
     """``{"videos": [str], "objective": str, "options": {key: value or [values]}}``, with the options
     under their internal keys (``OPTION_KEYS``).
+
+    The objective is the user's text. When its section is the last one, as the skill writes the request
+    (``# videos``, ``# options``, ``# objective``), it runs to the end of the file and no line in it is
+    read as a heading: a ``# Opções`` or ``# Objetivo`` of the user's stays in the objective. "Last": no
+    heading after it opens a section that did not come before it. Otherwise (the order of before,
+    ``# objective`` then ``# options``) headings are read everywhere, as before, and an error that a line
+    of the objective may have caused says to write the objective last.
 
     Raises RunError ``invalid_request`` (missing/duplicated section, text before the first
     section, option line without ":"), ``missing_objective`` (empty objective) or
     ``invalid_option`` (unknown or repeated option).
     """
     text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    names = [_section(line) for line in lines]
+    last = None   # the line of the objective's heading, when the objective runs to the end of the file
+    if "objective" in names:
+        at = names.index("objective")
+        if all(n is None or n in names[:at + 1] for n in names[at + 1:]):
+            last = at
     blocks: dict[str, list[str]] = {}
+    heads: dict[str, str] = {}   # each section's heading, as written
     current: str | None = None
-    for line in text.split("\n"):
-        m = _HEADING_RE.match(line)
-        name = _SECTIONS.get(fold(m.group(1))) if m else None
-        if name:
+    for i, (line, name) in enumerate(zip(lines, names)):
+        if last is not None and i > last:
+            blocks["objective"].append(line)
+        elif name:
             if name in blocks:
-                raise RunError("invalid_request", f"the section '# {name}' appears twice in the request")
+                raise RunError("invalid_request", f"the section '# {name}' appears twice in the request "
+                               f"({heads[name]!r}, then {line.strip()[:80]!r})"
+                               + (_LAST_HINT if "objective" in blocks else ""))
             blocks[name] = []
+            heads[name] = line.strip()[:80]
             current = name
         elif current is None:
             if line.strip():
@@ -145,21 +176,28 @@ def parse_request(text: str) -> dict:
     if not objective.strip():
         raise RunError("missing_objective", "the section '# objective' is empty")
     options: dict[str, Any] = {}
-    for raw in blocks.get("options", []):
-        line = _BULLET_RE.sub("", raw.strip())
-        if not line:
-            continue
-        if ":" not in line:
-            raise RunError("invalid_request", f"option line without ':' in '# options': {line[:80]!r} (use key: value)")
-        key, value = line.split(":", 1)
-        canon = option_key(key)
-        value = _strip_quotes(value)
-        if canon in ("ignore_region", "ignore_timeline"):
-            options.setdefault(canon, []).append(value)
-        elif canon in options:
-            raise RunError("invalid_option", f"the option {canon!r} appears twice in the request")
-        else:
-            options[canon] = value
+    order = list(blocks)
+    try:
+        for raw in blocks.get("options", []):
+            line = _BULLET_RE.sub("", raw.strip())
+            if not line:
+                continue
+            if ":" not in line:
+                raise RunError("invalid_request",
+                               f"option line without ':' in '# options': {line[:80]!r} (use key: value)")
+            key, value = line.split(":", 1)
+            canon = option_key(key)
+            value = _strip_quotes(value)
+            if canon in ("ignore_region", "ignore_timeline"):
+                options.setdefault(canon, []).append(value)
+            elif canon in options:
+                raise RunError("invalid_option", f"the option {canon!r} appears twice in the request")
+            else:
+                options[canon] = value
+    except RunError as exc:
+        if "options" in order and order.index("objective") < order.index("options"):
+            raise RunError(exc.code, exc.detail + _LAST_HINT) from None
+        raise
     return {"videos": videos, "objective": objective, "options": options}
 
 
@@ -500,22 +538,64 @@ def scaffold_video(out_dir: str | os.PathLike) -> Path:
     return out
 
 
+# a line that Markdown, or a reader, takes for a top-level heading: "# Opções", or a setext "===" underline
+_H1_LIKE_RE = re.compile(r"^ {0,3}(?:#(?:[ \t]|$)|=+[ \t]*$)")
+_OPTIONS_H, _VIDEOS_H = "# Opções", "# Vídeos"
+
+
 def objective_markdown(objective: str, options: list[str], videos: list[str]) -> str:
-    """objective.md (DL-5): ``# Objetivo (literal)`` exactly as given, ``# Opções``, ``# Vídeos``.
-    An option or a video is one item on one line (``one_line``): they carry titles, file names and
-    paths, and a line break in one of those would start a line that passes for a section or an item."""
+    """objective.md (DL-5): ``# Objetivo (literal)`` exactly as given, ``# Opções``, ``# Vídeos``. An
+    objective with a line that looks like a heading of this file (``# Opções``, ``# Objetivo``...) goes
+    inside a ``~~~`` fence, longer than any run of "~" in it, so that nobody reads that line as a section.
+    An option or a video is one item on one line (``one_line``): they carry titles, file names and paths,
+    and a line break in one of those would start a line that passes for a section or an item."""
     lines = objective.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     while lines and not lines[0].strip():
         lines = lines[1:]
     body = "\n".join(lines).rstrip()
+    if any(_H1_LIKE_RE.match(line) for line in body.split("\n")):
+        fence = "~" * max(3, 1 + max((len(run) for run in re.findall(r"~+", body)), default=0))
+        body = f"{fence}\n{body}\n{fence}"
     opt = "\n".join(f"- {one_line(o)}" for o in options) or "- (padrões)"
     vids = "\n".join(f"- {one_line(v)}" for v in videos)
-    return f"# Objetivo (literal)\n\n{body}\n\n# Opções\n\n{opt}\n\n# Vídeos\n\n{vids}\n"
+    return f"# Objetivo (literal)\n\n{body}\n\n{_OPTIONS_H}\n\n{opt}\n\n{_VIDEOS_H}\n\n{vids}\n"
+
+
+def objective_options(text: str, lines: list[str]) -> str | None:
+    """objective.md (``text``) with the option ``lines`` (``key: value``, as ``objective_markdown`` takes them)
+    in place of the lines of the same keys in its ``# Opções``; a key it lacks (a run older than the option)
+    is added after the last of the keys given that it has, or first. Everything else stays as it is: the
+    objective, the other options, the videos. The section is the last ``# Opções`` before the last
+    ``# Vídeos``, the two headings an objective's own lines can never be (theirs come before; options and
+    videos are "- " lines). None when ``text`` has no such section (a file edited by hand)."""
+    rows = text.split("\n")
+    try:
+        end = len(rows) - 1 - rows[::-1].index(_VIDEOS_H)
+        start = max(i for i in range(end) if rows[i] == _OPTIONS_H)
+    except ValueError:   # max() of nothing, too
+        return None
+    if not all(row.startswith("- ") or not row.strip() for row in rows[start + 1:end] + rows[end + 1:]):
+        return None      # what follows them is not a list: headings of the objective's own
+    keyed = {line.split(":", 1)[0]: line for line in lines}
+    section = rows[start + 1:end]
+    out, placed = [], set()
+    after = next((i for i, row in enumerate(section) if row.strip()), 0)   # with none of the keys: first
+    for row in section:
+        key = row[2:].split(":", 1)[0] if row.startswith("- ") else None
+        if key in keyed:
+            row = f"- {keyed[key]}"
+            placed.add(key)
+            after = len(out) + 1
+        out.append(row)
+    out[after:after] = [f"- {line}" for key, line in keyed.items() if key not in placed]
+    return "\n".join(rows[:start + 1] + out + rows[end:])
 
 
 def copy_roles(skill_dir: str | os.PathLike, roles_dir: str | os.PathLike) -> list[str]:
     """DL-6: copy ``<skill>/agents/*.md`` to ``<workspace>/roles/`` (byte-identical) on every run,
-    so inline agents read their role inside the already-allowed workspace."""
+    so inline agents read their role inside the already-allowed workspace. Each copy goes through a
+    temporary file of its own (``atomic_write_bytes``): two prepares that copy at once never write the
+    same temporary file, and an agent reads the old role or the new one, never half of one."""
     src = Path(skill_dir) / "agents"
     dst = Path(roles_dir)
     dst.mkdir(parents=True, exist_ok=True)
@@ -529,9 +609,7 @@ def copy_roles(skill_dir: str | os.PathLike, roles_dir: str | os.PathLike) -> li
         except OSError:
             same = False
         if not same:
-            tmp = target.with_name(f".{target.name}.tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, target)
+            atomic_write_bytes(target, data)
         names.append(f.name)
     return names
 
@@ -727,84 +805,108 @@ def find_run(home: str | os.PathLike, ref: str) -> Path:
     raise RunError("run_not_found", f"run {r!r} not found in {as_posix(runs)}")
 
 
-def _discard(out_dir: Path, stamp: str) -> list[str]:
-    """Move non-empty prompts/ and reports/ to _descartado/<stamp>/ (no ledger: start over)."""
-    moved = []
+def _discard(out_dir: Path, stamp: str) -> list[tuple[Path, Path]]:
+    """The moves of non-empty prompts/ and reports/ to _descartado/<stamp>/ (no ledger: start over)."""
+    moves = []
     for name in ("prompts", "reports"):
         src = out_dir / name
         if src.is_dir() and any(src.iterdir()):
             dst_root = out_dir / "_descartado" / stamp
-            dst_root.mkdir(parents=True, exist_ok=True)
             dst = dst_root / name
             n = 2
             while dst.exists():
                 dst = dst_root / f"{name}-{n}"
                 n += 1
-            _move(src, dst)
-            moved.append(as_posix(dst))
-    return moved
+            moves.append((src, dst))
+    return moves
 
 
-def _settle_final(folder: Path, remains: bool, label: str = "") -> tuple[bool, list[str]]:
+def _settle_final(folder: Path, remains: bool, label: str = "") -> tuple[bool, list[str], list[tuple[Path, Path]]]:
     """Is the final report of ``folder`` (a video's out_dir, or the run root for the combined one)
-    done? Returns (exists, actions).
+    done, once the moves it returns are made? Returns (exists, actions, moves).
 
-    With work left (``remains``) the final is moved to ``relatorio.anterior.md`` and the answer is
+    With work left (``remains``) the final goes to ``relatorio.anterior.md`` and the answer is
     False. A legacy ``report.md`` counts as the final too: with work left it is backed up the same
     way (as ``report.anterior.md`` when a ``relatorio.md`` was there as well); with nothing left it
-    is renamed to ``relatorio.md``, the path the Workflow derives for a skipped video and the CROSS."""
+    goes to ``relatorio.md``, the path the Workflow derives for a skipped video and the CROSS."""
     new, old = folder / FINAL_MD, folder / LEGACY_FINAL_MD
     tag = f" {label}" if label else ""
     actions: list[str] = []
+    moves: list[tuple[Path, Path]] = []
     if remains:
         backup = BACKUP_MD
         for src in (new, old):
             if src.is_file():
-                _move(src, folder / backup)
+                moves.append((src, folder / backup))
                 actions.append(f"{src.name}{tag} -> {backup}")
                 backup = LEGACY_BACKUP_MD
-        return False, actions
+        return False, actions, moves
     if not new.is_file() and old.is_file():
-        _move(old, new)
+        moves.append((old, new))
         actions.append(f"{LEGACY_FINAL_MD}{tag} -> {FINAL_MD} (new name of the final report)")
-    return new.is_file(), actions
+    return bool(moves) or new.is_file(), actions, moves
+
+
+def apply_moves(moves: list[tuple[Path, Path]]) -> None:
+    """Make the moves of ``plan_video`` or ``plan_combined``, in order (the destination's folder first)."""
+    for src, dst in moves:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        _move(src, dst)
+
+
+def plan_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str) -> dict:
+    """``resume_video`` without touching anything: the state the video will have once the moves under
+    ``"moves"`` (``[(src, dst)]``, for ``apply_moves``) are made and its folder is scaffolded, which the
+    caller does only after its own checks passed."""
+    out = Path(out_dir)
+    last = min(n_batches, max_batches) if max_batches else n_batches
+    actions: list[str] = []
+    ledger = (out / "ledger.md").is_file()
+    if not ledger:
+        moves = _discard(out, stamp)
+        actions += [f"no ledger: moved to {as_posix(dst)}" for _, dst in moves]
+        start = 1
+    else:
+        moves = []
+        start = next((n for n in range(1, last + 1) if not (out / "reports" / f"batch_{n:03d}.md").is_file()), last + 1)
+    remains = start <= last
+    final_exists, settled, final_moves = _settle_final(out, remains)
+    actions += settled
+    # without a ledger, a prompts/ with files goes to _descartado/: no prompt is left
+    prompt = remains and ledger and (out / "prompts" / f"batch_{start:03d}.md").is_file()
+    return {"start_batch": start, "last": last, "ledger_exists": ledger, "start_prompt_exists": bool(prompt),
+            "final_exists": final_exists, "remaining": 0 if final_exists else max(0, last - start + 1),
+            "actions": actions, "moves": moves + final_moves}
 
 
 def resume_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str) -> dict:
-    """Resume state of one video (DL-11), applying the file moves it implies.
+    """Resume state of one video (DL-11), applying the file moves it implies (``plan_video``, then
+    ``apply_moves`` and ``scaffold_video``).
 
     Returns ``{"start_batch", "last", "ledger_exists", "start_prompt_exists", "final_exists",
     "remaining", "actions"}``: ``start_batch`` is the first batch up to ``last`` without
     ``reports/batch_NNN.md`` (``last + 1`` when none is missing); ``final_exists`` only when
     ``relatorio.md`` (or a legacy ``report.md``, renamed to it) exists and no batch remains.
     """
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    last = min(n_batches, max_batches) if max_batches else n_batches
-    actions: list[str] = []
-    ledger = (out / "ledger.md").is_file()
-    if not ledger:
-        for dst in _discard(out, stamp):
-            actions.append(f"no ledger: moved to {dst}")
-        start = 1
-    else:
-        start = next((n for n in range(1, last + 1) if not (out / "reports" / f"batch_{n:03d}.md").is_file()), last + 1)
-    scaffold_video(out)
-    remains = start <= last
-    final_exists, settled = _settle_final(out, remains)
-    actions += settled
-    prompt = remains and (out / "prompts" / f"batch_{start:03d}.md").is_file()
-    return {"start_batch": start, "last": last, "ledger_exists": ledger, "start_prompt_exists": bool(prompt),
-            "final_exists": final_exists, "remaining": 0 if final_exists else max(0, last - start + 1),
-            "actions": actions}
+    st = plan_video(out_dir, n_batches, max_batches, stamp)
+    apply_moves(st.pop("moves"))
+    scaffold_video(out_dir)
+    return st
+
+
+def plan_combined(run_dir: str | os.PathLike, states: list[dict]) -> tuple[bool, list[str], list[tuple[Path, Path]]]:
+    """``resume_combined`` without touching anything: (combined_exists, actions, moves for ``apply_moves``)."""
+    remains = len(states) > 1 and any(not s["final_exists"] for s in states)
+    return _settle_final(Path(run_dir), remains, "combined")
 
 
 def resume_combined(run_dir: str | os.PathLike, states: list[dict]) -> tuple[bool, list[str]]:
     """The run-root relatorio.md (combined): moved to relatorio.anterior.md when there are 2+ videos
     and any of them will run; otherwise, if it exists, the CROSS is skipped. A legacy report.md counts
     as it (``_settle_final``). Returns (combined_exists, actions)."""
-    remains = len(states) > 1 and any(not s["final_exists"] for s in states)
-    return _settle_final(Path(run_dir), remains, "combined")
+    exists, actions, moves = plan_combined(run_dir, states)
+    apply_moves(moves)
+    return exists, actions
 
 
 def estimate_agents(states: list[dict], curation: str = WORKFLOW_DEFAULTS["curation"]) -> int:

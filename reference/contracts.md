@@ -26,16 +26,22 @@ escaping. Outside the restricted mode (section 2), for manual use, any request f
 # videos
 C:/Users/<user>/Downloads/prazo_real_entregas.mp4
 
-# objective
-Explique o indicador "prazo real entregas": o que é pedido, de onde vem cada dado citado e o que
-aparece na tela quando cada fonte é mencionada
-
 # options
 roles: inline
 max_batches: 2
+
+# objective
+Explique o indicador "prazo real entregas": o que é pedido, de onde vem cada dado citado e o que
+aparece na tela quando cada fonte é mencionada
 ```
 
-- Sections: exactly the lines `# videos`, `# objective` and `# options`.
+- Sections: exactly the lines `# videos`, `# options` and `# objective`, in this order, the objective
+  last. From the `# objective` line to the end of the file, everything is the objective, as it is: a
+  line of the user's such as `# Opções`, `# Objetivo` or `# Options` is text of the objective, not a
+  section. ("Last": no heading after it opens a section that did not come before it.) In the order of
+  before, `# objective` then `# options`, which still works, a heading is read as one anywhere, so such a
+  line opens a section of its own and the request is refused (`invalid_request` or `invalid_option`),
+  with the hint to write the objective last.
 - `# videos`: one path per line (file, folder, or wildcard with `*`/`?`), without quotes; `~/` is the
   user folder. Folder: only the videos in it, without subfolders. Names that start with `._` (the
   metadata macOS leaves on external and network drives) are ignored. On Linux, names that differ only in
@@ -45,7 +51,8 @@ max_batches: 2
   does not let the skill read is `permission_denied`, never a folder without videos.
   On macOS and Linux, a video with a `\` in its name, or in the name of a folder above it, is refused
   (`video_not_found`, with the hint to rename it): the skill writes every path with `/` only.
-- `# objective`: the user's text, verbatim, on one or more lines. It goes to the run's `objective.md`.
+- `# objective`: the user's text, verbatim, on one or more lines. It goes to the run's `objective.md`
+  (section 4), inside a `~~~` fence when it has a line that reads as a heading of that file.
 - `# options`: `key: value`, one per line; the value is the rest of the line after the first `:`.
   `roles` always; `language` when the objective is not in Portuguese; the others, only the ones given.
 
@@ -140,8 +147,12 @@ python "<skill>/scripts/prepare.py" --skill --resume <run_id> [--roles agents|in
   for it: then `missing_vtt`, as before, so that the person chooses.
 - `--resume` accepts only `--roles`, `--max-batches`, `--parallel`, `--analyst-effort`,
   `--curator-effort` and `--curation`; an option not given keeps the value stored in the run (`--curation`
-  of a run older than the option: `batches`). It refuses `--request` (or `--pedido`), inputs, `--estimate` and
-  `--force`.
+  of a run older than the option: `batches`). Besides them, only the general `--home`, `--jobs`,
+  `--ignore-agent-limit`, `--json-out`, `--ascii`, `--quiet` and `--debug`. Any other option, which a
+  resume could only ignore (`--language`, `--range`, `--speakers`, `--sensitivity`, `--request`, a video,
+  `--estimate`, `--force`…), is refused by name before anything is read: exit code 2, `invalid_usage`,
+  `--resume does not accept --language: …`. The videos, the objective, the language and the range are the
+  run's; for others, a new analysis, which reuses the cache.
 - Manual use, outside the skill and without `--skill`: direct inputs (`<videos…> --objective-file <md> |
   --objective "…" [--run [NAME]]`; without an objective, it only warms the cache, without a run),
   `--gc [DAYS]` (default 30) and the parameters of [`parameters.md`](parameters.md); a path option may
@@ -181,6 +192,9 @@ numpy and Pillow: their absence only matters when some video needs to be probed 
 
 One JSON line, the last one on stdout. It is also saved to `<run_dir>/prepare.json` and to `logs/`. The
 stderr starts with `run_dir: …` and carries the progress; the run's `status.json` is updated every 5 s.
+A refused `--resume` writes nothing into the run folder, neither `prepare.json` nor `status.json`: its
+JSON is only in `logs/` (`json_path`), and a cache it rebuilt shows in `status.json` only once the resume
+is accepted (section 4, **Resume**).
 
 ```json
 {"ok": true, "mode": "prepare", "version": "1.2.0", "home": "C:/Users/<user>/video-analysis",
@@ -303,7 +317,7 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 | field | meaning |
 |---|---|
 | `run_id` | `YYYYMMDD-HHMMSS-<slug>` |
-| `objective_path` | the run's `objective.md`: `# Objetivo (literal)`, `# Opções`, `# Vídeos` |
+| `objective_path` | the run's `objective.md`: `# Objetivo (literal)`, `# Opções`, `# Vídeos`. An objective with a line that reads as a top-level heading (`# Opções`, `# Objetivo`, `# Options`, or text underlined with `=`) comes inside a `~~~` fence, longer than any run of `~` in it; the fence lines are not part of the objective. A resume writes its options (`papeis`, `max_lotes`, `paralelo`, `esforco_analista`, `esforco_curador`, `curadoria`) in `# Opções` again when they change |
 | `roles_dir` | `<central folder>/roles`, a copy of `agents/*.md` renewed on every run (read in inline mode) |
 | `roles_mode` | `agents` or `inline`, already demoted if the installed copies differ |
 | `language` | language of the reports |
@@ -391,7 +405,10 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
 that failed also counts as integrated, recorded as a gap. It is this header that makes each step of the
 curator idempotent on resume.
 
-**Resume** (`--resume`, DL-11 semantics of the agentic design):
+**Resume** (`--resume`, DL-11 semantics of the agentic design). It first checks everything: its options
+and their values, the cache (rebuilt when it is missing), the size (`run_too_large`) and the
+`workflow_args` it builds. Only then does it change the run folder, as below; a refused resume leaves
+every file of the folder as it was, so a later resume finds the run as before.
 
 - without `ledger.md`: `prompts/` and `reports/` go to `_descartado/`, and `start_batch` = 1;
 - with `relatorio.md` and pending work: it becomes `relatorio.anterior.md`; the same holds for the
@@ -400,6 +417,9 @@ curator idempotent on resume.
   combined one): without pending work, it is renamed to `relatorio.md`; with pending work, it goes to
   `relatorio.anterior.md` (or `report.anterior.md`, if there was also a `relatorio.md`);
 - `range` (`--range`): batches numbered 001… within the segment, with the frame ids of the whole video.
+- `objective.md`: when one of the six options a resume takes changes (or the line is missing, as
+  `curadoria` in a run older than the option), its line in `# Opções` is written again; the objective,
+  the other options and the videos stay byte for byte.
 
 | ledger | `start_batch` | `start_prompt_exists` | what the Workflow does |
 |---|---|---|---|
