@@ -615,16 +615,16 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 ### Unit tests (no ffmpeg)
 
 - **Analyzer** on synthetic numpy frames: classify paths, the cursor predicate table, settle/motion/backoff, revisit, hysteresis, cut-split windows, heartbeat.
-- **VTT:** snippets copied into `tests/data/vtt/`:
-  - WhisperX from "Subindo sua primeira VM" plus the `FALANTE_?` line from qa_1405;
-  - Teams from meta_entrega (CRLF, UUID ids, multi-line `<v>`, overlaps between speakers);
-  - varejonet (`<v>` without ids, `&#233;`);
-  - prazo_real_entregas (plain);
-  - call_campanhas_varejnet (no hours);
-  - the treinamento_workshop 59:59 → 1:00:00 switch;
-  - kit_escolar 17:26 (stutter);
-  - kpi_painel_resumido (125 s cue, non-monotonic);
-  - aba_pesquisas (rolling caption, 220 chars in 0.8 s);
+- **VTT:** synthetic snippets in `tests/data/vtt/`, one per structure found in real subtitle files. Their text is invented; excerpts of real subtitles stay out of git, in `tests/local/`:
+  - WhisperX prefixes for two speakers, plus a `FALANTE_?` line and a long cue without punctuation;
+  - Teams (CRLF, UUID ids, multi-line `<v>`, overlaps between speakers);
+  - `<v>` without ids, with character references (`&#233;`);
+  - plain, without speakers;
+  - no hours;
+  - the 59:59 → 1:00:00 switch;
+  - a stutter of identical short cues;
+  - a long cue, an end before its start and a non-monotonic start;
+  - a rolling caption and cues too fast to read;
   - a synthetic edge file: BOM, NOTE/STYLE/REGION, settings, `<c>`/`<i>`/karaoke tags, `&nbsp;`/`&lrm;`, zero-length cue, end < start, missing blank line, CR-only, a cp1252 copy.
 - **Alignment:** boundary equality excluded on both sides, zero-length cue on a boundary, nested overlaps, a cue spanning a batch boundary (`(cont.)`), frames without cues, range clipping.
 - **Batching:** exact multiples, tail merge, tail split above 25, text budget, a single frame over budget, soft-cut choice and tie-break, span limit.
@@ -632,7 +632,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 
 ### Real fixtures (`@pytest.mark.real`)
 
-Paths live in `tests/fixtures.json` with globs (needed for the curly apostrophe). Tests skip if a file is missing.
+Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed for the curly apostrophe). `tests/fixtures.json` shows its format with made-up entries and lists the ids the tests look up, with the limits below. Tests skip if the file, an entry or a video is missing.
 
 | Fixture | Acceptance |
 |---|---|
