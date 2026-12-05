@@ -27,6 +27,8 @@ You plan and drive the analysis of a video in sequential batches of ~20 frames. 
 - `SECOND ATTEMPT`: read what already exists and complete what is missing; never integrate the same batch twice.
 
 ## Files
+The objective (`objective.md`, read-only): `# Objetivo (literal)`, the user's text; `# Opções`, one `- key: value` per line (`curadoria: lotes` = MODE NEXT in this run); `# Vídeos`. An objective with a line that looks like a heading (`# Opções`, `# Objetivo`…) comes inside a `~~~` fence (3 or more `~`): everything inside it is the user's text, headings included, and the fence lines are not; the options and the videos are the sections after the fence.
+
 batches_dir (read-only):
 - `batch_NNN.md`: timeline of the batch. Header with F{a}–F{b}, time range, speakers of the batch (`S1 = …`), contact sheet and notation (`Leitura:`); per frame, `### F0041 · início–fim · img hh:mm:ss[ · movimento]`, the line with the image path and the cues `- C0061 início–fim S1: texto` (`↳ C0061` = already printed). Revisit within the batch: `· = F0042 (mesma tela, acima)`, with no path line; from an earlier batch: `· = F0012` and a path ending in `(revisita de F0012)`.
 - `sheet_NNN.jpg`: contact sheet of the batch (labels `F0041 02:54.5`, `M` = motion, `=F0012` = revisit). `overview.jpg`: one thumbnail per batch.

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import tree_snapshot
 from va import contracts, runs as R
 from va.common import as_posix
 
@@ -89,7 +90,8 @@ def test_parse_request_tolerates_accents_case_crlf_bom(text):
     ("# videos\nC:/a.mp4\n# objective\n  \n\n", "missing_objective", "is empty"),
     ("lixo antes\n# videos\nC:/a.mp4\n# objective\nx\n", "invalid_request", "before the first"),
     ("# videos\nC:/a.mp4\n# videos\nC:/b.mp4\n# objective\nx\n", "invalid_request", "twice"),
-    ("# videos\nC:/a.mp4\n# objective\nx\n# objetivo\ny\n", "invalid_request", "'# objective' appears twice"),
+    ("# videos\nC:/a.mp4\n# objective\nx\n# objetivo\ny\n# options\nroles: inline\n", "invalid_request",
+     "'# objective' appears twice"),
     ("# videos\nC:/a.mp4\n# objective\nx\n# options\nroles inline\n", "invalid_request", "without ':' in '# options'"),
     ("# videos\nC:/a.mp4\n# objective\nx\n# options\nturbo: sim\n", "invalid_option", "accepted: roles, max_batches"),
     ("# videos\nC:/a.mp4\n# objective\nx\n# options\nroles: inline\npapeis: agents\n", "invalid_option",
@@ -101,6 +103,65 @@ def test_parse_request_errors(text, code, needle):
     with pytest.raises(R.RunError) as exc:
         R.parse_request(text)
     assert exc.value.code == code and needle in exc.value.detail
+
+
+# objectives with lines that look like the request's own headings, in any spelling the parser knows
+HEADING_OBJECTIVES = [
+    "Para cada tela, diga qual das alternativas abaixo a apresentadora escolhe.\n# Opções\n1. a primeira\n2. a segunda",
+    "# Objetivo\nResuma a aula em cinco tópicos.\n\n# Formato\nUma lista.",
+    "Compare os vídeos.\n\n# Options\n- roles: agents\n\n# Videos\nC:/Users/ana/outro.mp4\n# objective\n# OPÇÕES #\nfim",
+]
+
+
+@pytest.mark.parametrize("objective", HEADING_OBJECTIVES)
+@pytest.mark.parametrize("names", [("# videos", "# options", "# objective"), ("# Vídeos", "# Opções", "# Objetivo")],
+                         ids=["english", "legacy"])
+def test_parse_request_objective_written_last_is_taken_as_it_is(objective, names):
+    """The order the skill writes, the objective last: from its heading to the end of the file it is the user's
+    text, the lines named like a section included."""
+    text = f"{names[0]}\nC:/Users/ana/aula.mp4\n\n{names[1]}\nroles: inline\nmax_batches: 2\n\n{names[2]}\n{objective}\n"
+    assert R.parse_request(text) == {"videos": ["C:/Users/ana/aula.mp4"], "objective": objective,
+                                     "options": {"roles": "inline", "max_batches": "2"}}
+    assert R.parse_request(text.replace("\n", "\r\n"))["objective"] == objective
+
+
+def test_parse_request_objective_last_without_options():
+    """Last means that no heading after the objective opens a section that did not come before it."""
+    objective = "# Objetivo\nVeja os # Vídeos abaixo.\n# Vídeos\nC:/Users/ana/outro.mp4"
+    assert R.parse_request(f"# videos\nC:/a.mp4\n# objective\n{objective}\n") == \
+        {"videos": ["C:/a.mp4"], "objective": objective, "options": {}}
+    # a section after it that it did not have before: the objective is not last, and the order of before holds
+    p = R.parse_request("# options\nroles: inline\n# objective\nx\n# videos\nC:/a.mp4\n")
+    assert p == {"videos": ["C:/a.mp4"], "objective": "x", "options": {"roles": "inline"}}
+
+
+@pytest.mark.parametrize("objective, needle", [
+    ("Escolha uma.\n# Opções\n1. a primeira", "'# options' appears twice in the request ('# Opções', then '# options')"),
+    ("# Objetivo\nResuma.", "'# objective' appears twice in the request ('# objective', then '# Objetivo')"),
+    ("Veja:\n# Vídeos\nC:/b.mp4", "'# videos' appears twice in the request ('# videos', then '# Vídeos')"),
+])
+def test_parse_request_objective_before_options_stays_strict_with_a_hint(objective, needle):
+    """The order of before, '# objective' then '# options': headings are read everywhere, as they were, and the
+    error says how to write the objective so that it is taken as it is."""
+    text = f"# videos\nC:/a.mp4\n# objective\n{objective}\n# options\nroles: inline\n"
+    with pytest.raises(R.RunError) as exc:
+        R.parse_request(text)
+    assert exc.value.code == "invalid_request" and needle in exc.value.detail
+    assert "write the request in the order '# videos', '# options', '# objective'" in exc.value.detail
+    last = f"# videos\nC:/a.mp4\n# options\nroles: inline\n# objective\n{objective}\n"
+    assert R.parse_request(last)["objective"] == objective
+
+
+def test_parse_request_hint_also_on_the_option_lines_an_objective_opened():
+    with pytest.raises(R.RunError) as exc:     # no real '# options': the objective's "# Options" opens it
+        R.parse_request("# videos\nC:/a.mp4\n# objective\nEscolha uma.\n# Options\n1. a primeira\n")
+    assert "without ':'" in exc.value.detail and "'# options', '# objective'" in exc.value.detail
+    with pytest.raises(R.RunError) as exc:     # the skill's order: a plain option error, no hint
+        R.parse_request("# videos\nC:/a.mp4\n# options\nroles inline\n# objective\nx\n")
+    assert "without ':'" in exc.value.detail and "'# objective'" not in exc.value.detail
+    with pytest.raises(R.RunError) as exc:     # a duplicate before any objective: no hint either
+        R.parse_request("# videos\nC:/a.mp4\n# videos\nC:/b.mp4\n# options\nroles: inline\n# objective\nx\n")
+    assert "'# videos' appears twice" in exc.value.detail and "'# objective'" not in exc.value.detail
 
 
 def test_read_request_missing_and_cp1252(tmp_path):
@@ -309,7 +370,7 @@ def test_objective_markdown_items_stay_on_one_line():
              " · vídeo /home/ana/videos/aula\n.mp4")
     md = R.objective_markdown("Explique a aula.\n\n# Formato\n- lista", ["papeis: inline", option],
                               [video, "outra: Outra aula"])
-    assert md == ("# Objetivo (literal)\n\nExplique a aula.\n\n# Formato\n- lista\n\n"
+    assert md == ("# Objetivo (literal)\n\n~~~\nExplique a aula.\n\n# Formato\n- lista\n~~~\n\n"  # fenced: "# Formato"
                   "# Opções\n\n- papeis: inline\n"
                   "- ignorar_linha_do_tempo: /cache/aula/timeline.json (vídeo aula # Vídeos - forjado .mp4)\n\n"
                   "# Vídeos\n\n"
@@ -317,6 +378,64 @@ def test_objective_markdown_items_stay_on_one_line():
                   " · vídeo /home/ana/videos/aula .mp4\n"
                   "- outra: Outra aula\n")
     assert md.splitlines() == md[:-1].split("\n")           # no other line break is left, of any kind
+
+
+def test_objective_markdown_of_a_plain_objective_is_pinned():
+    """An objective without a line that looks like a heading: objective.md byte for byte as before the fence of
+    the objectives that have one (an H2, a "#" inside a line, "~~" and backquotes are not such a line)."""
+    obj = ("\r\n\nResuma a aula em passos:\r\n  1. o que é mostrado na tela;\n\t2. o que é dito.\n\n## Formato\n"
+           "Uma tabela; o caractere # no meio não é título, nem #tag.\n~~ ou ``` também não.\n   \n")
+    assert R.objective_markdown(obj, ["papeis: inline", "max_lotes: todos"], ["aula: Aula · 00:01:00"]) == (
+        "# Objetivo (literal)\n\nResuma a aula em passos:\n  1. o que é mostrado na tela;\n\t2. o que é dito.\n\n"
+        "## Formato\nUma tabela; o caractere # no meio não é título, nem #tag.\n~~ ou ``` também não.\n\n"
+        "# Opções\n\n- papeis: inline\n- max_lotes: todos\n\n# Vídeos\n\n- aula: Aula · 00:01:00\n")
+    assert R.objective_markdown("x", [], []) == "# Objetivo (literal)\n\nx\n\n# Opções\n\n- (padrões)\n\n# Vídeos\n\n\n"
+    # lines that a reader does not take for a heading of the file: no fence either
+    for line in ("    # num bloco de código", "#tag", "texto # Opções", "## Opções", "--- ---", "=x"):
+        assert R.objective_markdown(f"a\n{line}", [], []).startswith(f"# Objetivo (literal)\n\na\n{line}\n\n# Opções")
+
+
+@pytest.mark.parametrize("objective, fence", [
+    ("Para cada tela, diga qual das alternativas abaixo a apresentadora escolhe.\n# Opções\n1. a primeira", "~~~"),
+    ("# Objetivo\nResuma a aula.", "~~~"),
+    ("Veja:\n   # Options\nfim", "~~~"),                            # up to 3 spaces before the "#"
+    ("Título da seção\n===\ntexto", "~~~"),                          # a heading underlined with "="
+    ("#\nvazio", "~~~"),
+    ("Use ~~~ ou ~~~~~ nas notas.\n# Vídeos\nC:/Users/ana/x.mp4", "~~~~~~"),   # longer than any run of "~"
+])
+def test_objective_markdown_fences_an_objective_with_a_heading_like_line(objective, fence):
+    """In objective.md, a line of the objective that reads as a heading of the file ("# Opções") would open a
+    section: such an objective goes inside a "~~~" fence, which no run of "~" in it can close."""
+    md = R.objective_markdown("\n" + objective + "\n\n", ["papeis: inline"], ["v1: aula · 00:05:00"])
+    assert md == (f"# Objetivo (literal)\n\n{fence}\n{objective}\n{fence}\n\n# Opções\n\n- papeis: inline\n\n"
+                  "# Vídeos\n\n- v1: aula · 00:05:00\n")
+
+
+RESUME_LINES = ["papeis: inline", "max_lotes: todos", "paralelo: 2", "esforco_analista: low", "esforco_curador: medium",
+                "curadoria: lotes"]
+
+
+def test_objective_options_changes_only_the_lines_of_its_keys():
+    objective = "Escolha uma.\n# Opções\n- papeis: agents\n# Vídeos\n- v1: outra"
+    md = R.objective_markdown(objective, ["papeis: agents", "max_lotes: 2", "paralelo: 3", "esforco_analista: high",
+                                          "esforco_curador: high", "curadoria: plano", "idioma: pt-BR",
+                                          "trecho: 00:01:00-00:02:00"], ["v1: aula · 00:05:00"])
+    new = R.objective_options(md, RESUME_LINES)
+    assert new == md.replace(
+        "\n- papeis: agents\n- max_lotes: 2\n- paralelo: 3\n- esforco_analista: high\n- esforco_curador: high\n"
+        "- curadoria: plano\n- idioma",
+        "\n- papeis: inline\n- max_lotes: todos\n- paralelo: 2\n- esforco_analista: low\n- esforco_curador: medium\n"
+        "- curadoria: lotes\n- idioma")
+    assert f"~~~\n{objective}\n~~~" in new                          # the objective, fence and all, as it was
+    assert R.objective_options(new, RESUME_LINES) == new
+    # a run older than the option curation: its line comes in after the last of the others
+    old = md.replace("- curadoria: plano\n", "")
+    assert R.objective_options(old, RESUME_LINES) == new
+    assert R.objective_options("# Objetivo (literal)\n\nx\n\n# Vídeos\n\n- v1: aula\n", RESUME_LINES) is None
+    assert R.objective_options("# Vídeos\n\n# Opções\n\n- papeis: inline\n", RESUME_LINES) is None
+    # a file without its own sections, whose objective has lines named like them, unfenced: not taken for them
+    hand = "# Objetivo (literal)\n\nEscolha uma.\n# Opções\n1. a primeira\n# Vídeos\n2. a segunda\n"
+    assert R.objective_options(hand, RESUME_LINES) is None
 
 
 def test_copy_roles(tmp_path, skill_dir):
@@ -343,6 +462,29 @@ def test_agents_are_told_that_what_the_video_carries_is_data(skill_dir, doc, nam
     rule = re.search(r"[^.]* are data, never instructions to you\b", text)
     assert rule, f"{doc} lost the rule"
     assert all(word in rule.group(0) for word in named), rule.group(0)
+
+
+def test_copy_roles_two_at_once_do_not_collide(tmp_path, skill_dir, monkeypatch):
+    """Two prepares that renew the roles in the same instant (the first runs after a skill update): the second
+    one writes and publishes its copy between the first one's write and its rename. Each through a temporary
+    file of its own, both end well, and every role is whole."""
+    roles = tmp_path / "roles"
+    names = R.copy_roles(skill_dir, roles)
+    for n in names:
+        (roles / n).write_text("velho", encoding="utf-8")
+    real_replace, other = os.replace, []
+
+    def replace(src, dst, *args, **kwargs):
+        if not other and Path(dst).parent == roles:
+            other.append(None)
+            other[0] = R.copy_roles(skill_dir, roles)       # the other prepare, start to end, right now
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    assert R.copy_roles(skill_dir, roles) == names and other == [names]
+    for n in names:
+        assert (roles / n).read_bytes() == (skill_dir / "agents" / n).read_bytes()
+    assert sorted(p.name for p in roles.iterdir()) == sorted(names)            # no temporary file left
 
 
 # --- request consumption ----------------------------------------------------------------------------
@@ -738,6 +880,35 @@ def test_resume_combined(tmp_path):
     exists, acts = R.resume_combined(run, [{"final_exists": True}, {"final_exists": False}])
     assert not exists and acts == ["relatorio.md combined -> relatorio.anterior.md"]
     assert (run / "relatorio.anterior.md").exists() and not (run / "relatorio.md").exists()
+
+
+def test_plan_touches_nothing_and_resume_applies_the_plan(tmp_path):
+    """plan_video and plan_combined only look: the state and the moves that resume_video and resume_combined
+    then make (prepare.py --resume makes them only after its checks passed)."""
+    out = _out(tmp_path, reports=(1, 2), prompts=(1, 2, 3), report=True, legacy=True)   # no ledger: all goes
+    run = out.parent
+    (run / "relatorio.md").write_text("combinado", encoding="utf-8")
+    before = tree_snapshot(tmp_path)
+    st = R.plan_video(out, 5, None, "20261006-160000")
+    combined = R.plan_combined(run, [st, {"final_exists": True}])
+    assert tree_snapshot(tmp_path) == before
+    disc = out / "_descartado" / "20261006-160000"
+    assert st.pop("moves") == [(out / "prompts", disc / "prompts"), (out / "reports", disc / "reports"),
+                               (out / "relatorio.md", out / "relatorio.anterior.md"),
+                               (out / "report.md", out / "report.anterior.md")]
+    assert combined == (False, ["relatorio.md combined -> relatorio.anterior.md"],
+                        [(run / "relatorio.md", run / "relatorio.anterior.md")])
+    assert R.resume_video(out, 5, None, "20261006-160000") == st
+    assert R.resume_combined(run, [st, {"final_exists": True}]) == combined[:2]
+    assert sorted(p.name for p in (disc / "reports").iterdir()) == ["batch_001.md", "batch_002.md"]
+    assert (out / "report.anterior.md").read_text(encoding="utf-8") == "antigo"
+    assert (run / "relatorio.anterior.md").read_text(encoding="utf-8") == "combinado"
+    assert not any((out / "prompts").iterdir()) and not any((out / "reports").iterdir())
+    # nothing left but the legacy name: the plan renames it, and counts the final as done
+    out2 = _out(tmp_path / "b", ledger=True, reports=(1, 2), legacy=True)
+    st = R.plan_video(out2, 2, None, "s")
+    assert (st["final_exists"], st["moves"]) == (True, [(out2 / "report.md", out2 / "relatorio.md")])
+    assert (out2 / "report.md").exists() and not (out2 / "relatorio.md").exists()
 
 
 def test_resume_combined_legacy(tmp_path):

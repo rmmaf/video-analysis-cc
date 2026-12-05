@@ -66,8 +66,8 @@ if va.old_python():
 
 from va import WEBCAM_DEFAULTS, WORKFLOW_DEFAULTS, WORKSPACE_DIRS, environment, cache, contracts, discover, runs, webcam  # noqa: E402
 from va import transcript  # noqa: E402
-from va.common import (as_posix, fmt_hms, parse_time, read_json, resolve_unicode_paths, setup_console,  # noqa: E402
-                       video_title, workspace_home, write_json, write_text)
+from va.common import (as_posix, atomic_write_bytes, fmt_hms, parse_time, read_json, resolve_unicode_paths,  # noqa: E402
+                       setup_console, video_title, workspace_home, write_json, write_text)
 
 SCRIPT_PATH = as_posix(SKILL_DIR / "workflow" / "video-analysis.js")
 WEBCAM_SCRIPT = SCRIPTS_DIR / "webcam_mask.py"   # run with the Python of the DeepFace environment
@@ -110,6 +110,10 @@ _DENIED_HINT = {   # permission_denied, by "is this macOS?": what the person doe
            "protected ones, such as a new folder in the home"),
     False: "Give this user permission to open the folder and to list it, or move the videos to a folder that it can read",
 }
+
+
+# what else --resume takes, in any mode (the parser's names): every other option is refused by name
+RESUME_GENERAL = ("resume", "skill", "home", "jobs", "ignore_agent_limit", "json_out", "ascii", "quiet", "debug")
 
 
 class Fail(Exception):
@@ -248,6 +252,7 @@ class Ctx:
         self.request_owned = False             # directly inside <home>/requests: the skill's to rename or delete
         self.consume = False
         self.partial_run = False
+        self.run_frozen = False                # a --resume before its checks passed: nothing goes into the run folder
         self.status: "Status | None" = None
         self.warnings: list[str] = []
 
@@ -281,7 +286,7 @@ def envelope(ctx: Ctx, ok: bool, error: dict | None = None, **fields) -> dict:
 def emit(ctx: Ctx, env: dict, code: int) -> int:
     env = cache.plain(env)
     targets = []
-    if ctx.run_dir is not None and ctx.run_dir.is_dir():
+    if ctx.run_dir is not None and ctx.run_dir.is_dir() and not ctx.run_frozen:
         targets.append(ctx.run_dir / "prepare.json")
     if ctx.json_log is not None:
         targets.append(ctx.json_log)
@@ -327,10 +332,11 @@ def rename_log(ctx: Ctx, stem: str) -> None:
 # --- status.json ------------------------------------------------------------------------------------
 
 class Status:
-    """<run_dir>/status.json, refreshed every STATUS_INTERVAL_S from the workers' progress files."""
+    """<run_dir>/status.json, refreshed every STATUS_INTERVAL_S from the workers' progress files. Not while
+    ``ctx.run_frozen``: then the document stays in ``doc``, for the caller to write once its checks passed."""
 
     def __init__(self, ctx: Ctx, videos: list[dict]):
-        self.path = ctx.run_dir / "status.json"
+        self.path = None if ctx.run_frozen else ctx.run_dir / "status.json"
         self.progress_dir = ctx.home / WORKSPACE_DIRS["tmp"] / f"progress-{ctx.run_id}"
         self.progress_dir.mkdir(parents=True, exist_ok=True)
         self.t0 = time.monotonic()
@@ -353,8 +359,9 @@ class Status:
                     v.update(stage=p.get("stage"), state=p.get("state"), info=p.get("info"))
             self.doc["updated"] = cache.iso_now()
             self.doc["elapsed_s"] = round(time.monotonic() - self.t0, 1)
-            with contextlib.suppress(OSError, ValueError):
-                write_json(self.path, self.doc)
+            if self.path is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    write_json(self.path, self.doc)
 
     def _loop(self) -> None:
         while not self._stop.wait(STATUS_INTERVAL_S):
@@ -372,8 +379,9 @@ class Status:
         self.write()
         with self._lock:
             self.doc["state"] = state
-            with contextlib.suppress(OSError, ValueError):
-                write_json(self.path, self.doc)
+            if self.path is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    write_json(self.path, self.doc)
         cache.rmtree_robust(self.progress_dir)
 
 
@@ -959,14 +967,18 @@ def run_jobs(ctx: Ctx, jobs: list[dict], n_jobs: int) -> list[dict]:
             for i, r in enumerate(results)]
 
 
+def resume_option_lines(wopts: dict, roles_mode: str) -> list[str]:
+    """The lines of objective.md's "# Opções" for the six options a resume may change (RESUME_OPTIONS)."""
+    return [f"papeis: {roles_mode}",
+            f"max_lotes: {wopts['max_batches'] if wopts['max_batches'] else 'todos'}",
+            f"paralelo: {wopts['max_parallel_videos']}",
+            f"esforco_analista: {wopts['analyst_effort']}",
+            f"esforco_curador: {wopts['curator_effort']}",
+            f"curadoria: {'lotes' if wopts['curation'] == 'batches' else 'plano'}"]
+
+
 def option_lines(opts: dict, wopts: dict, roles_mode: str, language: str) -> list[str]:
-    lines = [f"papeis: {roles_mode}",
-             f"max_lotes: {wopts['max_batches'] if wopts['max_batches'] else 'todos'}",
-             f"paralelo: {wopts['max_parallel_videos']}",
-             f"esforco_analista: {wopts['analyst_effort']}",
-             f"esforco_curador: {wopts['curator_effort']}",
-             f"curadoria: {'lotes' if wopts['curation'] == 'batches' else 'plano'}",
-             f"idioma: {language}"]
+    lines = resume_option_lines(wopts, roles_mode) + [f"idioma: {language}"]
     if opts.get("range"):
         lines.append(f"trecho: {fmt_hms(opts['range'][0], 0)}-{fmt_hms(opts['range'][1], 0)}")
     if opts.get("speakers"):
@@ -1457,8 +1469,15 @@ def finish_shots(ctx: Ctx, args, items: list[dict], errors: list[dict]) -> int:
 
 def run_resume(ctx: Ctx, args) -> int:
     ctx.mode = "resume"
-    if args.request or args.inputs or args.estimate or args.force:
-        raise Fail("invalid_usage", "--resume does not accept --request, inputs, --estimar or --force")
+    refused = resume_refusals(args)
+    if refused:
+        raise Fail("invalid_usage", f"--resume does not accept {', '.join(refused)}: a resume goes on with the videos, "
+                   "the objective and the options of the run, and changes only --roles, --max-batches, --parallel, "
+                   "--analyst-effort, --curator-effort and --curation. For another language, range, speakers or "
+                   "sensitivity, start a new analysis (it reuses the cache)")
+    # until every check below has passed, nothing is written into the run folder (status.json and prepare.json
+    # included): a refused resume leaves the run as it found it
+    ctx.run_frozen = True
     if ctx.skill and not runs.is_run_id(args.resume):
         raise Fail("invalid_usage", "--skill: --resume takes only a run_id (<YYYYMMDD-HHMMSS>-<slug>, the name of the "
                    f"run's folder in {as_posix(ctx.home / WORKSPACE_DIRS['runs'])}), never latest or a path; got "
@@ -1483,6 +1502,10 @@ def run_resume(ctx: Ctx, args) -> int:
     ctx.stderr_on = True
     if not (run_dir / "objective.md").is_file():
         raise Fail("inconsistent_run", f"missing {as_posix(run_dir / 'objective.md')}")
+    try:   # the run's options are written in it again when they change; a byte that is not UTF-8 stays as it is
+        objective_md = (run_dir / "objective.md").read_bytes().decode("utf-8", "surrogateescape")
+    except OSError as exc:
+        raise Fail("inconsistent_run", f"{as_posix(run_dir / 'objective.md')} unreadable ({exc})") from None
     raw = {k: getattr(args, k) for k in ("roles", "max_batches", "parallel", "analyst_effort", "curator_effort",
                                          "curation")
            if getattr(args, k) is not None}
@@ -1529,6 +1552,7 @@ def run_resume(ctx: Ctx, args) -> int:
         else:
             ctx.log(f"{v['slug']}: incomplete cache; rebuilding with the run's parameters")
             jobs.append((i, job))
+    rebuilt = None   # the status.json of the rebuild, written with the rest once the checks passed
     if jobs:
         ffv = runtime_check(ctx, ("ffmpeg", "ffprobe", "numpy", "pillow"))
         ctx.status = Status(ctx, [j for _, j in jobs])
@@ -1539,7 +1563,7 @@ def run_resume(ctx: Ctx, args) -> int:
         for (i, _), res in zip(jobs, run_jobs(ctx, [j for _, j in jobs], args.jobs or 1)):
             results[i] = res
         ctx.status.finish("ready" if all(r.get("ok") for r in results.values()) else "error")
-        ctx.status = None
+        rebuilt, ctx.status = ctx.status.doc, None
     errors = []
     for i, v in enumerate(vids):
         res = results.get(i) or {}
@@ -1553,7 +1577,8 @@ def run_resume(ctx: Ctx, args) -> int:
         raise Fail("video_failed", "could not resume: " + "; ".join(f"{e['slug']}: {e['detail']}" for e in errors),
                    errors=errors)
 
-    states, videos_out, wvideos, actions = [], [], [], []
+    # the state each video will have, and the moves that give it (plan_video): made only after the checks below
+    states, videos_out, wvideos = [], [], []
     for i, (v, ov) in enumerate(zip(vids, old["videos"])):
         res = results[i]
         stage_result = res.get("batches") or {}
@@ -1563,8 +1588,7 @@ def run_resume(ctx: Ctx, args) -> int:
         if images != list(ov["batch_images"]):
             warn.append("the rebuilt batches differ from the original run's: old reports may not match")
         out_dir = run_dir / Path(ov["out_dir"]).name  # recomputed: still valid if the central folder was moved
-        st = runs.resume_video(out_dir, len(images), wopts["max_batches"], stamp)
-        actions += [f"{v['slug']}: {a}" for a in st["actions"]]
+        st = runs.plan_video(out_dir, len(images), wopts["max_batches"], stamp)
         states.append(st)
         videos_out.append(video_entry(v.get("vid") or f"v{i + 1}", v["slug"], v["title"], res, warn))
         wvideos.append({"slug": ov["slug"], "title": ov["title"], "n_frames": n_frames, "batch_images": images,
@@ -1572,10 +1596,7 @@ def run_resume(ctx: Ctx, args) -> int:
                         "batches_dir": (res.get("dirs") or {}).get("batches") or ov["batches_dir"],
                         "out_dir": out_dir, **{k: st[k] for k in ("start_batch", "ledger_exists",
                                                                   "start_prompt_exists", "final_exists")}})
-    combined_exists, acts = runs.resume_combined(run_dir, states)
-    actions += acts
-    for a in actions:
-        ctx.log(a)
+    combined_exists, combined_actions, combined_moves = runs.plan_combined(run_dir, states)
     roles_mode, env_info = roles_and_env(ctx, requested)
     agents = runs.estimate_agents(states, wopts["curation"])
     n_batches = sum(s["remaining"] for s in states)
@@ -1585,6 +1606,28 @@ def run_resume(ctx: Ctx, args) -> int:
                                      roles_mode=roles_mode, language=old["language"], options=wopts,
                                      combined_exists=combined_exists, videos=wvideos)
     check_args(wargs)
+    objective_new = runs.objective_options(objective_md, resume_option_lines(wopts, roles_mode))
+
+    # every check passed: only now does the resume change the run folder
+    ctx.run_frozen = False
+    actions = []
+    for v, st, wv in zip(vids, states, wvideos):
+        runs.apply_moves(st.pop("moves"))
+        runs.scaffold_video(wv["out_dir"])
+        actions += [f"{v['slug']}: {a}" for a in st["actions"]]
+    runs.apply_moves(combined_moves)
+    actions += combined_actions
+    if objective_new is None:
+        ctx.warnings.append("objective.md has no '# Opções' section before '# Vídeos' (edited by hand?): the options "
+                            "of this resume were not written in it")
+    elif objective_new != objective_md:
+        atomic_write_bytes(run_dir / "objective.md", objective_new.encode("utf-8", "surrogateescape"))
+        actions.append("objective.md: options of this resume")
+    for a in actions:
+        ctx.log(a)
+    if rebuilt is not None:
+        with contextlib.suppress(OSError, ValueError):
+            write_json(run_dir / "status.json", rebuilt)
     if all(s["final_exists"] for s in states) and (len(states) == 1 or combined_exists):
         ctx.warnings.append("the run is already complete: nothing to resume (for another question, a new run reuses the cache)")
     rj["workflow_args"] = wargs
@@ -1595,6 +1638,17 @@ def run_resume(ctx: Ctx, args) -> int:
     ctx.log(f"resume ready: {n_batches} batch(es) to analyse, ~{agents} agent(s), roles {roles_mode}")
     env = envelope(ctx, True, videos=videos_out, estimate=estimate, env=env_info, workflow_args=wargs)
     return emit(ctx, env, 0)
+
+
+def resume_refusals(args) -> list[str]:
+    """The options given with --resume that a resume does not take, by their name (a video: INPUT): every one
+    but the six of RESUME_OPTIONS and those of RESUME_GENERAL. A new option of the parser is refused too."""
+    parser = build_parser()
+    defaults = vars(parser.parse_args([]))
+    takes = {*RESUME_GENERAL, *(names[0][2:].replace("-", "_") for names in RESUME_OPTIONS)}
+    return [a.option_strings[0] if a.option_strings else f"a video on the command line ({a.metavar})"
+            for a in parser._actions
+            if a.dest in defaults and a.dest not in takes and getattr(args, a.dest) != defaults[a.dest]]
 
 
 def _hms_seconds(text: str) -> float:
