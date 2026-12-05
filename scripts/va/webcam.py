@@ -30,6 +30,7 @@ import math
 import os
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -168,10 +169,12 @@ def _tail(path: Path, lines: int = 2) -> str:
 
 
 def make_timeline(*, python: str | os.PathLike, script: str | os.PathLike, video_path: str | os.PathLike,
-                  video_dir: str | os.PathLike, key: str, scan: str, duration_s: float) -> dict:
+                  video_dir: str | os.PathLike, key: str, scan: str, duration_s: float,
+                  check: Callable[[], None] | None = None) -> dict:
     """Run webcam_mask.py on the video and keep its timeline in ``webcam-<key>``. ``scan``: ``probe``
     (auto: the probe first) or ``full`` (on). Returns ``{"spans", "scan", "path", "seconds"}``; raises
-    WebcamError, with the end of the log, when the script fails or writes no valid timeline."""
+    WebcamError, with the end of the log, when the script fails or writes no valid timeline. ``check``: called
+    right before the timeline is published (``VideoLock.check``, which raises when the lock was taken meanwhile)."""
     sdir = cache.fresh_dir(webcam_dir(video_dir, key))
     part, final, log_path = sdir / "timeline.part.json", sdir / "timeline.json", sdir / "webcam_mask.log"
     cmd = [str(python), "-B", str(script), str(video_path), "--timeline", str(part)]
@@ -194,6 +197,8 @@ def make_timeline(*, python: str | os.PathLike, script: str | os.PathLike, video
     made = doc.get("scan") if doc.get("scan") in ("probe", "full") else "full"
     if made == "probe" and not _probe_covered(doc.get("probe")):
         raise WebcamError(f"webcam_mask.py stopped at a probe that did not cover the video: {_tail(log_path)}")
+    if check is not None:
+        check()
     os.replace(part, final)
     cache.write_stage_json(sdir, STAGE, key, scan=made, n_spans=len(spans), timing_s=seconds,
                            probe=doc.get("probe"), min_score=doc.get("min_score"),

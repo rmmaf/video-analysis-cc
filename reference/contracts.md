@@ -229,7 +229,14 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
   detail` per video.
 - Exit code 4 in the prepare: `run.json`, `objective.md` and a usable `workflow_args` with the videos that
   succeeded are still written; `error.code` is `video_failed` and `errors` lists the ones that failed.
-- `--gc` returns `"mode": "gc"` and the key `gc` (`removed`, `freed_mb`, `kept`, `failed`).
+- `--gc` returns `"mode": "gc"` and the key `gc`: `days`; `removed` (`[{key, bytes, last_used}]`, the folders
+  deleted); `kept` (how many were used within `days`); `skipped` (`[{key, reason}]`, a folder in use: one of
+  its locks has a heartbeat); `failed` (`[{key, bytes, last_used}]`, a folder that could not be moved or
+  deleted, a file in use on Windows; each is also in `errors` with the code `gc_failed`); `foreign` (the
+  folders of `cache/` not named like a video's cache, `<slug>-<8 hex digits>`: never touched);
+  `freed_bytes`, `freed_mb`; `unfinished_runs` (`[{run_id, run_dir, keys}]`, the runs with a
+  `relatorio.md` still missing that use a deleted folder, `keys`: their `--resume` rebuilds it). A
+  `foreign` folder and an unfinished run each give a warning.
 
 | field | use by the main agent |
 |---|---|
@@ -554,8 +561,12 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   write, or a full disk, is a warning, and the subtitles in the cache are used (the next run writes them next
   to the video). `.transcript.lock` keeps two `prepare.py`
   from transcribing the same video (the second waits up to 6 h). A transcription refreshes `last_used`, and
-  `--gc` skips a folder whose `.lock` or `.transcript.lock` had a heartbeat in the last 10 min: a
-  transcription, a webcam timeline or an extraction under way.
+  `--gc` takes both `.lock` and `.transcript.lock` without waiting before it deletes a folder, and skips the
+  folder (`skipped`) when one had a heartbeat in the last 10 min: a transcription, a webcam timeline or an
+  extraction under way. A lock left by a process of the same machine that has ended is taken at once,
+  without the 10 min. A process whose lock was taken meanwhile (the computer slept longer than 10 min)
+  stops renewing it and publishes nothing: a transcription or an extraction fails the video with
+  `video_failed` ("taken by another process"); a webcam timeline is `failed`, with a warning.
 - `legenda.vtt` in the run: every run on subtitles the skill transcribed keeps one, the run that made them
   and the runs that reuse them unchanged (kept only when its bytes match the run's cues key); subtitles the
   person wrote get none. `--resume` uses it when the subtitles next to the video, or in the cache, are

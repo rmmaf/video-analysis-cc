@@ -27,6 +27,8 @@ from conftest import TESTS_DIR
     ("on Windows a backslash is a path separator: no name can have one", "posix", None),
     ("the hidden attribute of a folder is Windows'", "posix", "another system"),
     ("the hidden attribute of a folder is Windows'", "nt", None),
+    ("Windows has no SIGTERM a program can catch: TerminateProcess runs no handler", "nt", "another system"),
+    ("Windows has no SIGTERM a program can catch: TerminateProcess runs no handler", "posix", None),
     # what the CI has, so a skip for it means tests that did not run
     ("needs ffmpeg and ffprobe on PATH", "posix", None),
     ("needs ffmpeg", "nt", None),

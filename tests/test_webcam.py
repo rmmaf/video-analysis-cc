@@ -167,6 +167,27 @@ def test_failure_leaves_no_complete_folder(fake, tmp_path, spec, needle):
     assert not (sdir / "stage.json").exists() and webcam.cached(sdir.parent, "k1") is None
 
 
+def test_a_timeline_whose_lock_was_taken_is_not_published(tmp_path):
+    """prepare.py hands make_timeline its lock's check (cache.VideoLock.check): when another prepare.py took the
+    lock meanwhile (the computer slept for more than 10 minutes), the timeline is not published."""
+    script = tmp_path / "fake_mask.py"
+    script.write_text(FAKE_MASK, encoding="utf-8")
+    video = tmp_path / "aula.mp4"
+    video.write_text(json.dumps({"spans": [SPAN]}), encoding="utf-8")
+    vdir = tmp_path / "cache" / "aula-1234abcd"
+    lock = cache.VideoLock(vdir.parent / "aula.lock", heartbeat_s=3600)
+    vdir.mkdir(parents=True)
+    with lock:
+        (vdir.parent / "aula.lock").write_text(json.dumps({"token": "outro", "pid": 4242, "host": "outra"}),
+                                               encoding="utf-8")
+        with pytest.raises(cache.LockLost):
+            webcam.make_timeline(python=sys.executable, script=script, video_path=video, video_dir=vdir, key="k1",
+                                 scan="full", duration_s=60.0, check=lock.check)
+    sdir = vdir / "webcam-k1"
+    assert not (sdir / "stage.json").exists() and not (sdir / "timeline.json").exists()
+    assert webcam.cached(vdir, "k1") is None
+
+
 def test_run_process_keeps_stdin_open_until_the_script_ends(tmp_path):
     """webcam_mask.py --watch-stdin exits when its stdin closes: run_process gives it a pipe that stays open
     while prepare.py waits (a closed stdin, or none, would stop the script at once). The child below exits

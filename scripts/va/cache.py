@@ -23,9 +23,16 @@ last, atomically. A folder without a valid ``stage.json`` is deleted and rebuilt
 folder is never overwritten (new parameters give a new folder). ``--force`` rebuilds the named
 stage and everything downstream; a rebuilt upstream stage also rebuilds the batches.
 
-Locks never use ``os.kill`` (on Windows it calls TerminateProcess): ``.lock`` is created with
-O_CREAT|O_EXCL, its mtime is a heartbeat refreshed every 30 s, and a lock without a heartbeat
-for 10 min is stale. A second process polls every 2 s for up to 30 min.
+Locks never signal a process (on Windows ``os.kill`` calls TerminateProcess): ``.lock`` is created
+with O_CREAT|O_EXCL, its mtime is a heartbeat refreshed every 30 s, and a lock without a heartbeat
+for 10 min is stale. A lock whose process has ended on this machine is taken at once (``owner_gone``:
+``os.kill(pid, 0)``, which sends nothing, on macOS and Linux; OpenProcess on Windows). A second process
+polls every 2 s for up to 30 min. The heartbeat renews only a lock that still carries its token, and a
+stage calls ``VideoLock.check`` before it publishes: a lock taken by another process (after the computer
+slept for more than 10 min) raises ``LockLost``.
+
+SIGTERM and SIGHUP (SIGBREAK on Windows) stop prepare.py and its pool workers the way Ctrl+C does
+(``handle_stop_signals``): the locks are released and the child processes killed on the way out.
 
 ``prepare_video`` is the top-level, plain-data worker run in-process or in a spawn
 ProcessPool (spec section 8, item 9). Stage functions are resolved lazily with ``stage_fn``.
@@ -40,7 +47,9 @@ import importlib.util
 import json
 import math
 import os
+import re
 import shutil
+import signal
 import socket
 import stat
 import sys
@@ -55,12 +64,13 @@ from . import ALGO_VERSION, RENDER_VERSION, VERSION, VTT_VERSION
 from .common import as_posix, nfc_casefold, read_json, slugify, write_json, write_text
 
 __all__ = [
-    "LOCK_FILES", "LOCK_HEARTBEAT_S", "LOCK_POLL_S", "LOCK_STALE_S", "LOCK_WAIT_S", "STAGES", "STAGE_OVERRIDES",
-    "TRANSCRIPT_LOCK", "LockTimeout", "StageUnavailable", "VideoLock",
+    "KEY_RE", "LOCK_FILES", "LOCK_HEARTBEAT_S", "LOCK_POLL_S", "LOCK_STALE_S", "LOCK_WAIT_S", "STAGES",
+    "STAGE_OVERRIDES", "STOP_SIGNALS", "TRANSCRIPT_LOCK", "LockLost", "LockTimeout", "StageUnavailable", "VideoLock",
     "canonical_json", "child_init", "dir_size", "fresh_dir", "expand_force", "file_sha1", "frames_key", "gc_cache", "h8",
-    "info_get", "iso_now",
-    "plain", "prepare_video", "read_stage", "rmtree_robust", "stage_dir", "stage_fn", "stage_hits", "stage_keys",
-    "stage_valid", "cached_probe", "touch_last_used", "video_fingerprint", "video_key", "write_stage_json",
+    "handle_stop_signals", "info_get", "iso_now", "mark_stopping", "owner_gone",
+    "plain", "pool_job", "prepare_video", "process_state", "read_stage", "rmtree_robust", "stage_dir", "stage_fn",
+    "stage_hits", "stage_keys", "stage_valid", "cached_probe", "touch_last_used", "video_fingerprint", "video_key",
+    "write_stage_json",
 ]
 
 STAGES = ("cues", "frames", "batches")
@@ -71,7 +81,10 @@ LOCK_STALE_S = 600.0
 LOCK_WAIT_S = 1800.0
 LOCK_POLL_S = 2.0
 TRANSCRIPT_LOCK = ".transcript.lock"      # the local transcription's own lock (va/transcript.py), held for hours
-LOCK_FILES = (".lock", TRANSCRIPT_LOCK)   # the locks of a video's folder: a live one keeps the GC away
+LOCK_FILES = (".lock", TRANSCRIPT_LOCK)   # the locks of a video's folder: --gc takes both, or leaves the folder
+KEY_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}")   # video_key: slugify(stem) + "-" + fp8
+_GC_GRAVE_RE = re.compile(KEY_RE.pattern + r"\.gc-[0-9a-f]{8}")   # a folder --gc renamed and could not delete
+STOP_SIGNALS = ("SIGTERM", "SIGHUP", "SIGBREAK")   # the end of a task, of its terminal; Ctrl+Break on Windows
 
 
 # --- helpers ------------------------------------------------------------------------------------
@@ -405,6 +418,16 @@ class LockTimeout(TimeoutError):
         super().__init__(f"lock {as_posix(path)} busy for {waited_s:.0f} s ({holder or 'unknown owner'})")
 
 
+class LockLost(RuntimeError):
+    """The lock was taken by another process while this one worked (the computer slept for more than
+    ``stale_s``, and the other one broke it): this process must not publish what it made."""
+
+    def __init__(self, path: Path, holder: str):
+        self.path, self.holder = path, holder
+        super().__init__(f"lock {as_posix(path)} taken by another process ({holder or 'unknown owner'}) while this "
+                         "one worked (the computer slept?): its result is not published")
+
+
 def _read_text(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
@@ -412,13 +435,128 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+# Is a process alive? Never a signal: on Windows os.kill calls TerminateProcess, so there it is OpenProcess.
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+_ERROR_ACCESS_DENIED = 5
+_ERROR_INVALID_PARAMETER = 87      # OpenProcess of a pid that runs no process
+_kernel32: list = []
+
+
+def _linux_stat(pid: int) -> tuple[str, str] | None:
+    """(state, start time in clock ticks since boot) of a process, from /proc/<pid>/stat."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            data = fh.read()
+        fields = data[data.rindex(b")") + 2:].split()   # the name, in parentheses, may hold spaces
+        return fields[0].decode("ascii"), fields[19].decode("ascii")
+    except (OSError, ValueError, IndexError, UnicodeDecodeError):
+        return None
+
+
+def _posix_process_state(pid: int) -> tuple[bool | None, str | None]:
+    try:
+        os.kill(pid, 0)   # signal 0 sends nothing: it only says whether the process exists
+    except ProcessLookupError:
+        return False, None
+    except PermissionError:
+        pass              # it exists, under another user
+    except OSError:
+        return None, None
+    stat_ = _linux_stat(pid) if sys.platform.startswith("linux") else None
+    if stat_ is None:     # macOS: no start time, so a reused pid counts as alive (the 10-minute rule decides)
+        return True, None
+    state, started = stat_
+    return state not in ("Z", "X"), started   # a zombie has ended; its parent just did not collect it yet
+
+
+def _win_kernel32() -> Any:
+    if not _kernel32:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        k32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+        k32.GetProcessTimes.argtypes = (ctypes.c_void_p,) + (ctypes.POINTER(ctypes.c_uint64),) * 4   # FILETIMEs
+        k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        _kernel32.append((k32, ctypes.get_last_error))
+    return _kernel32[0]
+
+
+def _win_process_state(pid: int, api: tuple | None = None) -> tuple[bool | None, str | None]:
+    """OpenProcess, GetExitCodeProcess and GetProcessTimes. ``api``: (kernel32, get_last_error), for the tests."""
+    import ctypes
+    k32, last_error = api or _win_kernel32()
+    handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        err = last_error()
+        if err == _ERROR_INVALID_PARAMETER:
+            return False, None
+        return (True if err == _ERROR_ACCESS_DENIED else None), None   # denied: it exists (another user, elevated)
+    try:
+        code = ctypes.c_uint32()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return None, None
+        if code.value != _STILL_ACTIVE:   # ended; someone still holds a handle on it
+            return False, None
+        created, times = ctypes.c_uint64(), [ctypes.c_uint64() for _ in range(3)]
+        if not k32.GetProcessTimes(handle, ctypes.byref(created), *(ctypes.byref(t) for t in times)):
+            return True, None
+        return True, str(created.value)
+    finally:
+        k32.CloseHandle(handle)
+
+
+def process_state(pid: int) -> tuple[bool | None, str | None]:
+    """``(alive, started)`` of the process ``pid`` of this machine: ``alive`` is None when it cannot be told;
+    ``started`` marks when it started (Linux: clock ticks since boot; Windows: its creation time), to tell it
+    from a later process that reuses the pid, or None where it is not known (macOS)."""
+    if os.name != "nt":
+        return _posix_process_state(pid)
+    try:
+        return _win_process_state(pid)
+    except Exception:   # ctypes trouble: a lock never fails for this check, it is left to the 10-minute rule
+        return None, None
+
+
+def _pid_namespace() -> str | None:
+    """Linux: the pid namespace of this process (two containers may share a folder and a host name)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+
+
+def owner_gone(text: str | None) -> bool:
+    """Whether a lock file's content names a process of this machine that has ended: the same host name
+    (and, on Linux, the same pid namespace), and a pid that runs no process, or a later one (another start
+    time). False when that cannot be told: another machine, a lock of an older version, an unreadable file."""
+    try:
+        doc = json.loads(text or "")
+        pid, host = doc["pid"], doc["host"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or host != socket.gethostname():
+        return False
+    if doc.get("pidns") != _pid_namespace():
+        return False
+    alive, started = process_state(pid)
+    if alive is None:
+        return False
+    return not alive or (doc.get("started") is not None and started is not None and started != doc["started"])
+
+
 class VideoLock:
     """Heartbeat lock file (spec section 7). Use as a context manager.
 
-    The holder's thread refreshes the file's mtime every ``heartbeat_s``. Another process
-    considers it stale after ``stale_s`` without a refresh and breaks it (rename to a unique
-    name, verify, delete); otherwise it polls every ``poll_s`` up to ``wait_s`` and then raises
-    LockTimeout. Processes are never signalled.
+    The holder's thread refreshes the file's mtime every ``heartbeat_s``, while the file still carries
+    its token. Another process breaks it (rename to a unique name, verify, delete) when it is stale,
+    after ``stale_s`` without a refresh, or at once when its process has ended on this machine
+    (``owner_gone``); otherwise it polls every ``poll_s`` up to ``wait_s`` and then raises
+    LockTimeout. Processes are never signalled. ``check()`` before publishing: LockLost when the
+    lock was taken meanwhile.
     """
 
     def __init__(self, path: str | os.PathLike, *, wait_s: float = LOCK_WAIT_S, poll_s: float = LOCK_POLL_S,
@@ -449,9 +587,10 @@ class VideoLock:
             return True
         except OSError:
             return False
-        if time.time() - st.st_mtime < self.stale_s:
-            return False
         before = _read_text(self.path)
+        stale = time.time() - st.st_mtime >= self.stale_s
+        if not stale and not owner_gone(before):   # a process of this machine that ended: no need to wait
+            return False
         grave = self.path.with_name(f"{self.path.name}.stale-{os.getpid()}-{uuid.uuid4().hex[:8]}")
         try:
             os.rename(self.path, grave)
@@ -463,7 +602,8 @@ class VideoLock:
             fresh = time.time() - os.stat(grave).st_mtime < self.stale_s
         except OSError:
             fresh = False
-        if fresh or _read_text(grave) != before:  # someone re-created it in between: put it back
+        # someone re-created it in between, or (stale) its holder's heartbeat came back: put it back
+        if (stale and fresh) or _read_text(grave) != before:
             with contextlib.suppress(OSError):
                 os.rename(grave, self.path)
             return False
@@ -481,7 +621,11 @@ class VideoLock:
             except FileExistsError:
                 if self._break_if_stale():
                     continue
-            except PermissionError:  # Windows: the previous lock file is still being deleted
+            except (PermissionError, FileNotFoundError) as exc:
+                # Windows: the previous lock file is still being deleted; or the folder went away (--gc)
+                if isinstance(exc, FileNotFoundError):
+                    with contextlib.suppress(OSError):
+                        self.path.parent.mkdir(parents=True, exist_ok=True)
                 if time.monotonic() - start >= self.wait_s:
                     raise LockTimeout(self.path, time.monotonic() - start, self._holder()) from None
                 time.sleep(0.05)
@@ -489,6 +633,7 @@ class VideoLock:
             else:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                     json.dump({"token": self.token, "pid": os.getpid(), "host": socket.gethostname(),
+                               "started": process_state(os.getpid())[1], "pidns": _pid_namespace(),
                                "created": iso_now(), "argv": sys.argv[:3]}, fh, ensure_ascii=False)
                 self.waited_s = time.monotonic() - start
                 self._thread = threading.Thread(target=self._beat, name="va-lock-heartbeat", daemon=True)
@@ -502,8 +647,35 @@ class VideoLock:
                 announced = True
             time.sleep(min(self.poll_s, max(0.0, self.wait_s - waited)) or 0.01)
 
+    def _mine(self) -> bool | None:
+        """Whether the lock file still carries this lock's token; None when it cannot be read right now
+        (Windows: an antivirus holds it for a moment)."""
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return None
+        except UnicodeDecodeError:
+            return False
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return False
+        return isinstance(doc, dict) and doc.get("token") == self.token
+
+    def check(self) -> None:
+        """Raise LockLost when this process no longer holds the lock: called right before a stage publishes
+        its result (stage.json, the cache's subtitles, the webcam timeline)."""
+        if self.lost or self._mine() is False:
+            self.lost = True
+            raise LockLost(self.path, self._holder())
+
     def _beat(self) -> None:
         while not self._stop.wait(self.heartbeat_s):
+            if self._mine() is False:   # taken by another process meanwhile: its lock is not ours to renew
+                self.lost = True
+                return
             try:
                 os.utime(self.path, None)
             except FileNotFoundError:
@@ -545,52 +717,147 @@ class VideoLock:
 
 # --- GC -------------------------------------------------------------------------------------------
 
-def _live_lock(path: Path, now: float, stale_s: float) -> bool:
+def _last_used(entry: Path) -> float | None:
     try:
-        return now - path.stat().st_mtime < stale_s
+        return (entry / "last_used").stat().st_mtime
     except OSError:
-        return False
+        return None
+
+
+def _gc_remove(entry: Path, attempts: int = 6) -> bool:
+    """Rename the folder out of the way, in one step, then delete it: a prepare.py that starts on the video
+    meanwhile finds no folder and makes a new one, never a half-deleted one. On Windows the rename fails
+    while a file in the folder is open (a viewer, an analysis reading its batches): tried again for a moment,
+    then the folder stays whole."""
+    grave = entry.with_name(f"{entry.name}.gc-{uuid.uuid4().hex[:8]}")
+    delay = 0.05
+    for i in range(attempts):
+        try:
+            os.rename(entry, grave)
+            break
+        except FileNotFoundError:
+            return False
+        except OSError:
+            if i == attempts - 1:
+                return False
+            time.sleep(delay)
+            delay *= 2
+    return rmtree_robust(grave)
 
 
 def gc_cache(cache_dir: str | os.PathLike, days: float, *, now: float | None = None,
              stale_s: float = LOCK_STALE_S) -> dict:
-    """Delete whole ``<video_key>`` folders whose ``last_used`` is older than ``days``. Folders
-    with a live lock (any of ``LOCK_FILES`` with a heartbeat within ``stale_s``: a prepare, a webcam
-    timeline, or a transcription, which holds only ``.transcript.lock`` for hours) are skipped.
+    """Delete whole ``<video_key>`` folders whose ``last_used`` is older than ``days``. Only folders named
+    like a video's key (``KEY_RE``) are considered: any other folder in ``cache/`` is listed in ``foreign``
+    and kept. Each folder is deleted holding both its locks (``LOCK_FILES``), taken without waiting: a
+    folder in use (a prepare, a webcam timeline, or a transcription, which holds only ``.transcript.lock``
+    for hours) is skipped; a lock without a heartbeat for ``stale_s``, or of an ended process, is broken.
     Returns counts and the space freed."""
     now = time.time() if now is None else now
     cutoff = now - float(days) * 86400.0
-    removed, skipped, failed = [], [], []
+    removed, skipped, failed, foreign = [], [], [], []
     kept = 0
     root = Path(cache_dir)
     entries = sorted((e for e in root.iterdir() if e.is_dir()), key=lambda p: nfc_casefold(p.name)) if root.is_dir() else []
     for entry in entries:
-        try:
-            last = (entry / "last_used").stat().st_mtime
-        except OSError:
+        if _GC_GRAVE_RE.fullmatch(entry.name) and not entry.is_symlink():   # an earlier --gc could not finish it
+            if not rmtree_robust(entry):
+                failed.append({"key": entry.name, "bytes": dir_size(entry), "last_used": None})
+            continue
+        if entry.is_symlink() or not KEY_RE.fullmatch(entry.name):   # not the skill's: never touched
+            foreign.append(entry.name)
+            continue
+        last = _last_used(entry)
+        if last is None:
             last = entry.stat().st_mtime
         if last >= cutoff:
             kept += 1
             continue
-        if any(_live_lock(entry / name, now, stale_s) for name in LOCK_FILES):
-            skipped.append({"key": entry.name, "reason": "in use (active lock)"})
-            continue
-        size = dir_size(entry)
-        item = {"key": entry.name, "bytes": size, "last_used": iso_now(last)}
-        (removed if rmtree_robust(entry) else failed).append(item)
+        held: list[VideoLock] = []
+        try:
+            try:
+                for name in LOCK_FILES:
+                    held.append(VideoLock(entry / name, wait_s=0, stale_s=stale_s).acquire())
+            except LockTimeout:
+                skipped.append({"key": entry.name, "reason": "in use (active lock)"})
+                continue
+            again = _last_used(entry)   # a prepare.py may have used the video before the locks were taken
+            if again is not None and again >= cutoff:
+                kept += 1
+                continue
+            item = {"key": entry.name, "bytes": dir_size(entry), "last_used": iso_now(last)}
+            (removed if _gc_remove(entry) else failed).append(item)
+        finally:
+            for lock in reversed(held):
+                lock.release()
     freed = sum(r["bytes"] for r in removed)
     return {"days": days, "removed": removed, "kept": kept, "skipped": skipped, "failed": failed,
-            "freed_bytes": freed, "freed_mb": round(freed / 1e6, 1)}
+            "foreign": foreign, "freed_bytes": freed, "freed_mb": round(freed / 1e6, 1)}
+
+
+# --- stop signals ---------------------------------------------------------------------------------
+
+_stop = {"asked": False, "worker": False, "busy": False}   # this process: told to stop; a pool worker; in a video
+
+
+def _on_stop_signal(signum, frame) -> None:
+    """The Ctrl+C path (KeyboardInterrupt), once: a second signal does not cut the way out short (the locks
+    released, the child processes killed, the JSON written). A pool worker between two videos just exits."""
+    if _stop["asked"]:
+        return
+    _stop["asked"] = True
+    if _stop["worker"] and not _stop["busy"]:
+        raise SystemExit(1)
+    raise KeyboardInterrupt
+
+
+def mark_stopping() -> None:
+    """This process is on its way out after a Ctrl+C: a stop signal now does not cut that short."""
+    _stop["asked"] = True
+
+
+def handle_stop_signals(names: tuple[str, ...] = STOP_SIGNALS) -> list[str]:
+    """Make the signals ``names`` stop this process the way Ctrl+C does (``_on_stop_signal``). Those this
+    system lacks (SIGHUP on Windows, SIGBREAK elsewhere) are skipped; main thread only. Returns the ones set.
+    On Windows a process ended from outside (TerminateProcess) runs no handler: its lock is then taken at
+    once by the next prepare.py (``owner_gone``)."""
+    done = []
+    for name in names:
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _on_stop_signal)
+        except (ValueError, OSError, RuntimeError):   # not the main thread, or a signal that cannot be caught
+            continue
+        done.append(name)
+    return done
 
 
 # --- worker ---------------------------------------------------------------------------------------
 
 def child_init() -> None:
     """ProcessPool initializer: whatever a worker process writes to stdout (Python or a child
-    program) goes to stderr, because stdout carries only prepare.py's JSON line."""
+    program) goes to stderr, because stdout carries only prepare.py's JSON line. SIGTERM, SIGHUP,
+    SIGBREAK and Ctrl+C stop the worker the Ctrl+C way, once (prepare.py sends it a SIGTERM when it is
+    interrupted itself)."""
     with contextlib.suppress(Exception):
         sys.stdout.flush()
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    _stop["worker"] = True
+    handle_stop_signals(STOP_SIGNALS + ("SIGINT",))
+
+
+def pool_job(job: dict) -> dict:
+    """``prepare_video`` in a ProcessPool worker. A worker already told to stop takes no new video (one may
+    be queued for it already)."""
+    if _stop["asked"]:
+        raise KeyboardInterrupt
+    _stop["busy"] = True
+    try:
+        return prepare_video(job)
+    finally:
+        _stop["busy"] = False
 
 
 class _Log:
@@ -742,7 +1009,7 @@ def prepare_video(job: dict) -> dict:
             dirs = {s: stage_dir(vdir, s, keys[s]) for s in STAGES}
             out["dirs"] = {s: as_posix(d) for s, d in dirs.items()}
             lock_kw = dict(job.get("lock") or {})
-            with VideoLock(vdir / ".lock", on_wait=lambda m: log(m), **lock_kw):
+            with VideoLock(vdir / ".lock", on_wait=lambda m: log(m), **lock_kw) as lock:
                 touch_last_used(vdir)
                 force = set(job.get("force") or ())
                 info = job.get("info")
@@ -784,6 +1051,7 @@ def prepare_video(job: dict) -> dict:
                     if not (sdir / "cues.json").is_file():
                         write_json(sdir / "cues.json", cues_doc)
                     out["timing_s"]["cues"] = round(time.perf_counter() - t0, 3)
+                    lock.check()   # LockLost: the lock was taken meanwhile, nothing is published
                     write_stage_json(sdir, "cues", keys["cues"], video_key=job["video_key"], params=params["cues"],
                                      inputs={"vtt": as_posix(vtt_path)}, timing_s=out["timing_s"]["cues"],
                                      result={"n_cues": len(cues_doc.get("cues") or []) if isinstance(cues_doc, Mapping) else None})
@@ -804,6 +1072,7 @@ def prepare_video(job: dict) -> dict:
                         write_json(sdir / "frames.json", frames_doc)
                     out["timing_s"]["frames"] = round(time.perf_counter() - t0, 3)
                     n = len(frames_doc.get("frames") or []) if isinstance(frames_doc, Mapping) else None
+                    lock.check()
                     write_stage_json(sdir, "frames", keys["frames"], video_key=job["video_key"], params=params["frames"],
                                      inputs={"video": as_posix(video_path)}, ffmpeg=job.get("ffmpeg"),
                                      timing_s=out["timing_s"]["frames"],
@@ -841,6 +1110,7 @@ def prepare_video(job: dict) -> dict:
                     if not (sdir / "summary.json").is_file():
                         write_json(sdir / "summary.json", _summary_for_disk(res.get("summary"), res.get("batches"), meta, sdir, result))
                     out["timing_s"]["batches"] = round(time.perf_counter() - t0, 3)
+                    lock.check()
                     write_stage_json(sdir, "batches", keys["batches"], video_key=job["video_key"], params=params["batches"],
                                      inputs={"cues": keys["cues"], "frames": keys["frames"]},
                                      timing_s=out["timing_s"]["batches"], result=result, language=language)
@@ -868,6 +1138,8 @@ def prepare_video(job: dict) -> dict:
         except LockTimeout as exc:
             out["error"] = {"code": "video_failed",
                             "detail": f"{exc}: another prepare.py is using this video; wait for it to finish or check whether it is stuck"}
+        except LockLost as exc:
+            out["error"] = {"code": "video_failed", "detail": f"{stage_now}: {exc}"}
         except StageUnavailable as exc:
             out["error"] = {"code": "incomplete_install", "detail": str(exc)}
         except Exception as exc:  # one video failing must not stop the others

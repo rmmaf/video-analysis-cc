@@ -74,6 +74,7 @@ WEBCAM_SCRIPT = SCRIPTS_DIR / "webcam_mask.py"   # run with the Python of the De
 TRANSCRIBE_SCRIPT = SCRIPTS_DIR / "transcribe.py"   # run with the Python of the transcription environment
 RUN_VTT = "legenda.vtt"   # <run_dir>/v<N>/: a copy of transcribed subtitles, for a resume after --gc
 STATUS_INTERVAL_S = 5.0
+WORKERS_STOP_S = 15.0   # interrupted: how long the pool workers get to release their locks and kill ffmpeg
 LONG_PATH = 240
 DEFAULT_LANGUAGE = "pt-BR"
 
@@ -585,13 +586,14 @@ def make_webcam_timeline(ctx: Ctx, it: dict, python: str, overrides: dict, param
     try:
         vdir.mkdir(parents=True, exist_ok=True)
         with cache.VideoLock(vdir / ".lock", wait_s=WEBCAM_DEFAULTS["lock_wait_s"],
-                             on_wait=lambda m: ctx.log(f"{it['slug']}: {m}")):
+                             on_wait=lambda m: ctx.log(f"{it['slug']}: {m}")) as lock:
             hit = webcam.cached(vdir, w["key"], need_full=scan == "full")   # made by another prepare.py meanwhile
             if hit:
                 w.update(hit, state="cached")
-            else:
+            else:   # lock.check: a lock taken meanwhile (cache.LockLost) publishes no timeline
                 w.update(webcam.make_timeline(python=python, script=WEBCAM_SCRIPT, video_path=it["video"],
-                                              video_dir=vdir, key=w["key"], scan=scan, duration_s=it["duration"]),
+                                              video_dir=vdir, key=w["key"], scan=scan, duration_s=it["duration"],
+                                              check=lock.check),
                          state="made")
     except KeyboardInterrupt:
         raise
@@ -874,6 +876,27 @@ def pool_plan(jobs: list[dict], n_jobs: int) -> list[int]:
     return sorted(cold, key=lambda i: (-float(jobs[i].get("cost") or 0.0), i))
 
 
+def stop_workers(ex, grace_s: float = WORKERS_STOP_S) -> None:
+    """prepare.py was interrupted: its pool workers stop too, the Ctrl+C way, before the JSON is written.
+    On macOS and Linux each gets a SIGTERM (``cache.child_init``: the lock released, ffmpeg killed); on
+    Windows they got the same Ctrl+C or Ctrl+Break from the console. A worker still running after
+    ``grace_s`` is killed, and its lock is taken at once by the next prepare.py (``cache.owner_gone``)."""
+    cache.mark_stopping()
+    procs = list((getattr(ex, "_processes", None) or {}).values())
+    ex.shutdown(wait=False, cancel_futures=True)
+    if os.name != "nt":
+        for p in procs:
+            with contextlib.suppress(Exception):
+                p.terminate()
+    deadline = time.monotonic() + grace_s
+    for p in procs:
+        with contextlib.suppress(Exception):
+            p.join(max(0.1, deadline - time.monotonic()))
+            if p.is_alive():
+                p.kill()
+                p.join(5)
+
+
 def run_jobs(ctx: Ctx, jobs: list[dict], n_jobs: int) -> list[dict]:
     """Run ``cache.prepare_video`` for each job, in-process or in a spawn ProcessPool (see
     ``pool_plan``); the results come back in input order."""
@@ -893,7 +916,7 @@ def run_jobs(ctx: Ctx, jobs: list[dict], n_jobs: int) -> list[dict]:
     ex = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
                              initializer=cache.child_init)
     try:
-        futures = {ex.submit(cache.prepare_video, jobs[i]): i for i in pooled}
+        futures = {ex.submit(cache.pool_job, jobs[i]): i for i in pooled}
         for fut in as_completed(futures):
             i = futures[fut]
             try:
@@ -902,7 +925,7 @@ def run_jobs(ctx: Ctx, jobs: list[dict], n_jobs: int) -> list[dict]:
                 results[i] = {"vid": jobs[i]["vid"], "ok": False, "cache_hit": {}, "timing_s": {}, "warnings": [],
                               "error": {"code": "video_failed", "detail": f"the video's process died: {type(exc).__name__}: {exc}"}}
     except KeyboardInterrupt:
-        ex.shutdown(wait=False, cancel_futures=True)
+        stop_workers(ex)
         raise
     ex.shutdown(wait=True)
     return [r if r is not None else {"vid": jobs[i]["vid"], "ok": False, "cache_hit": {}, "timing_s": {}, "warnings": [],
@@ -959,10 +982,36 @@ def run_gc(ctx: Ctx, args) -> int:
     open_log(ctx, f"gc-{time.strftime('%Y%m%d-%H%M%S')}")
     ctx.stderr_on = True
     res = cache.gc_cache(ctx.home / WORKSPACE_DIRS["cache"], args.gc)
+    res["unfinished_runs"] = gc_unfinished_runs(ctx.home, {r["key"] for r in res["removed"]})
     ctx.log(f"gc: {len(res['removed'])} video(s) deleted from the cache, {res['freed_mb']} MB freed; "
             f"{res['kept']} kept")
+    if res["foreign"]:
+        ctx.warnings.append(f"{len(res['foreign'])} folder(s) of cache/ not named like a video's cache, kept as they "
+                            "are: " + ", ".join(res["foreign"][:10]))
+    if res["unfinished_runs"]:
+        ctx.warnings.append("unfinished runs whose cache was deleted (their --resume rebuilds it): "
+                            + ", ".join(r["run_id"] for r in res["unfinished_runs"]))
     errors = [{"key": f["key"], "code": "gc_failed", "detail": "could not delete (file in use?)"} for f in res["failed"]]
     return emit(ctx, envelope(ctx, True, errors=errors, gc=res), 0)
+
+
+def gc_unfinished_runs(home: Path, keys: set[str]) -> list[dict]:
+    """The runs not finished yet (some ``relatorio.md`` missing: a video's, or the combined one) that use a
+    video whose cache --gc deleted (``keys``): their ``--resume`` rebuilds it."""
+    out = []
+    root = home / WORKSPACE_DIRS["runs"]
+    for run_dir in sorted(root.iterdir()) if keys and root.is_dir() else []:
+        try:
+            videos = read_json(run_dir / "run.json")["videos"]
+            used = {v["video_key"] for v in videos} & keys
+            folders = [run_dir / Path(v.get("out_dir") or v["slug"]).name for v in videos]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if len(folders) > 1:
+            folders.append(run_dir)
+        if used and not all((f / runs.FINAL_MD).is_file() or (f / runs.LEGACY_FINAL_MD).is_file() for f in folders):
+            out.append({"run_id": run_dir.name, "run_dir": as_posix(run_dir), "keys": sorted(used)})
+    return out
 
 
 def run_prepare(ctx: Ctx, args) -> int:
@@ -1613,7 +1662,8 @@ def main(argv: list[str] | None = None) -> int:
         return _failed(ctx, Fail(exc.code, exc.detail))
     except Fail as f:
         return _failed(ctx, f)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt:   # also SIGTERM, SIGHUP and SIGBREAK (cache.handle_stop_signals)
+        cache.mark_stopping()
         return _failed(ctx, Fail("interrupted", "interrupted (Ctrl+C or process terminated); the completed stages stay in the cache"))
     except Exception as exc:  # a bug: still one JSON line, with the traceback in the log
         import traceback
@@ -1642,4 +1692,5 @@ def _failed(ctx: Ctx, f: Fail) -> int:
 
 
 if __name__ == "__main__":
+    cache.handle_stop_signals()   # SIGTERM, SIGHUP (SIGBREAK on Windows): the Ctrl+C path, exit code 130
     sys.exit(main())

@@ -790,7 +790,7 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
     t0 = time.perf_counter()
     warnings: list[str] = []
     sdir.mkdir(parents=True, exist_ok=True)
-    with cache.VideoLock(vdir / LOCK_NAME, wait_s=TRANSCRIBE_DEFAULTS["lock_wait_s"], on_wait=say):
+    with cache.VideoLock(vdir / LOCK_NAME, wait_s=TRANSCRIBE_DEFAULTS["lock_wait_s"], on_wait=say) as lock:
         cache.touch_last_used(vdir)     # a use of the video: --gc keeps its folder, checkpoints included
         diar_path = sdir / f"diar-{p['dkey']}.json"
         need_asr = asr_done(sdir, p["akey"]) is None
@@ -825,6 +825,7 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
         else:
             asr = load_asr(sdir / "asr.json")
         if has_audio and need_asr:
+            lock.check()   # cache.LockLost: another prepare.py took the lock meanwhile; nothing is published
             cache.write_stage_json(sdir, STAGE, p["akey"], model=asr.get("model") or p["model"],
                                    language=asr.get("language"), language_probability=asr.get("language_probability"),
                                    language_requested=p["language"], device=asr.get("device"),
@@ -866,6 +867,7 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
         except OSError:
             same = False
         if not same:
+            lock.check()
             atomic_write_bytes(cache_vtt, text.encode("utf-8"))
     side, warn = export_sidecar(text, video, vdir, replace=bool(p.get("replace")))
     if warn:

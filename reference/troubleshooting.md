@@ -143,7 +143,10 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 
 - **Cause:** Ctrl+C, Claude Code closed, a background task stopped, or a long extraction running in the
   foreground. On macOS and Linux, the end of a task (`SIGTERM`) or of its terminal (`SIGHUP`) counts as a
-  Ctrl+C: the prepare writes its JSON and releases its locks.
+  Ctrl+C, also when it reaches only the extraction workers (`--jobs`): the prepare stops its workers,
+  writes its JSON, releases its locks and marks the request (`request.error.md`). On Windows, Ctrl+Break
+  counts as a Ctrl+C too; a stopped task or the task manager ends the process at once instead, without
+  its JSON, and the locks it leaves are taken at once by the next `prepare.py` (its process has ended).
 - **What to do:** run it again, in the background (`run_in_background`). Completed stages stay in the
   cache; an interrupted frame extraction starts over from scratch, because there is no resume point in
   the middle of it. At 1080p60, count on ~0.15× the duration of the video; for Teams at 1080p, ~0.06×. An
@@ -174,9 +177,10 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 ### The prepare seems stuck right at the start
 
 - **Cause:** another `prepare.py` is using the same video (cache lock). It waits up to 30 min (4 h for
-  the webcam timeline, 6 h for the transcription); a lock with no sign of life for 10 min is discarded,
-  like the one a `prepare.py` killed in the task manager leaves (the `webcam_mask.py` or `transcribe.py`
-  it ran stops with it). Or a video is being transcribed (the log says `local transcription with
+  the webcam timeline, 6 h for the transcription). A lock whose process has ended on this machine, like
+  the one a `prepare.py` killed in the task manager leaves, is taken at once (the `webcam_mask.py` or
+  `transcribe.py` it ran stops with it); a lock with no sign of life for 10 min is discarded, like one
+  left by another computer on a shared folder. Or a video is being transcribed (the log says `local transcription with
   WhisperX`), on a CPU for 2 to 3 times the length of the video. Or the webcam timeline is being made: with the
   DeepFace environment, a video without one in the cache gets it before the extraction (the log says
   `webcam timeline with DeepFace`), up to about 24 min per hour of 1080p video when a face shows up.
@@ -569,7 +573,9 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **What to do:** `/video-analysis resume`, for the most recent one, or `resume <run_id>`. Resuming
   works from the files: it restarts at the 1st batch without a report (`reports/batch_NNN.md`). If the
   cache has been deleted (`--gc`), `--resume` rebuilds the stages with the same parameters and may take
-  as long as a new extraction.
+  as long as a new extraction; `--gc` names those runs in a warning (`gc.unfinished_runs`). It never
+  deletes a folder in use (`gc.skipped`) or a folder of `cache/` not named like a video's cache
+  (`gc.foreign`).
 
 ### Rate limit or quota
 

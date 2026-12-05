@@ -30,6 +30,7 @@ DECLARED_SKIPS: list[tuple[str, str, frozenset[str] | None]] = [
     ("another system", r"on Windows a backslash is a path separator.*", frozenset({"nt"})),
     ("another system", r"Windows asks for a privilege to create symbolic links.*", frozenset({"nt"})),
     ("another system", r"the hidden attribute of a folder is Windows'", frozenset({"posix"})),
+    ("another system", r"Windows has no SIGTERM a program can catch.*", frozenset({"nt"})),
 ]
 
 
