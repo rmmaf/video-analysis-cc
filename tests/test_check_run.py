@@ -181,6 +181,22 @@ def test_parse_batch_accepts_english_labels_and_flags_format_deviations():
     assert not check_run.parse_batch(batch_text(1).replace("Folha de contato", "Prancha")).sheet
 
 
+def test_parse_batch_accepts_the_absolute_paths_of_every_system():
+    """render.py writes the paths of the system that made the run: "C:/..." or "//server/..." on Windows,
+    "/Users/..." on macOS, "/home/..." on Linux. The checker takes the three forms wherever it runs."""
+    for root in ("C:/va/cache", "//server/share/va/cache", "/Users/ana/video-analysis/cache",
+                 "/home/ana/video-analysis/cache"):
+        B, F = f"{root}/teste-1a2b3c4d/batches-5e6f7a8b", f"{root}/teste-1a2b3c4d/frames-0a0b0c0d"
+        for n in (1, 2):
+            b = check_run.parse_batch(batch_text(n, B, F))
+            assert b.images == 3 and b.sheet and not b.problems, (root, b.problems)
+    F = "/home/ana/video-analysis/cache/teste-1a2b3c4d/frames-0a0b0c0d"
+    for bad in (f"//{F}/F0004_000030.jpg",                           # three slashes: neither a share nor a path
+                f"{F}/sub\\F0004_000030.jpg"):                        # a backslash is never part of the line
+        b = check_run.parse_batch(batch_text(1, F=F).replace(f"{F}/F0004_000030.jpg", bad))
+        assert any("F0004: malformed image line" in p for p in b.problems), (bad, b.problems)
+
+
 def test_batch_format_outside_the_contract_fails(tmp_path, capsys):
     run_dir, wa = make_run(tmp_path)
     tl = Path(wa["videos"][0]["batches_dir"]) / "batch_002.md"

@@ -173,9 +173,10 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
        is the one who decides to rename), and, by `transcription.state`: `absent` → also offer `/video-analysis
        setup`, whose step 6 installs the local transcription; `ok` → a `choice` video without
        `num_speakers`: the form of step 4; `unsupported` → this machine cannot transcribe (the `detail`
-       says why): the rename or a `.vtt` only. `video_not_found` → confirm the path; `run_too_large` (more
-       than 800 agents) → propose `--range` or `--max-batches`; invalid request or option → fix the
-       request.
+       says why): the rename or a `.vtt` only. `video_not_found` → confirm the path (a `detail` that
+       starts with `on macOS and Linux` is a `\` in the name of the file or of a folder: the person renames
+       it); `run_too_large` (more than 800 agents) → propose `--range` or `--max-batches`; invalid request
+       or option → fix the request.
      - `3` environment (ffmpeg, Python, numpy, Pillow; the transcription environment, when a video has no
        subtitles; with `webcam_timeline: on`, the DeepFace environment): offer `/video-analysis setup`.
      - `4` a video failed: say which one (`errors`; a `detail` that starts with `transcription:` is its
@@ -187,6 +188,8 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
        around it.
 
      An error in step 5 (not in 4) renames the request to `request.error.md`: to retry, write it again.
+     The exception is an error found before any video is looked at (in the request itself, in an option,
+     or `workspace_not_writable`): the request stays as `request.md`, so read it before writing it again.
    - `env.permissions_ok: false` → warn that every frame read will ask for permission and offer the
      setup before launching.
    - `estimate.agents` above 80 → give the batches, the agents and the approximate duration (≈ 4 min per

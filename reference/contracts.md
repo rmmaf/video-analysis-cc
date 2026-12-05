@@ -33,6 +33,8 @@ max_batches: 2
   user folder. Folder: only the videos in it, without subfolders. Names that start with `._` (the
   metadata macOS leaves on external and network drives) are ignored. On Linux, names that differ only in
   case (`Aula.mp4`, `aula.mp4`) are two videos; on Windows and macOS, they are the same video.
+  On macOS and Linux, a video with a `\` in its name, or in the name of a folder above it, is refused
+  (`video_not_found`, with the hint to rename it): the skill writes every path with `/` only.
 - `# objective`: the user's text, verbatim, on one or more lines. It goes to the run's `objective.md`.
 - `# options`: `key: value`, one per line; the value is the rest of the line after the first `:`.
   `roles` always; `language` when the objective is not in Portuguese; the others, only the ones given.
@@ -65,7 +67,12 @@ new names.
 **Consumption.** On success, the request is moved to `runs/<run_id>/request.md`; on error, renamed to
 `requests/request.error.md` (a request named `pedido.md` becomes `pedido.erro.md`, as before), replacing the
 previous one, and the next Write needs no Read. On exit code 4 (one video failed, the others form a run), a
-copy also goes to the run. `--estimate` does not consume it: the next Write needs a Read first. An option
+copy also goes to the run. `--estimate` does not consume it: the next Write needs a Read first. Neither
+does a prepare that stops before any video is looked at: the request counts as consumed only after it was
+read and validated, so an error in its sections or options (`invalid_request`, `missing_objective`,
+`invalid_option`), in the command line (`invalid_usage`) or in the central folder
+(`workspace_not_writable`) leaves `request.md` as it is. An error that only the videos can show, such
+as a `range` that starts after the end of the video, comes later and renames it. An option
 given on the command line prevails over the one in the request.
 
 ## 2. The `prepare.py` command line used by the skill
@@ -173,7 +180,8 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
   PowerShell on Windows and an `mv -n` on macOS and Linux; `transcription` is `{state, detail}` of the transcription
   environment (`absent`, `unsupported`, or `ok` for a `choice` video without `num_speakers`), or null when
   it was not checked. `video_not_found` adds `inputs: […]`, the
-  inputs not found. In `video_failed`, `errors` (the usual key) lists `vid, slug, video, code,
+  inputs not found (or, on macOS and Linux, the videos refused for a `\` in their path). In
+  `video_failed`, `errors` (the usual key) lists `vid, slug, video, code,
   detail` per video.
 - Exit code 4 in the prepare: `run.json`, `objective.md` and a usable `workflow_args` with the videos that
   succeeded are still written; `error.code` is `video_failed` and `errors` lists the ones that failed.

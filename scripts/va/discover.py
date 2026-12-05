@@ -3,7 +3,7 @@
 - ``expand_inputs``: files, folders (non-recursive by default) and globs (``*``/``?`` only, used
   only when the literal path is missing; ``[`` and ``]`` are always literal) -> video paths as
   stored on disk (possibly NFD), deduplicated, in input order (folder contents sorted by
-  NFC.casefold).
+  NFC.casefold). Outside Windows, a video with a backslash in its path is refused (``has_backslash``).
 - ``find_vtt``: the strict rule. The subtitle has the same stem as the video (compared with
   NFC.casefold) and the ``.vtt`` extension, in the same folder. Nothing is renamed.
 - ``vtt_candidates`` / ``rename_suggestion``: what to show when the rule fails: stems that are a
@@ -23,7 +23,7 @@ from .common import AmbiguousPathError, nfc_casefold, resolve_unicode_paths
 
 __all__ = [
     "VIDEO_EXTS", "VTT_EXT", "expand_inputs", "find_vtt", "vtt_candidates", "rename_suggestion",
-    "ps_quote", "sh_quote", "match_vtts", "missing_vtt_detail", "is_video_name",
+    "ps_quote", "sh_quote", "match_vtts", "missing_vtt_detail", "is_video_name", "has_backslash",
 ]
 
 VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".webm", ".m4v", ".avi", ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts", ".flv")
@@ -72,13 +72,24 @@ def _clean_entry(entry: str) -> str:
     return s
 
 
-def expand_inputs(entries: list[str], recursive: bool = False) -> tuple[list[Path], list[dict]]:
+def has_backslash(path: str | os.PathLike, posix: bool | None = None) -> bool:
+    """True for a path the skill cannot name: outside Windows, one with a backslash. There a backslash
+    is an ordinary character of a file or folder name, but every path the skill writes has "/" only
+    (``common.as_posix`` would turn it into "/"), so the JSON files would point to another file. On
+    Windows it is a separator, and this is always False. ``posix``: None for the system this runs on."""
+    return (posix if posix is not None else os.name != "nt") and "\\" in os.fspath(path)
+
+
+def expand_inputs(entries: list[str], recursive: bool = False,
+                  posix: bool | None = None) -> tuple[list[Path], list[dict]]:
     """Expand the INPUT list. Returns ``(videos, problems)``.
 
     ``problems`` items: ``{"input", "reason"}`` with reason ``"not_found"`` (nothing
     matches), ``"folder_without_videos"`` (a folder without video files) or ``"glob_without_videos"``.
     A path listed twice (or matched by two entries) is kept once, at its first position.
     An explicit file is accepted whatever its extension (ffprobe decides later).
+    A video found but refused by ``has_backslash`` (``posix`` as there) is left out of ``videos`` and
+    reported with reason ``"backslash"`` and its own path as ``input``.
     """
     videos: list[Path] = []
     seen: set[str] = set()
@@ -120,6 +131,9 @@ def expand_inputs(entries: list[str], recursive: bool = False) -> tuple[list[Pat
                 add(m)
         if has_glob and not matched and not any(p["input"] == entry for p in problems):
             problems.append({"input": entry, "reason": "glob_without_videos"})
+    for v in [v for v in videos if has_backslash(v, posix)]:
+        videos.remove(v)
+        problems.append({"input": str(v), "reason": "backslash"})
     return videos, problems
 
 
