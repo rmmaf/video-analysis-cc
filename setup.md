@@ -98,6 +98,9 @@ terms of `winget`, the Windows elevation prompt (UAC) and every `sudo` are the p
    - The output marks each item with `[OK]`, `[MISSING]` or `[WARN]`, and each `[MISSING]`/`[WARN]` points
      to the step of this procedure that resolves it. Exit code 0 = "Ready." (a warning does not
      count); 1 = something is missing.
+   - Run by a Python older than 3.10, the verifier prints the `python` line alone, as `[MISSING]` (with
+     `--json` too), and exits with code 1: nothing else of the skill runs on that Python, so step 1 comes
+     first.
    - `--home` and `--claude-home` (or the `VA_CLAUDE_HOME` variable) point to another central folder or
      another Claude Code folder; they are for testing, not for the normal setup.
 3. **Resolve the `[MISSING]` items in step order, one at a time.** The order follows the

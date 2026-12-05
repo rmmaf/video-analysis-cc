@@ -23,7 +23,6 @@ from __future__ import annotations
 import io
 import math
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -31,7 +30,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import ALGO_VERSION, SCHEMA_IDS
+from . import ALGO_VERSION, SCHEMA_IDS, cache
 from .common import as_posix, fmt_hms, frame_filename, frame_id, ms_to_s, s_to_ms, video_title, write_json, write_text
 from .dedup import Analyzer, Decision, density_report, effective_frame_params, frame_params_for_output, suggest_ignore
 from .ffmpeg_io import (CREATE_NO_WINDOW, FFmpegError, JpegStreamReader, RawFrameReader, gray_cmd, mjpeg_pipe_cmd, read_log_tail,
@@ -113,7 +112,7 @@ def _clean_out_dir(out_dir: Path) -> None:
             _unlink(f)
     sp = out_dir / "_spool"
     if sp.exists():
-        _rmtree(sp)
+        cache.rmtree_robust(sp)
 
 
 def _unlink(p: Path, tries: int = 6) -> bool:
@@ -128,23 +127,6 @@ def _unlink(p: Path, tries: int = 6) -> bool:
             time.sleep(delay)
             delay *= 2
     return False
-
-
-def _rmtree(p: Path) -> None:
-    def onexc(func, path, exc):
-        try:
-            os.chmod(path, 0o666)
-            func(path)
-        except OSError:
-            pass
-    for _ in range(5):
-        try:
-            shutil.rmtree(p, onexc=onexc)
-        except OSError:
-            pass
-        if not p.exists():
-            return
-        time.sleep(0.2)
 
 
 def _reencode(data: bytes, quality: int) -> bytes:
@@ -305,7 +287,7 @@ class _Run:
             stop(proc)
         if not b_ok:
             self._redo_b()
-        _rmtree(spool)
+        cache.rmtree_robust(spool)
         return b_ok
 
     def _take_spool(self, spool: Path, waiting: list[Decision], proc: subprocess.Popen, final: bool) -> list[Decision]:

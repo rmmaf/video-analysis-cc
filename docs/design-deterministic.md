@@ -579,7 +579,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 5. Same-basename VTT: scan the directory once and require an exact NFC.casefold stem match with a `.vtt` extension. On failure, list candidates in the same folder: stems that are a prefix of the video stem (like "Indicador KPI.vtt" next to "Indicador KPI-20260415_101233-Gravação de Reunião.mp4") plus `difflib` ratio ≥ 0.6. Print a `Rename-Item -LiteralPath '…' -NewName '…'` suggestion; never rename automatically.
 6. Never `os.kill(pid, 0)` on Windows: it calls TerminateProcess. Use heartbeat locks.
 7. ffmpeg options: `-nostdin` + `stdin=DEVNULL`; stderr to a file or a draining thread, never an undrained PIPE; `CREATE_NO_WINDOW`; kill children in `finally`; `-skip_frame:v` (not `-skip_frame`); `-map 0:v:N -an -sn -dn`.
-8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames; retry deletes with backoff; `shutil.rmtree(onexc=…)` that clears the read-only bit (3.14: `onerror` is deprecated).
+8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames; retry deletes with backoff; delete folders with `cache.rmtree_robust`, which clears the read-only bit: `shutil.rmtree(onexc=…)` from Python 3.12 on and `onerror=…` on 3.10 and 3.11, which do not have `onexc`.
 9. Multiprocessing uses spawn: keep the `__main__` guard, top-level worker functions in `va/`, and plain-data arguments.
 10. MAX_PATH: generated paths stay ≤ ~130 chars; warn if a source path is longer than 240.
 11. JSON and MD use forward slashes, which avoids escaping. Store the on-disk path as-is (it may be NFD) and use an NFC `title` for display.

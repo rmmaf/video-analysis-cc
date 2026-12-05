@@ -6,11 +6,14 @@ Validators return a list of error strings; an empty list means the document is v
 All JSON: UTF-8, ensure_ascii=False, indent=1, allow_nan=False, "\\n" newlines, forward-slash
 absolute paths, times in seconds with 3 decimals (integer ms internally).
 
-No ``from __future__ import annotations`` here: it would hide NotRequired from TypedDict.
+Optional keys: ``typing.NotRequired`` came with Python 3.11, and the skill's minimum is 3.10. A key that
+may be absent is therefore declared in a class of its own with ``total=False``: a base class when the key
+comes first in the JSON (``_OptionalSchema``), a subclass when it comes last (``FrameEntry``,
+``WorkflowOptions``). tests/test_min_python.py pins every key, its position and whether it is required.
 """
 import math
 import re
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
 
 from . import CURATION_MODES, EFFORT_LEVELS, ROLES_MODES, SCHEMA_IDS, SCHEMA_VERSION, WORKFLOW_DEFAULTS
 from .common import cue_id, frame_filename, frame_id, s_to_ms
@@ -47,7 +50,7 @@ class FrameChange(TypedDict):
     blobs: int
 
 
-class FrameEntry(TypedDict):
+class _FrameEntryRequired(TypedDict):
     id: str                # "F0001" (5 digits above 9,999 frames)
     file: str              # "F0001_000000.jpg"; a revisit reuses its original's file
     start: float           # first detection of the change
@@ -60,7 +63,10 @@ class FrameEntry(TypedDict):
     hot_frac: float
     bytes: int
     tokens: int            # image tokens = ceil(w/28) * ceil(h/28)
-    reencoded: NotRequired[bool]
+
+
+class FrameEntry(_FrameEntryRequired, total=False):
+    reencoded: bool        # optional: true on a frame re-encoded by the size safety net
 
 
 class HotSegment(TypedDict):
@@ -164,8 +170,12 @@ class TimelineBatch(TypedDict):
     frames: list[str]      # [first id, last id]
 
 
-class TimelineDoc(TypedDict):
-    schema: NotRequired[str]   # "va.timeline/1" (optional; first key when present)
+class _OptionalSchema(TypedDict, total=False):
+    schema: str            # optional; the first key when present
+
+
+class TimelineDoc(_OptionalSchema):
+    # schema: "va.timeline/1"
     frames: list[TimelineFrame]
     cue_frames: dict[str, list[str]]
     batches: list[TimelineBatch]
@@ -192,8 +202,8 @@ class BatchIndexEntry(TypedDict):
     sheet: str
 
 
-class BatchesDoc(TypedDict):
-    schema: NotRequired[str]   # "va.batches/1"
+class BatchesDoc(_OptionalSchema):
+    # schema: "va.batches/1"
     n_batches: int
     params: dict[str, Any]
     batches: list[BatchIndexEntry]
@@ -237,8 +247,8 @@ class BatchCue(TypedDict):
     cont: bool             # began before the batch's first frame
 
 
-class BatchDoc(TypedDict):
-    schema: NotRequired[str]   # "va.batch/1"
+class BatchDoc(_OptionalSchema):
+    # schema: "va.batch/1"
     video: BatchVideo
     batch: BatchIndexEntry
     prev: BatchNeighbor | None
@@ -266,8 +276,8 @@ class SummaryPaths(TypedDict):
     batches_json: str
 
 
-class SummaryDoc(TypedDict):
-    schema: NotRequired[str]   # "va.summary/1"
+class SummaryDoc(_OptionalSchema):
+    # schema: "va.summary/1"
     title: str
     video_path: str
     vtt_path: str
@@ -298,12 +308,15 @@ class SummaryDoc(TypedDict):
 
 # --- workflow_args v1 (plan, unified contract item 1) ----------------------------------------
 
-class WorkflowOptions(TypedDict):
+class _WorkflowOptionsRequired(TypedDict):
     max_batches: int | None        # None (or 0) = all batches
     max_parallel_videos: int       # default 3; the script clamps to 1..6
     analyst_effort: str            # EFFORT_LEVELS, default "high"
     curator_effort: str            # EFFORT_LEVELS, default "high"
-    curation: NotRequired[str]     # CURATION_MODES; absent = "plan"
+
+
+class WorkflowOptions(_WorkflowOptionsRequired, total=False):
+    curation: str                  # optional: CURATION_MODES; absent = "plan"
 
 
 class WorkflowVideo(TypedDict):

@@ -38,7 +38,8 @@ downloaded again). Then DeepFace runs a detection, always; if it fails, deepface
 dependencies and the detection runs again. The environment takes about 350 MB on disk, and pip can take
 several minutes.
 
-Exit code 0 = ready (a warning does not count), 1 = something is missing.
+Exit code 0 = ready (a warning does not count), 1 = something is missing. A Python older than 3.10 cannot
+run the checks: with any option, the output is then the python line alone, as [MISSING], and the exit code 1.
 """
 import sys
 
@@ -51,6 +52,12 @@ from pathlib import Path  # noqa: E402
 SKILL = Path(__file__).resolve().parent
 if str(SKILL / "scripts") not in sys.path:
     sys.path.insert(0, str(SKILL / "scripts"))
+
+import va  # noqa: E402
+
+if va.old_python():     # before any other import of the skill: what follows (this file included) needs 3.10
+    print(va.old_python())
+    sys.exit(1)
 
 from va import environment  # noqa: E402
 from va.common import as_posix, setup_console, workspace_home  # noqa: E402

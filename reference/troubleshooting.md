@@ -163,7 +163,9 @@ Linux.
 ### Python, ffmpeg or Pillow older than the skill needs
 
 - **Symptom:** the verifier shows `python`, `ffmpeg`, `ffprobe` or `pillow` as `[MISSING]` although it is
-  installed, and `prepare.py` stops with exit code 3.
+  installed, and `prepare.py` stops with exit code 3. With a Python older than 3.10, that `python` line is
+  all the verifier prints, and `prepare.py` prints the same line before its JSON (`missing_dependency`):
+  nothing else of the skill runs on that Python.
 - **Cause:** the minimums are Python 3.10, ffmpeg 5.1 and Pillow 9.1. Older ones come with Apple's own
   `/usr/bin/python3` (3.9), with apt on Ubuntu 22.04 (ffmpeg 4.4, Pillow 9.0) and with older releases
   (Debian 11: Python 3.9 and ffmpeg 4.3; Ubuntu 20.04: Python 3.8). An ffmpeg older than 5.1 lacks an
@@ -350,6 +352,9 @@ Linux.
 - **Cause:** the environment was changed by hand, a package went missing, or an update broke a native
   library (a DLL, `.so` or `.dylib`).
 - **What to do:** `/video-analysis setup`: step 6 repairs it, reinstalling whisperx when its import fails.
+- **With a `[MISSING] python` line in the message:** the environment's own Python is older than 3.10,
+  which only happens to an environment made by hand (the setup makes it with Python 3.12). Remove the
+  environment's folder and run the setup again.
 
 ### The setup's download stalls or fails (proxy, SSL)
 

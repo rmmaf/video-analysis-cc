@@ -1,7 +1,8 @@
 """video-analysis, deterministic layer: versions and default parameters.
 
-Pure data, no side effects. Entry points must set ``sys.dont_write_bytecode = True``
-*before* importing this package, so no ``__pycache__`` lands in the skill folder.
+Pure data, plus ``old_python`` (a check, no side effects). Entry points must set
+``sys.dont_write_bytecode = True`` *before* importing this package, so no ``__pycache__`` lands in the
+skill folder.
 
 Usage notes for the stage modules:
 - Never mutate these dicts; build effective params with a copy, e.g.
@@ -9,9 +10,33 @@ Usage notes for the stage modules:
 - Every value is JSON-serializable (lists, never tuples), so the effective params can be
   written to frames.json / stage.json and hashed into the cache keys (spec section 7).
 - Times are seconds in these dicts; stage code works in integer milliseconds internally.
+- This file must keep running on Pythons older than MIN_PYTHON (3.8, 3.9): the entry scripts import it to
+  call ``old_python`` before anything written for 3.10. No annotations, no ``match``, no import from
+  outside the standard library (tests/test_min_python.py).
 """
+import sys
 
 VERSION = "1.1.0"
+
+MIN_PYTHON = (3, 10)
+
+
+def old_python(version=None, executable=None, label=True):
+    """The line an entry script prints before it exits when its Python is older than MIN_PYTHON; None when the
+    Python is new enough. It is the ``python`` line of check_environment.py, as [MISSING]; ``label=False``
+    gives the detail alone (the JSON of prepare.py). The other modules use what came with 3.10, so an older
+    Python (Apple's /usr/bin/python3 is 3.9) would stop in an import with a traceback instead of saying
+    what is wrong. ``version`` and ``executable`` replace sys's (tests). ASCII only: it must print on any
+    console, before setup_console() runs."""
+    v = tuple(sys.version_info if version is None else version)[:3]
+    if v >= MIN_PYTHON:
+        return None
+    exe = sys.executable if executable is None else executable
+    detail = "Python %s (%s): the skill needs %d.%d or newer" % (
+        ".".join(str(n) for n in v), (exe or "?").encode("ascii", "backslashreplace").decode("ascii"),
+        MIN_PYTHON[0], MIN_PYTHON[1])
+    return "[MISSING] %-18s %s  -> setup.md, step 1 (tools)" % ("python", detail) if label else detail
+
 
 # Bumped whenever the output of a stage changes for the same inputs (part of the cache keys).
 ALGO_VERSION = "dedup-1.1"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
