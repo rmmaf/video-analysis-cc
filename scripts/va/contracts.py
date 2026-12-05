@@ -57,7 +57,8 @@ class _FrameEntryRequired(TypedDict):
     start: float           # first detection of the change
     end: float             # next frame's start; the last one ends at the range end
     captured_at: float     # the image instant: start <= captured_at < end (last: <= end)
-    sample: int            # 0-based index on the sampling grid: captured_at = range[0] + sample / sample_fps
+    sample: int            # 0-based index on the sampling grid: captured_at = range[0] + (sample + 0.5) / sample_fps,
+                           # the instant up to which the grid looked for the image (never past range[1])
     kind: str              # FRAME_KINDS
     same_as: str | None    # revisit: id of an earlier frame showing the same screen
     change: FrameChange
@@ -564,8 +565,9 @@ def check_frames(doc: Any) -> list[str]:
             else:
                 if n_samples is not None and sample >= n_samples:
                     errors.append(f"{where}: sample {sample} >= n_samples {n_samples}")
-                if rng_ok and fps_ok and abs(cm - s_to_ms(rng[0] + sample / fps)) > 1:
-                    errors.append(f"{where}: captured_at {c} != range start + sample/sample_fps = {rng[0] + sample / fps:.3f}")
+                stamp = min(rng[1], rng[0] + (sample + 0.5) / fps) if rng_ok and fps_ok else None
+                if stamp is not None and abs(cm - s_to_ms(stamp)) > 1:
+                    errors.append(f"{where}: captured_at {c} != range start + (sample + 0.5)/sample_fps = {stamp:.3f}")
         same_as, file = f.get("same_as"), f.get("file")
         if same_as is None:
             unique += 1
