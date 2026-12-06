@@ -567,7 +567,11 @@ def objective_options(text: str, lines: list[str]) -> str | None:
     is added after the last of the keys given that it has, or first. Everything else stays as it is: the
     objective, the other options, the videos. The section is the last ``# Opções`` before the last
     ``# Vídeos``, the two headings an objective's own lines can never be (theirs come before; options and
-    videos are "- " lines). None when ``text`` has no such section (a file edited by hand)."""
+    videos are "- " lines). None when ``text`` has no such section (a file edited by hand). A file whose
+    line breaks are all "\r\n" (saved again by an editor on Windows) is read the same way, and keeps them."""
+    crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
+    if crlf:
+        text = text.replace("\r\n", "\n")
     rows = text.split("\n")
     try:
         end = len(rows) - 1 - rows[::-1].index(_VIDEOS_H)
@@ -588,7 +592,8 @@ def objective_options(text: str, lines: list[str]) -> str | None:
             after = len(out) + 1
         out.append(row)
     out[after:after] = [f"- {line}" for key, line in keyed.items() if key not in placed]
-    return "\n".join(rows[:start + 1] + out + rows[end:])
+    new = "\n".join(rows[:start + 1] + out + rows[end:])
+    return new.replace("\n", "\r\n") if crlf else new
 
 
 def copy_roles(skill_dir: str | os.PathLike, roles_dir: str | os.PathLike) -> list[str]:
