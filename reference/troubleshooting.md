@@ -2,9 +2,20 @@
 
 `prepare.py` writes its progress to `<home>/logs/` (`<home>` is the central folder, `~/video-analysis` by
 default; its concrete path is the `home` of the `prepare.py` JSON) and its state to
-`runs/<run_id>/status.json`. Its errors come out as `{"ok": false, "error": {"code", "detail"}}`, with exit
-code `2` (input), `3` (environment), `4` (a video failed), `130` (interrupted) or `1` (internal error);
-the table of the `error.code` values is in [`contracts.md`](contracts.md), section 2. An error in the
+`runs/<run_id>/status.json`. Its errors come out as `{"ok": false, "error": {"code", "detail"}}`, with one
+of the exit codes below; the table of the `error.code` values is in [`contracts.md`](contracts.md),
+section 2.
+
+| exit code | meaning |
+|---|---|
+| `0` | ok, sometimes with warnings |
+| `2` | input: video not found, subtitles not found without the transcription environment, invalid request or option, run too large |
+| `3` | environment: ffmpeg, ffprobe, Python, numpy or Pillow missing or older than the minimums, or a transcription environment that does not work; run `/video-analysis setup` |
+| `4` | a video failed; the others go on |
+| `130` | interrupted; what was completed stays in the cache |
+| `1` | internal error; the traceback goes to `logs/` |
+
+An error in the
 prepare renames the request file to `<name>.error.md` (`request-<…>.error.md`; `--estimate` does not touch
 it). The exception is an error found before any video is looked at, in the request itself, in an option,
 in the command or in the central folder: the request was not consumed and stays where it was. The commands
