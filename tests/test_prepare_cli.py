@@ -303,7 +303,7 @@ def test_request_happy_path(sb, capsys, skill_dir):
     code, env, err = run_cli(capsys, "--request", req)
     assert code == 0, env
     assert list(env) == ENVELOPE_KEYS
-    assert env["ok"] is True and env["mode"] == "prepare" and env["version"] == "1.1.0"
+    assert env["ok"] is True and env["mode"] == "prepare" and env["version"] == "1.2.0"
     run_dir = Path(env["run_dir"])
     assert env["run_id"] == run_dir.name and run_dir.is_dir() and env["run_id"].endswith("-resenha-plano-de-aulas")
     assert err.splitlines()[0] == f"run_dir: {env['run_dir']}"

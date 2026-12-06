@@ -558,7 +558,7 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
                                         summary.json, timeline.json, batches.json, stage.json
     webcam-<h8>/                        timeline.json (webcam_mask.py --timeline), webcam_mask.log, stage.json
     transcript-<a8>/                    asr.json, stage.json, transcribe.log, partial/ (language.json, chunk_NNN.json),
-                                        diar-<d8>.json, <d8>-r1.vtt
+                                        diar-<d8>.json, <d8>-r2.vtt
     shots-<h8>/                         shot_NN_hhmmss.jpg (12, for the speaker count of --speaker-shots), stage.json
   runs/<YYYYMMDD-HHMMSS>-<slug>/        request.md, objective.md, run.json, prepare.json, status.json, relatorio.md (combined)
     v<N>/                               ledger.md, relatorio.md, prompts/batch_NNN.md, reports/batch_NNN.md,
@@ -603,9 +603,9 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   `diar-<d8>.json` that failed for lack of a token or of access does not count as done: a later run tries it
   again. One that failed for another reason (the network, a proxy, out of memory) is tried again when the
   call gives `num_speakers`; a call without it keeps the subtitles without speakers, with no new pass of
-  pyannote. `<d8>-r1.vtt` is the rendered subtitles (WhisperX style: a `Language:` header, a `NOTE` saying how
+  pyannote. `<d8>-r2.vtt` is the rendered subtitles (WhisperX style: a `Language:` header, a `NOTE` saying how
   they were made, and `SPEAKER_xx: text` cues, with the `&`, `<` and `>` of the text as `&amp;`, `&lt;` and
-  `&gt;`); `r1` is the revision of that rendering, which the `NOTE` keeps as `render`.
+  `&gt;`); `r2` is the revision of that rendering, which the `NOTE` keeps as `render`.
 - The subtitles next to the video, `<name of the video>.vtt`, are created only when absent, and whole: the
   bytes go to a temporary file in the same folder (`.<name of the video>.vtt.<random>.tmp`), which takes the
   name only once complete and never over a file, so a full disk or an interrupted run leaves no cut `.vtt`
