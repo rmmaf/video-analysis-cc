@@ -14,6 +14,8 @@
 - ``tree_snapshot(root)``: everything under a folder, to assert that a refused command changed nothing.
 - With VA_STRICT_SKIPS=1 (the CI sets it), a skip whose reason tests/strict_skips.py does not declare
   fails the run.
+- A tests/fixtures.local.json that lists an id outside REAL_FIXTURE_IDS stops the session at collection,
+  whatever tests were asked for: an entry under an id no test looks up would make its tests skip in silence.
 """
 import sys
 
@@ -36,8 +38,8 @@ FIXTURES_LOCAL_JSON = TESTS_DIR / "fixtures.local.json"   # git-ignored: the rea
 LOCAL_DIR = TESTS_DIR / "local"                           # git-ignored: excerpts of real subtitles
 # The ids the tests look up in fixtures.local.json. "ids" in fixtures.json says which recording each one stands
 # for and gives its acceptance limits; tests/data/baseline/qa_1405.json belongs to the first.
-REAL_FIXTURE_IDS = ("resenha_qa_1405", "prazo_real_entregas", "meta_entrega", "subindo_primeira_vm", "painel_demo",
-                    "aba_pesquisas")
+REAL_FIXTURE_IDS = ("qa_review_1405", "delivery_deadline", "delivery_goal", "first_vm_launch", "dashboard_demo",
+                    "surveys_tab")
 
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -64,6 +66,7 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    check_local_fixture_ids()
     for name, (option, env, _what) in _MARKERS.items():
         if config.getoption(option) or os.environ.get(env, "").strip() == "1":
             continue
@@ -130,6 +133,33 @@ def load_local_fixtures(path: Path = FIXTURES_LOCAL_JSON) -> dict:
     if not (isinstance(db, dict) and isinstance(db.get("fixtures"), dict)):
         pytest.fail(f"tests/{path.name}: expected an object with a 'fixtures' object, as in tests/{FIXTURES_JSON.name}")
     return db
+
+
+def unknown_local_fixture_ids(path: Path = FIXTURES_LOCAL_JSON) -> list[str]:
+    """The ids of the ``fixtures`` object of tests/fixtures.local.json that are not in REAL_FIXTURE_IDS, sorted.
+    Empty when the file does not exist, or is not the object of tests/fixtures.json's format with a
+    ``fixtures`` object (load_local_fixtures fails the real tests on that)."""
+    if not path.is_file():
+        return []
+    try:
+        db = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    if not (isinstance(db, dict) and isinstance(db.get("fixtures"), dict)):
+        return []
+    return sorted(set(db["fixtures"]) - set(REAL_FIXTURE_IDS))
+
+
+def check_local_fixture_ids(path: Path = FIXTURES_LOCAL_JSON) -> None:
+    """Stops the session (pytest.UsageError) when tests/fixtures.local.json lists an id that no test looks up:
+    the tests of that recording would skip as if it were missing. The message lists the unknown ids and the
+    expected ones."""
+    unknown = unknown_local_fixture_ids(path)
+    if unknown:
+        raise pytest.UsageError(
+            f"tests/{path.name} lists unknown fixture ids: {', '.join(unknown)}. The expected ids are "
+            f"{', '.join(sorted(REAL_FIXTURE_IDS))} (\"ids\" in tests/{FIXTURES_JSON.name} says which recording "
+            f"each one stands for): rename those entries, or remove the ones no test needs.")
 
 
 def fixture_entry(db: dict, name: str) -> dict:

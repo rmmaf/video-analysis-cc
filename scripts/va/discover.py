@@ -3,13 +3,14 @@
 - ``expand_inputs``: files, folders (non-recursive by default) and globs (``*``/``?`` only, used
   only when the literal path is missing; ``[`` and ``]`` are always literal) -> video paths as
   stored on disk (possibly NFD), deduplicated by the identity of the file on disk (not by the name:
-  ``Aula.mp4`` and ``aula.mp4`` are two videos on Linux), in input order (folder contents sorted by
+  ``Lesson.mp4`` and ``lesson.mp4`` are two videos on Linux), in input order (folder contents sorted by
   NFC.casefold). Outside Windows, a video with a backslash in its path is refused (``has_backslash``).
 - ``find_vtt``: the strict rule. The subtitle has the same stem as the video (compared with
   NFC.casefold) and the ``.vtt`` extension, in the same folder. Nothing is renamed.
 - ``vtt_candidates`` / ``rename_suggestion``: what to show when the rule fails: stems that are a
-  prefix of the video stem (the Teams "<name>-YYYYMMDD_HHMMSS-Gravação de Reunião" pattern),
-  stems that start with the video stem ("<video>.pt-BR.vtt"), and difflib ratio >= 0.6; plus a
+  prefix of the video stem (the Teams "<name>-YYYYMMDD_HHMMSS-Meeting Recording" pattern, with the
+  suffix in the language of Teams: "Gravação de Reunião" in Portuguese), stems that start with the
+  video stem ("<video>.en.vtt"), and difflib ratio >= 0.6; plus a
   ``Rename-Item -LiteralPath '<path>' -NewName '<name>'`` line for PowerShell (``mv -n`` on macOS).
 - The AppleDouble files of macOS (``._<name>``, ``common.is_appledouble``) are never videos or
   subtitles: folder listings, globs and the subtitle lookup leave them out.
@@ -83,7 +84,7 @@ def _videos_in(folder: Path, recursive: bool) -> list[Path]:
 
 def _file_key(path: Path, st: os.stat_result | None = None) -> tuple:
     """What makes two paths one video: the file on disk (device and inode), so that two spellings of
-    a name, or a link and its target, count once, while ``Aula.mp4`` and ``aula.mp4`` stay two videos
+    a name, or a link and its target, count once, while ``Lesson.mp4`` and ``lesson.mp4`` stay two videos
     where the file system keeps them apart (Linux). Where the system gives no inode (0, on some
     network shares), or the file cannot be examined: the normalised path. ``st``: the ``os.stat`` of
     ``path``, when the caller has it. PermissionError when the system refuses to examine the file."""
@@ -252,10 +253,10 @@ def vtt_candidates(video: Path, limit: int = MAX_CANDIDATES) -> list[dict]:
     """Subtitles in the video's folder that probably belong to it, best first.
 
     Each item: ``{"path": Path, "name": str, "reason": "prefix"|"starts_with_video"|"similar",
-    "score": float}``. ``prefixo``: the subtitle stem is a prefix of the video stem (Teams
-    downloads the transcript as "<meeting>.vtt" next to "<meeting>-YYYYMMDD_HHMMSS-Gravação de
-    Reunião.mp4"); ``comeca_com_video``: the subtitle stem starts with the video stem
-    ("aula.pt-BR.vtt"); ``parecido``: difflib ratio >= 0.6 on the NFC.casefold stems.
+    "score": float}``. ``prefix``: the subtitle stem is a prefix of the video stem (Teams
+    downloads the transcript as "<meeting>.vtt" next to "<meeting>-YYYYMMDD_HHMMSS-Meeting
+    Recording.mp4"); ``starts_with_video``: the subtitle stem starts with the video stem
+    ("lesson.en.vtt"); ``similar``: difflib ratio >= 0.6 on the NFC.casefold stems.
     PermissionError when the system refuses to list the folder.
     """
     video = Path(video)

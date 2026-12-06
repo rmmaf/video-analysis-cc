@@ -1,14 +1,14 @@
 """Frame engine on the real fixtures of tests/fixtures.local.json (design-deterministic.md
 section 9, plan.md Verification 3 and 4). Run with --run-real (or VA_RUN_REAL=1).
 
-- Resenha (qa_1405): 50 <= frames <= 128 and recall >= 90 % of the significant September
+- qa_review_1405: 50 <= frames <= 128 and recall >= 90 % of the significant September
   baseline frames within +-2 s; writes <workspace>/debug/regression/qa_1405.md with thumbnails
   of the unmatched frames from either side, for manual review.
-- prazo_real_entregas: <= 15 frames/min, every JPEG <= 500 KB, output 1568x882.
-- meta_entrega (Teams): contract, density, hot segments.
-- subindo_primeira_vm (.mov, Retina 60 fps, B-frames, accents in the path): analysis 552x360,
+- delivery_deadline: <= 15 frames/min, every JPEG <= 500 KB, output 1568x882.
+- delivery_goal (Teams): contract, density, hot segments.
+- first_vm_launch (.mov, Retina 60 fps, B-frames, accents in the path): analysis 552x360,
   output 1568x1018, <= 20 frames/min.
-- determinism on prazo_real: two runs and lockstep vs sequential are byte-identical.
+- determinism on delivery_deadline: two runs and lockstep vs sequential are byte-identical.
 """
 import hashlib
 import io
@@ -64,7 +64,7 @@ def _common_checks(doc, info, entry):
         assert (out / f["file"]).stat().st_size == f["bytes"] <= 500_000
 
 
-# --- Resenha regression vs the September baseline ------------------------------------------------
+# --- qa_1405 regression vs the September baseline -----------------------------------------------
 
 def _thumb_from_video(src: Path, t: float, size=(400, 225)) -> Image.Image:
     cmd = seek_jpeg_cmd(src, 0, t, size[0], size[1], 4)
@@ -102,7 +102,7 @@ def _write_regression_report(doc, src: Path, base: dict, missed: list[dict], ext
             ours.append((f"{f['id']} {fmt_hms(f['captured_at'])} {f['kind']}", im.convert("RGB").resize((400, 225))))
     _sheet(ours, folder / "qa_1405_ours_unmatched.jpg")
     lines = [
-        "# Regression qa_1405 (Resenha - Plano de Aulas dos QA's)",
+        "# Regression qa_1405 (QA lesson-plan review meeting)",
         "",
         f"- frames: {len(doc['frames'])} (baseline {base['n_frames']}), unique {doc['n_unique']}",
         f"- recall of the {base['n_sig']} significant baseline frames within +-2 s: {recall:.3f}",
@@ -123,8 +123,8 @@ def _write_regression_report(doc, src: Path, base: dict, missed: list[dict], ext
     return path
 
 
-def test_resenha_regression_against_baseline(stage):
-    doc, info, entry, out, elapsed = stage("resenha_qa_1405")
+def test_qa_1405_regression_against_baseline(stage):
+    doc, info, entry, out, elapsed = stage("qa_review_1405")
     _common_checks(doc, info, entry)
     exp = entry["expect"]
     base = json.loads((DATA_DIR / "baseline" / "qa_1405.json").read_text(encoding="utf-8"))
@@ -147,8 +147,8 @@ def test_resenha_regression_against_baseline(stage):
 
 # --- other fixtures ----------------------------------------------------------------------------
 
-def test_prazo_real_entregas(stage):
-    doc, info, entry, out, elapsed = stage("prazo_real_entregas")
+def test_delivery_deadline(stage):
+    doc, info, entry, out, elapsed = stage("delivery_deadline")
     _common_checks(doc, info, entry)
     exp = entry["expect"]
     assert doc["density"]["frames_per_min"] <= exp["max_frames_per_min"]
@@ -156,16 +156,16 @@ def test_prazo_real_entregas(stage):
     assert doc["frames"][0]["start"] == 0.0 and doc["frames"][-1]["end"] == doc["range"][1]
 
 
-def test_meta_entrega_teams(stage):
-    doc, info, entry, out, elapsed = stage("meta_entrega")
+def test_delivery_goal_teams(stage):
+    doc, info, entry, out, elapsed = stage("delivery_goal")
     _common_checks(doc, info, entry)
     assert doc["density"]["frames_per_min"] <= 15
     assert doc["hot_segments"], "the Teams presenter cam / participant column should be masked"
     assert all(seg["frac"] < 0.5 for seg in doc["hot_segments"])
 
 
-def test_subindo_primeira_vm_retina_mov(stage):
-    doc, info, entry, out, elapsed = stage("subindo_primeira_vm")
+def test_first_vm_launch_retina_mov(stage):
+    doc, info, entry, out, elapsed = stage("first_vm_launch")
     _common_checks(doc, info, entry)
     exp = entry["expect"]
     assert info.has_b_frames and info.width == 3024 and info.height == 1964
@@ -179,11 +179,11 @@ def test_subindo_primeira_vm_retina_mov(stage):
 
 # --- determinism ----------------------------------------------------------------------------------
 
-def test_determinism_on_prazo_real(tmp_path, fixtures_db):
-    entry = fixture_entry(fixtures_db, "prazo_real_entregas")
+def test_determinism_on_delivery_deadline(tmp_path, fixtures_db):
+    entry = fixture_entry(fixtures_db, "delivery_deadline")
     hits = resolve_fixture_glob(entry["video"])
     if not hits:
-        pytest.skip("prazo_real_entregas not found")
+        pytest.skip("delivery_deadline not found")
     info = probe_video(hits[0])
     out = tmp_path / "frames-det"
     digests = []

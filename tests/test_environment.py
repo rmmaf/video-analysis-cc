@@ -97,7 +97,7 @@ def test_user_home_is_the_one_of_the_system(tmp_path, monkeypatch):
     """Claude Code's ``~``: HOME on macOS and Linux, where a USERPROFILE (WSL can export the one of Windows)
     must not move the skill's folders; %USERPROFILE% on Windows, where a HOME (Git Bash sets one) must not."""
     user = isolate_home(monkeypatch, tmp_path / "user")
-    monkeypatch.setenv("HOME" if os.name == "nt" else "USERPROFILE", str(tmp_path / "outro"))
+    monkeypatch.setenv("HOME" if os.name == "nt" else "USERPROFILE", str(tmp_path / "other"))
     for name in (A.WHISPERX_ENV, A.DEEPFACE_ENV):
         monkeypatch.delenv(name, raising=False)
     assert A.user_home() == user and A.claude_home() == user / ".claude"
@@ -113,10 +113,10 @@ def test_workspace_rules_for_the_plan_path(windows):
 
 def test_workspace_rules_outside_home(windows):
     user, chome, ws = windows
-    rules = A.workspace_rules(r"D:\dados\va", r"C:\Users\joana")
-    assert rules == ["Read(//d/dados/va/**)", "Edit(//d/dados/va/**)", "Write(//d/dados/va/**)"]
+    rules = A.workspace_rules(r"D:\data\va", r"C:\Users\joana")
+    assert rules == ["Read(//d/data/va/**)", "Edit(//d/data/va/**)", "Write(//d/data/va/**)"]
     settings(chome, allow=rules)
-    assert A.permissions_status(r"D:\dados\va", chome, user)["ok"]
+    assert A.permissions_status(r"D:\data\va", chome, user)["ok"]
     assert A.workspace_rules(r"\\server\share\va", user) == []        # no rule can name a network path
 
 
@@ -153,7 +153,7 @@ def test_permissions_outside_home_on_macos_and_linux(posix):
 def test_rules_outside_home_are_accepted_on_this_system(homes, tmp_path):
     """The same round trip with real folders and the path rules of the system that runs the tests."""
     user, chome, ws = homes
-    outside = tmp_path / "disco" / "va"
+    outside = tmp_path / "disk" / "va"
     rules = A.workspace_rules(outside)
     assert rules == [f"{t}({slash_form(outside)}/**)" for t in A.RULE_TOOLS]
     settings(chome, allow=rules)
@@ -179,7 +179,7 @@ def test_permissions_plan_rules_cover(homes):
     (lambda ws: ["Read", "Edit"], True, []),                                                       # bare tool names
     (lambda ws: [f"Read(~/{ws.name}/*)", f"Edit(~/{ws.name}/**)"], False, ["Read"]),               # one level only
     (lambda ws: [f"Read(~/{ws.name}/**)", f"Write(~/{ws.name}/**)"], False, ["Edit"]),             # Write does not cover Edit
-    (lambda ws: [f"Read(~/outra/**)", "Edit(src/**)", "Bash(git *)"], False, ["Read", "Edit", "Write"]),
+    (lambda ws: [f"Read(~/other/**)", "Edit(src/**)", "Bash(git *)"], False, ["Read", "Edit", "Write"]),
     (lambda ws: [f"Read(~/{ws.name[:5]}*/**)", f"Edit(~/{ws.name}/**)"], True, []),               # glob in the base
     (lambda ws: [], False, ["Read", "Edit", "Write"]),
     (lambda ws: ["Read(/**)", "Edit(/**)"], False, ["Read", "Edit", "Write"]),                     # the Claude folder, not the home
@@ -214,9 +214,9 @@ def test_single_slash_rules_are_relative_to_the_settings_file(homes):
     user, chome, ws = homes
     settings(chome, allow=["Read(/**)", "Edit(/**)"])
     assert A.permissions_status(ws, chome)["missing"] == ["Read", "Edit", "Write"]
-    settings(chome, allow=["Read(/projetos/**)", "Edit(/projetos/**)"])
-    assert A.permissions_status(chome / "projetos" / "va", chome)["ok"]
-    assert A.permissions_status(user / "projetos" / "va", chome)["missing"] == ["Read", "Edit", "Write"]
+    settings(chome, allow=["Read(/projects/**)", "Edit(/projects/**)"])
+    assert A.permissions_status(chome / "projects" / "va", chome)["ok"]
+    assert A.permissions_status(user / "projects" / "va", chome)["missing"] == ["Read", "Edit", "Write"]
 
 
 def test_permissions_deny_and_ask_block(homes):
@@ -235,7 +235,7 @@ def test_permissions_missing_or_bad_settings(homes):
     user, chome, ws = homes
     st = A.permissions_status(ws, chome)
     assert not st["ok"] and "does not exist" in st["detail"]
-    (chome / "settings.json").write_text("{quebrado", encoding="utf-8")
+    (chome / "settings.json").write_text("{broken", encoding="utf-8")
     assert "unreadable" in A.permissions_status(ws, chome)["detail"]
     (chome / "settings.json").write_text("[]", encoding="utf-8")
     assert "object" in A.permissions_status(ws, chome)["detail"]
@@ -296,7 +296,7 @@ def test_merge_permissions_backup_name_collision(homes):
     assert len(list(chome.glob("settings.json.bak-*"))) == 2
 
 
-@pytest.mark.parametrize("content", ["{quebrado", "[]", '{"permissions": []}', '{"permissions": {"allow": "x"}}'])
+@pytest.mark.parametrize("content", ["{broken", "[]", '{"permissions": []}', '{"permissions": {"allow": "x"}}'])
 def test_merge_permissions_refuses_bad_files(homes, content):
     user, chome, ws = homes
     path = chome / "settings.json"
@@ -340,7 +340,7 @@ def test_merge_permissions_keeps_the_file_mode(homes, mode):
     backup; a more open one is not narrowed either."""
     user, chome, ws = homes
     path = chome / "settings.json"
-    path.write_text('{"env": {"EXEMPLO_TOKEN": "valor-de-teste"}}', encoding="utf-8")
+    path.write_text('{"env": {"EXAMPLE_TOKEN": "test-value"}}', encoding="utf-8")
     os.chmod(path, mode)
     old_umask = os.umask(0o022)                                       # the usual one: it made the backup 0644
     try:
@@ -379,7 +379,7 @@ def test_agents_status_and_install(homes, skill_dir):
     for f in (skill_dir / "agents").glob("*.md"):
         assert (chome / "agents" / f.name).read_bytes() == f.read_bytes()
     assert A.install_agents(skill_dir, chome)["copied"] == []
-    (chome / "agents" / "video-analysis-analyst.md").write_text("antigo", encoding="utf-8")
+    (chome / "agents" / "video-analysis-analyst.md").write_text("old", encoding="utf-8")
     st = A.agents_status(skill_dir, chome)
     assert not st["current"] and "different" in st["detail"]
     assert A.install_agents(skill_dir, chome)["copied"] == ["video-analysis-analyst.md"]
@@ -415,7 +415,7 @@ def test_workflow_status_and_install(homes, skill_dir):
     st = A.workflow_status(skill_dir)                                 # default Claude home: VA_CLAUDE_HOME of the sandbox
     assert st["current"] and st["state"] == "ok" and st["path"] == as_posix(target) and "identical" in st["detail"]
     assert A.install_workflow(skill_dir, chome)["copied"] is False
-    target.write_text("export const meta = {name: 'video-analysis'}  // antigo", encoding="utf-8")
+    target.write_text("export const meta = {name: 'video-analysis'}  // old", encoding="utf-8")
     st = A.workflow_status(skill_dir, chome)
     assert not st["current"] and st["state"] == "different" and "different" in st["detail"]
     assert A.install_workflow(skill_dir, chome)["copied"] is True and target.read_bytes() == src.read_bytes()
@@ -424,10 +424,10 @@ def test_workflow_status_and_install(homes, skill_dir):
 
 def test_workflow_status_without_the_skill_script(homes, tmp_path):
     user, chome, ws = homes
-    st = A.workflow_status(tmp_path / "skill-vazia", chome)
+    st = A.workflow_status(tmp_path / "empty-skill", chome)
     assert not st["current"] and st["state"] == "no-source" and "workflow/video-analysis.js" in st["detail"]
     with pytest.raises(OSError):
-        A.install_workflow(tmp_path / "skill-vazia", chome)
+        A.install_workflow(tmp_path / "empty-skill", chome)
     assert not (chome / "workflows").exists()                         # nothing created when there is no source
 
 
@@ -448,7 +448,7 @@ def test_tool_status_missing_and_failing(monkeypatch):
     monkeypatch.setattr(A.shutil, "which", lambda name: "C:/x/ffmpeg.exe")
 
     def run_fail(*a, **k):
-        return subprocess.CompletedProcess(a, 1, stdout="", stderr="erro")
+        return subprocess.CompletedProcess(a, 1, stdout="", stderr="error")
     monkeypatch.setattr(A.subprocess, "run", run_fail)
     assert not A.tool_status("ffmpeg")["ok"]
 
@@ -459,9 +459,9 @@ def test_tool_status_missing_and_failing(monkeypatch):
     assert st["ok"] and st["detail"].startswith("ffmpeg 8.1.2-full") and st["version"].startswith("ffmpeg version 8.1.2")
 
     def run_raise(*a, **k):
-        raise OSError("acesso negado")
+        raise OSError("access denied")
     monkeypatch.setattr(A.subprocess, "run", run_raise)
-    assert "acesso negado" in A.tool_status("ffprobe")["detail"]
+    assert "access denied" in A.tool_status("ffprobe")["detail"]
 
 
 @pytest.mark.parametrize("first, ok, detail", [
@@ -515,7 +515,7 @@ def test_tool_status_checks_the_ffmpeg_prepare_runs(tmp_path, monkeypatch):
     assert A.runtime_problems(("ffmpeg",)) == []
     monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
     assert ffmpeg_io.find_tool("ffmpeg") == str(chosen)                  # the same one
-    monkeypatch.setenv("VA_FFMPEG", str(tmp_path / "nao-existe.exe"))
+    monkeypatch.setenv("VA_FFMPEG", str(tmp_path / "missing.exe"))
     st = A.tool_status("ffmpeg")
     assert not st["ok"] and st["path"] == "/usr/bin/ffmpeg" and st["detail"].endswith("the skill needs 5.1 or newer")
     monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
@@ -527,12 +527,12 @@ def test_pillow_older_than_the_minimum(tmp_path, monkeypatch):
     the check, and prepare.py stops with exit 3. prepare.py reads the version from the package's _version.py,
     without the package-metadata scan; one it cannot read passes."""
     from importlib import metadata
-    pkg = tmp_path / "site" / "pil_antigo"
+    pkg = tmp_path / "site" / "pil_old"
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "_version.py").write_text('# Master version for Pillow\n__version__ = "9.0.1"\n', encoding="utf-8")
     monkeypatch.syspath_prepend(str(pkg.parent))
-    monkeypatch.setitem(A.MODULES, "pillow", ("pil_antigo", "Pillow"))
+    monkeypatch.setitem(A.MODULES, "pillow", ("pil_old", "Pillow"))
     monkeypatch.setattr(metadata, "version", lambda dist: "9.0.1")
     st = A.module_status("pillow")
     assert (st["ok"], st["old"], st["version"]) == (False, True, "9.0.1")
@@ -582,7 +582,7 @@ def test_linux_packager(monkeypatch, release, packager):
 
 def test_module_status_and_runtime_problems(monkeypatch):
     assert A.module_status("numpy")["ok"]
-    monkeypatch.setitem(A.MODULES, "pillow", ("modulo_que_nao_existe_xyz", "Pillow"))
+    monkeypatch.setitem(A.MODULES, "pillow", ("module_that_does_not_exist_xyz", "Pillow"))
     st = A.module_status("pillow")
     assert not st["ok"] and "Pillow" in st["detail"]
     monkeypatch.setattr(A, "tool_status", lambda name, timeout=15.0: {"id": name, "ok": name != "ffprobe", "detail": f"{name}?"})
@@ -612,10 +612,10 @@ def test_workspace_status(tmp_path, monkeypatch):
     st = A.workspace_status(ws)
     assert st["ok"] and all((ws / d).is_dir() for d in ("cache", "runs", "requests", "roles", "logs", "tmp"))
     assert not list((ws / "tmp").iterdir())
-    blocker = tmp_path / "arquivo"
+    blocker = tmp_path / "file"
     blocker.write_text("x", encoding="utf-8")
     assert not A.workspace_status(blocker)["ok"]
-    assert not A.workspace_status(tmp_path / "nao", create=False)["ok"]
+    assert not A.workspace_status(tmp_path / "missing", create=False)["ok"]
 
 
 # --- where the central folder may not be -----------------------------------------------------------------

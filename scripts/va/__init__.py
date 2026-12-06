@@ -16,7 +16,7 @@ Usage notes for the stage modules:
 """
 import sys
 
-VERSION = "1.2.0"
+VERSION = "2.0.0"
 
 MIN_PYTHON = (3, 10)
 
@@ -46,15 +46,16 @@ PARSER_VERSION = "vtt-1.1"      # VTT parser and cue repairs (cues-<h8>)
                                 # 1.1 = [SPEAKER_00]: prefixes, repeats merged per speaker, blank-looking
                                 # lines, UTF-16 and line-by-line cp1252, cues past the end of the video
 VTT_VERSION = PARSER_VERSION    # alias: spec section 7 calls it VTT_VERSION
-RENDER_VERSION = "render-1.2"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
-                                # 1.1 = the " (revisita de Fxxxx)" path marker is the same in every language
+RENDER_VERSION = "render-1.3"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
+                                # 1.1 = the revisit path marker is the same in every language
                                 # 1.2 = the video title on one line; the sheets' font on every system
+                                # 1.3 = English labels only; the path marker is " (revisit of Fxxxx)"
 WEBCAM_VERSION = "webcam-1.1"   # webcam timeline of scripts/webcam_mask.py with DeepFace (webcam-<h8>)
 TRANSCRIBE_VERSION = "transcript-1.0"   # local transcription of scripts/transcribe.py with WhisperX (transcript-<h8>)
-SHOTS_VERSION = "shots-1.1"     # screenshots for the speaker-count agent of the form's "Não sei" (shots-<h8>)
+SHOTS_VERSION = "shots-1.1"     # screenshots for the speaker-count agent of the form's "Not sure" (shots-<h8>)
                                 # 1.1 = spread over the video track, not over a longer audio
 
-SCHEMA_VERSION = 1              # workflow_args["schema_version"]
+SCHEMA_VERSION = 2              # workflow_args["schema_version"]; 2 = English-only (skill 2.0.0)
 
 # "schema" identifiers written as the first key of each JSON document.
 SCHEMA_IDS = {
@@ -331,7 +332,7 @@ TRANSCRIBE_DEFAULTS = {
     "low_language_probability": 0.6,
     # cues of the rendered VTT: a new cue at each sentence (whisperx's alignment splits them), at a speaker
     # change, at a pause, and past the length limits
-    "render_version": "r2",     # r2 = "&", "<" and ">" of the text escaped
+    "render_version": "r3",     # r2 = "&", "<" and ">" of the text escaped; r3 = English NOTE line, SPEAKER_?
     "cue_max_s": 8.0,
     "cue_max_chars": 160,
     "cue_pause_s": 0.8,
@@ -352,7 +353,7 @@ TRANSCRIBE_DEFAULTS = {
     "install_timeout_s": 3600.0,    # uv pip install (the CUDA build of torch is ~3 GB)
 }
 
-# Screenshots for the agent that counts who speaks when the person does not know (the form's "Não sei";
+# Screenshots for the agent that counts who speaks when the person does not know (the form's "Not sure";
 # prepare.py --speaker-shots, va/shots.py, reference/speaker-count.md): a few instants spread over the video, at
 # the size the analyst reads. On a 9-min meeting, 12 shots gave the same range as the 41 unique frames (4-12;
 # pyannote found 6) in 13 s and about 90k agent tokens, against 60 s and 150k (tests/data/calibration.md, §9).
@@ -390,7 +391,7 @@ WORKSPACE_DEFAULT_NAME = "video-analysis"   # %USERPROFILE%\video-analysis
 WORKSPACE_DIRS = {
     "cache": "cache",
     "runs": "runs",
-    "requests": "requests",          # the request being prepared (pedidos before the rename)
+    "requests": "requests",          # the request being prepared
     "roles": "roles",
     "logs": "logs",
     "debug": "debug",

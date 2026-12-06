@@ -8,13 +8,13 @@ the cache module.
 
 Contract kept by batch_NNN.md (the analyst opens exactly the image path lines):
 - an image path line holds only an absolute forward-slash path to a JPEG, optionally followed by
-  " (revisita de Fxxxx)" when the revisited original is outside this batch. This marker is the
-  same in every language (REVISIT_MARK), so the roles and parsers need a single pattern;
+  " (revisit of Fxxxx)" (REVISIT_MARK) when the revisited original is outside this batch;
 - a revisit whose image is already shown in the batch has no path line: its header ends with
-  " · = Fxxxx (mesma tela, acima)" (localized); the same path never appears twice in one batch;
-- the contact sheet line is "Folha de contato: <path>" (localized label), never a bare path;
+  " · = Fxxxx (same screen, above)"; the same path never appears twice in one batch;
+- the contact sheet line is "Contact sheet: <path>", never a bare path;
 - n_images (batches.json, batch_NNN.json, summary.json) = number of image path lines.
-Other labels are pt-BR when the language is pt, else English. Output is deterministic.
+The labels (LABELS) are English whatever the language of the subtitles: the roles and
+tests/check_run.py match them literally. Output is deterministic.
 """
 from __future__ import annotations
 
@@ -31,35 +31,23 @@ from .common import as_posix, batch_filename, batch_id, fmt_hms, ms_to_s, one_li
 from .contracts import FRAME_KINDS
 from .sheets import make_contact_sheet, make_overview, short_time
 
-__all__ = ["LABELS", "REVISIT_MARK", "label_language", "run_batches_stage"]
+__all__ = ["LABELS", "REVISIT_MARK", "run_batches_stage"]
 
-# Suffix of an image path line whose original is in an earlier batch: " (revisita de F0012)".
-# Language-independent on purpose (the analyst role and tests/check_run.py match it literally).
-REVISIT_MARK = "revisita de"
+# Suffix of an image path line whose original is in an earlier batch: " (revisit of F0012)".
+# The analyst role and tests/check_run.py match it literally.
+REVISIT_MARK = "revisit of"
 
+# The labels of batch_NNN.md and transcript.md (the roles and tests/check_run.py cite them).
 LABELS = {
-    "pt": {
-        "batch": "Lote", "of": "de", "video": "Vídeo", "speakers": "Falantes", "sheet": "Folha de contato",
-        "prev": "Anterior", "next": "Próximo", "none": "—",
-        "reading": ("Leitura: frame vale de início a fim; img = instante da imagem; fala completa na 1ª vez no "
-                    "lote, depois ↳ id; ≈ horário aproximado; (cont.) começou antes do lote."),
-        "motion": "movimento", "same_above": "mesma tela, acima",
-        "no_speech": "(sem fala)", "no_labels": "(legenda sem rótulos de falante)",
-        "no_speech_batch": "(sem fala no lote)", "range": "trecho", "cont": "(cont.)",
-        "transcript": "Transcrição", "duration": "Duração", "cue_one": "fala", "cue_many": "falas",
-        "no_subtitles": "(sem legenda)",
-    },
-    "en": {
-        "batch": "Batch", "of": "of", "video": "Video", "speakers": "Speakers", "sheet": "Contact sheet",
-        "prev": "Previous", "next": "Next", "none": "—",
-        "reading": ("Reading: a frame holds from start to end; img = image instant; a cue is printed in full "
-                    "the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch."),
-        "motion": "motion", "same_above": "same screen, above",
-        "no_speech": "(no speech)", "no_labels": "(subtitles without speaker labels)",
-        "no_speech_batch": "(no speech in this batch)", "range": "range", "cont": "(cont.)",
-        "transcript": "Transcript", "duration": "Duration", "cue_one": "cue", "cue_many": "cues",
-        "no_subtitles": "(no subtitles)",
-    },
+    "batch": "Batch", "of": "of", "video": "Video", "speakers": "Speakers", "sheet": "Contact sheet",
+    "prev": "Previous", "next": "Next", "none": "—",
+    "reading": ("Reading: a frame holds from start to end; img = image instant; a cue is printed in full "
+                "the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch."),
+    "motion": "motion", "same_above": "same screen, above",
+    "no_speech": "(no speech)", "no_labels": "(subtitles without speaker labels)",
+    "no_speech_batch": "(no speech in this batch)", "range": "range", "cont": "(cont.)",
+    "transcript": "Transcript", "duration": "Duration", "cue_one": "cue", "cue_many": "cues",
+    "no_subtitles": "(no subtitles)",
 }
 
 _STALE_RE = re.compile(r"^(?:batch_(\d{3,})\.(?:md|json)|sheet_(\d{3,})\.jpg)$")
@@ -86,13 +74,6 @@ class _Cue:
     spk: str | None
     text: str
     approx: bool
-
-
-def label_language(meta: dict | None, cues: dict | None) -> str:
-    """"pt" when the language (meta["language"] override, else the cues' detected language)
-    is Portuguese, else "en"."""
-    lang = (meta or {}).get("language") or ((cues or {}).get("vtt") or {}).get("language") or "und"
-    return "pt" if str(lang).strip().lower().startswith("pt") else "en"
 
 
 def _abs_posix(p: Any) -> str | None:
@@ -157,11 +138,10 @@ class _Ctx:
         self.meta = meta
         self.out_dir = out_dir
         self.out_posix = as_posix(out_dir)
-        self.lang = label_language(meta, cues)
-        self.L = LABELS[self.lang]
+        self.L = LABELS
         video = frames.get("video") or {}
         self.video = video
-        # a file name: on one line here too, for a ``meta`` that video_title did not clean (--resume of an older run)
+        # a file name: on one line here too, whatever ``meta`` or frames.json hold
         self.title = one_line(str(meta.get("title") or video.get("title") or ""))
         self.duration_ms = s_to_ms(video.get("duration_s") or (frames.get("range") or [0.0, 0.0])[1] or 0.0)
         self.output_size = frames.get("output_size") or []
@@ -182,7 +162,7 @@ class _Ctx:
                 self.batch_of[i] = k
         aspect = self.output_size if len(self.output_size) == 2 and all(self.output_size) else None
         self.aspect = aspect or [16, 9]
-        self.trecho = p["range"] is not None
+        self.has_range = p["range"] is not None
 
     def file(self, kind: str, n: int) -> Path:
         return self.out_dir / batch_filename(kind, n)
@@ -224,7 +204,7 @@ def _render_batch(ctx: _Ctx, k: int, sheet: dict) -> tuple[str, dict, dict]:
     video_line = f"{L['video']}: {ctx.title} · {_hms(ctx.duration_ms)}"
     if len(ctx.output_size) == 2:
         video_line += f" · {ctx.output_size[0]}×{ctx.output_size[1]}"
-    if ctx.trecho:
+    if ctx.has_range:
         video_line += f" · {L['range']} {_range_text(s_to_ms(ctx.range[0]), s_to_ms(ctx.range[1]))}"
     lines = [
         f"# {L['batch']} {bid} {L['of']} {nb} · {ctx.F[i0].id}–{ctx.F[i1 - 1].id} · {_range_text(t0, t1)}",
@@ -335,7 +315,7 @@ def _render_transcript(ctx: _Ctx) -> str:
     used = ctx.used
     count = f"{len(used)} {L['cue_one'] if len(used) == 1 else L['cue_many']}"
     info = [f"{L['duration']} {_hms(ctx.duration_ms)}"]
-    if ctx.trecho:
+    if ctx.has_range:
         info.append(f"{L['range']} {_range_text(s_to_ms(ctx.range[0]), s_to_ms(ctx.range[1]))}")
     info.append(count)
     talk: dict[str, int] = {}
@@ -391,8 +371,8 @@ def run_batches_stage(frames: dict, cues: dict, params: dict, out_dir: Path, met
     ``params``: batch params (partial is fine; completed by effective_batch_params). With
     ``"range": [t0, t1]`` (a segment) only the frames overlapping it are batched; batch numbers
     restart at 001 and frame ids are kept. ``meta``: {title, video_path, vtt_path, video_key,
-    frames_dir, frames_json, cues_json, language (optional label-language override)}; missing
-    entries fall back to frames.json / cues.json.
+    frames_dir, frames_json, cues_json, language (optional; summary.json's "language", else the
+    subtitles' detected language)}; missing entries fall back to frames.json / cues.json.
     Returns {"batches": <batches.json dict>, "summary": <summary.json dict>}.
     """
     p = effective_batch_params(params)
@@ -435,7 +415,7 @@ def run_batches_stage(frames: dict, cues: dict, params: dict, out_dir: Path, met
     write_json(out_dir / NAMES["timeline"], timeline)
     write_text(out_dir / NAMES["transcript"], _render_transcript(ctx))
 
-    batches_doc = {"schema": SCHEMA_IDS["batches"], "render_version": RENDER_VERSION, "language": ctx.lang,
+    batches_doc = {"schema": SCHEMA_IDS["batches"], "render_version": RENDER_VERSION,
                    "n_batches": len(entries), "params": p, "batches": entries}
     write_json(out_dir / NAMES["batches_json"], batches_doc)
 

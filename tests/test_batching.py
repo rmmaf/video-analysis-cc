@@ -137,7 +137,7 @@ def test_effective_batch_params():
     p = effective_batch_params()
     assert p == {**BATCH_DEFAULTS, "range": None}
     assert effective_batch_params(p) == p
-    q = effective_batch_params({"batch_frames": 15, "batch_text": 5000, "batch_span": 600, "trecho": "00:01:00-00:02:30.5"})
+    q = effective_batch_params({"batch_frames": 15, "batch_text": 5000, "batch_span": 600, "range": "00:01:00-00:02:30.5"})
     assert (q["max_frames"], q["max_text_chars"], q["max_span_s"], q["range"]) == (15, 5000, 600.0, [60.0, 150.5])
     assert (q["soft_min"], q["tail_min_frames"], q["tail_merge_max"]) == (9, 6, 18)
     assert effective_batch_params({"range": [10, 20.0004]})["range"] == [10.0, 20.0]

@@ -1,17 +1,17 @@
 {
  "schema": "va.baseline/1",
  "video_id": "qa_1405",
- "fixture": "resenha_qa_1405",
- "source_glob": "C:/Users/joana/Documents/norte/workfolder  shared/docs-norte/01.Assessments/3.QA/Resenha - Plano de Aulas dos QA*-20260303_140517-Grava*o de Reuni*o.mp4",
+ "fixture": "qa_review_1405",
+ "source_glob": "C:/Users/joana/Videos/team  meetings/QA*s lesson plan review-20260303_140517-Meeting Recording.mp4",
  "duration_s": 544.512,
  "n_samples": 1089,
  "n_frames": 128,
  "n_sig": 72,
  "origin": {
   "run": "2026-09-29, frames.py of the September prototype (not part of this repository); output folder qa_1405 of that run, in the Temp scratchpad of session 7f3a9c2e",
-  "frames_from": "the alinhamento.jsonl of that run (one line per kept frame; t = sample/2, end = next t or duration)",
+  "frames_from": "the frame alignment file of that run (one JSON line per kept frame; t = sample/2, end = next t or duration)",
   "algorithm": "ffmpeg fps=2 (default rounding), 480x270 gray (flags=area), keep when >0.8% of the pixels outside a global hot mask (freq>0.15, dilated 3x) differ by >18 from the LAST KEPT frame; 0.5% of pixels masked",
-  "note": "the select.txt kept next to that alinhamento.jsonl belongs to an earlier, abandoned attempt (342 samples) and is NOT this baseline"
+  "note": "the select.txt kept next to that alignment file belongs to an earlier, abandoned attempt (342 samples) and is NOT this baseline"
  },
  "sig_rule": {
   "description": "sig = change vs the PREVIOUS BASELINE JPEG covers >= 2% of the area left of x = 0.83 (excludes the Teams participant column on the right)",

@@ -1,5 +1,5 @@
 """va/shots.py: the screenshots for the agent that counts who speaks when the person does not know (the form's
-"Não sei", reference/speaker-count.md). Instants and sizes are pure; the shots themselves come from the real
+"Not sure", reference/speaker-count.md). Instants and sizes are pure; the shots themselves come from the real
 ffmpeg, on a short test pattern made here."""
 import shutil
 import subprocess
@@ -39,10 +39,10 @@ def _pattern(path, seconds=4, size="320x240"):
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="needs ffmpeg")
 def test_make_shots_takes_reuses_and_repairs(tmp_path):
-    video = _pattern(tmp_path / "padrão de teste.mp4")
-    vdir = tmp_path / "cache" / "padrao-1234abcd"
+    video = _pattern(tmp_path / "café test pattern.mp4")             # a space and an accent reach ffmpeg as they are
+    vdir = tmp_path / "cache" / "pattern-1234abcd"
     info = {"duration_s": 4.0, "width": 320, "height": 240, "stream_index": 0}
-    first = S.make_shots(video=video, video_dir=vdir, video_key="padrao-1234abcd", info=info, params={"n": 4})
+    first = S.make_shots(video=video, video_dir=vdir, video_key="pattern-1234abcd", info=info, params={"n": 4})
     assert first["cached"] is False and first["times"] == [0.5, 1.5, 2.5, 3.5] and first["size"] == [320, 240]
     names = [p.rsplit("/", 1)[1] for p in first["paths"]]
     assert names == ["shot_01_000000.jpg", "shot_02_000001.jpg", "shot_03_000002.jpg", "shot_04_000003.jpg"]
@@ -52,20 +52,20 @@ def test_make_shots_takes_reuses_and_repairs(tmp_path):
     doc = cache.read_stage(first["dir"])
     assert doc["stage"] == "shots" and doc["status"] == "complete" and doc["failed"] == []
     # the same call: from the cache, nothing redone
-    again = S.make_shots(video=video, video_dir=vdir, video_key="padrao-1234abcd", info=info, params={"n": 4})
+    again = S.make_shots(video=video, video_dir=vdir, video_key="pattern-1234abcd", info=info, params={"n": 4})
     assert again["cached"] is True and again["paths"] == first["paths"]
     # a screenshot gone: the folder is redone (seconds)
-    (vdir / f"shots-{S.shots_key('padrao-1234abcd', {'n': 4})}" / names[2]).unlink()
-    redone = S.make_shots(video=video, video_dir=vdir, video_key="padrao-1234abcd", info=info, params={"n": 4})
+    (vdir / f"shots-{S.shots_key('pattern-1234abcd', {'n': 4})}" / names[2]).unlink()
+    redone = S.make_shots(video=video, video_dir=vdir, video_key="pattern-1234abcd", info=info, params={"n": 4})
     assert redone["cached"] is False and redone["paths"] == first["paths"]
     # another count of shots: another folder
-    other = S.make_shots(video=video, video_dir=vdir, video_key="padrao-1234abcd", info=info, params={"n": 2})
+    other = S.make_shots(video=video, video_dir=vdir, video_key="pattern-1234abcd", info=info, params={"n": 2})
     assert other["dir"] != first["dir"] and len(other["paths"]) == 2
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="needs ffmpeg")
 def test_make_shots_fails_without_a_single_screenshot(tmp_path):
-    bad = tmp_path / "não é vídeo.mp4"
+    bad = tmp_path / "résumé, not a video.mp4"
     bad.write_bytes(b"not a video at all")
     with pytest.raises(S.ShotsError, match="no screenshot"):
         S.make_shots(video=bad, video_dir=tmp_path / "cache" / "x", video_key="x",

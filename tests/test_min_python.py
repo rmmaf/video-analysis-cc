@@ -390,7 +390,8 @@ def test_old_python_line():
     for enough in ((3, 10, 0), (3, 10, 0, "beta", 1), (3, 11, 9), (3, 14, 0), (4, 0, 0)):
         assert va.old_python(enough, "/usr/bin/python3") is None
     assert va.old_python() is None                                  # the Python that runs the tests
-    assert va.old_python((3, 9, 6), "/home/joão/bin/python3").isascii()     # it prints before setup_console()
+    # a user name with an accent: the line prints before setup_console(), so it must stay ASCII
+    assert va.old_python((3, 9, 6), "/home/joão/bin/python3").isascii()
     assert "(?)" in va.old_python((3, 9, 6), "")                    # sys.executable can be empty
     assert va.MIN_PYTHON == environment.MIN_PYTHON == (3, 10)
 
@@ -451,7 +452,7 @@ def test_what_runs_before_the_gate_runs_on_python_3_8(path):
     ast.parse("".join(source.splitlines(keepends=True)[:gate.end_lineno]), feature_version=(3, 8))
 
 
-@pytest.mark.parametrize("path", GATED + ("verificar_ambiente.py", "scripts/va/__init__.py"))
+@pytest.mark.parametrize("path", GATED + ("scripts/va/__init__.py",))
 def test_an_old_python_can_read_the_whole_file(path):
     """Python compiles a file before it runs its first line. One ``match`` or one ``with (a as b, c as d):``
     anywhere in an entry script, and 3.9 or 3.8 stops in a SyntaxError before the gate: such code belongs in a
@@ -525,10 +526,9 @@ def as_python(tmp_path):
 @pytest.mark.parametrize("command, code, stream", [
     ("check_environment.py", 1, "stdout"),
     ("check_environment.py --json", 1, "stdout"),
-    ("verificar_ambiente.py --paths", 1, "stdout"),                 # the old name runs check_environment.py
-    ("scripts/prepare.py /home/ana/videos/aula.mp4 --estimate", 3, "stderr"),
+    ("scripts/prepare.py /home/ana/videos/lesson.mp4 --estimate", 3, "stderr"),
     ("scripts/transcribe.py --check --model tiny", 3, "stderr"),    # 3: the environment does not load
-    ("scripts/calibrate.py /home/ana/videos/aula.mp4", 1, "stderr"),
+    ("scripts/calibrate.py /home/ana/videos/lesson.mp4", 1, "stderr"),
 ])
 def test_an_old_python_gets_the_missing_line(as_python, version, command, code, stream):
     script, *args = command.split()
@@ -550,8 +550,8 @@ def test_an_old_python_gets_the_missing_line(as_python, version, command, code, 
 
 
 @pytest.mark.parametrize("command", [
-    "check_environment.py --paths", "verificar_ambiente.py --paths", "scripts/prepare.py --help",
-    "scripts/transcribe.py --help", "scripts/calibrate.py --help"])
+    "check_environment.py --paths", "scripts/prepare.py --help", "scripts/transcribe.py --help",
+    "scripts/calibrate.py --help"])
 def test_this_python_goes_through_the_gate(as_python, command):
     """The same run with the numbers of the Python that runs the tests: the script does its work."""
     script, option = command.split()

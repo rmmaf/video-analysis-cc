@@ -33,8 +33,8 @@ from urllib.parse import unquote
 from conftest import SKILL_DIR
 
 REPO_DIRS = ("docs", "reference", "scripts", "tests", "agents", "workflow", ".github")
-ROOT_FILES = ("SKILL.md", "README.md", "setup.md", "LICENSE", "check_environment.py", "verificar_ambiente.py",
-              "pytest.ini", ".gitignore", ".gitattributes")
+ROOT_FILES = ("SKILL.md", "README.md", "setup.md", "LICENSE", "check_environment.py", "pytest.ini", ".gitignore",
+              ".gitattributes")
 SKILL_VAR = "${CLAUDE_SKILL_DIR}/"      # the skill folder in the commands of SKILL.md: the root of the repository
 
 # Path -> why the docs may name it although nothing is there. Only for what the rules above cannot tell:
@@ -196,14 +196,14 @@ README = """# Demo
 [contracts](reference/contracts.md), [with a section](reference/contracts.md#keys), [here](#usage),
 [a site](https://example.com/docs/gone.md), <https://example.com> and [`code` as the text](docs/design.md).
 Two links that lead nowhere: [parameters](reference/parameters.md) and, although git ignores that folder
-on purpose, [local data](tests/local/aula.vtt). In code, `[text](gone.md)` is not a link.
+on purpose, [local data](tests/local/lecture.vtt). In code, `[text](gone.md)` is not a link.
 
 Paths that exist: `scripts/va/environment.py`, `scripts/va/environment.py:12`, `reference/contracts.md#keys`,
 `python3 scripts/va/environment.py --json`, `"${CLAUDE_SKILL_DIR}/scripts/va/environment.py"`,
 `tests/data/vtt/manifest.json`, `README.md` and `docs/`.
 Patterns and placeholders: `scripts/va/*.py`, `tests/data/vtt/<name>.vtt`,
 `tests/data/workflow/args_{happy,resume}.json`, `docs/…`.
-Ignored on purpose: `tests/data/vtt/snippet.vtt`, `tests/local/`, `tests/local/aula.vtt`,
+Ignored on purpose: `tests/data/vtt/snippet.vtt`, `tests/local/`, `tests/local/lecture.vtt`,
 `tests/out/v1/log.json`, `scripts/va/__pycache__/`.
 Not paths of the repository: `~/.claude/agents/`, `runs/<run_id>/v1/report.md`, `report.md`,
 `C:\\Users\\ana\\.claude\\skills\\video-analysis\\scripts\\prepare.py`, `--roles agents\\|inline`.
@@ -259,7 +259,7 @@ TREE = {
 }
 BROKEN = [
     "README.md:5: the link to reference/parameters.md leads to reference/parameters.md, which does not exist",
-    "README.md:6: the link to tests/local/aula.vtt leads to tests/local/aula.vtt, which does not exist",
+    "README.md:6: the link to tests/local/lecture.vtt leads to tests/local/lecture.vtt, which does not exist",
     "README.md:18: `docs/Design.md` names docs/Design.md, which does not exist",
     "README.md:18: `scripts/environment.py` names scripts/environment.py, which does not exist",
     "README.md:19: `setup.md` names setup.md, which does not exist",

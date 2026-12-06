@@ -7,7 +7,7 @@ import pytest
 
 from va import contracts as K
 
-RUN = "C:/Users/joana/video-analysis/runs/20261006-153012-prazo-real-entregas"
+RUN = "C:/Users/joana/video-analysis/runs/20261006-153012-delivery-deadline"
 
 
 # --- examples ----------------------------------------------------------------------------------
@@ -20,13 +20,13 @@ def frames_doc():
 
     return {
         "schema": "va.frames/1", "algo_version": "dedup-1.0",
-        "video": {"path": "C:/Users/joana/Documents/norte/workfolder  shared/docs-norte/01.Assessments/3.QA/"
-                          "Resenha - Plano de Aulas dos QA\u2019s-20260303_140517-Grava\u00e7\u00e3o de Reuni\u00e3o.mp4",
-                  "title": "Resenha - Plano de Aulas dos QA\u2019s-20260303_140517-Grava\u00e7\u00e3o de Reuni\u00e3o",
-                  "key": "resenha-plano-de-aulas-20260303-140517-3fa9c2d1", "duration_s": 30.512, "width": 1920,
+        "video": {"path": "C:/Users/joana/Videos/team  meetings/"
+                          "R\u00e9sum\u00e9 Review - Shortlist of the QA\u2019s-20260303_140517-Meeting Recording.mp4",
+                  "title": "R\u00e9sum\u00e9 Review - Shortlist of the QA\u2019s-20260303_140517-Meeting Recording",
+                  "key": "resume-review-shortlist-20260303-140517-3fa9c2d1", "duration_s": 30.512, "width": 1920,
                   "height": 1080, "fps_avg": 16.0, "vfr": True, "codec": "h264"},
         "range": [0.0, 30.0], "sample_fps": 2.0, "n_samples": 60, "analysis_size": [640, 360], "output_size": [1568, 882],
-        "frames_dir": "C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/frames-8c41d2e0",
+        "frames_dir": "C:/Users/joana/video-analysis/cache/resume-review-shortlist-20260303-140517-3fa9c2d1/frames-8c41d2e0",
         "params": {"t_lo": 16},
         "frames": [
             frame(1, 0.0, 10.0, 0.75, 1, "first", "F0001_000000.jpg", frac=1.0),
@@ -47,39 +47,39 @@ def cues_doc():
 
     return {
         "schema": "va.cues/1", "parser_version": "vtt-1.0",
-        "vtt": {"path": "C:/Users/joana/Downloads/prazo_real_entregas.vtt", "sha1": "0123456789abcdef0123456789abcdef01234567",
-                "style": "whisperx", "language": "pt"},
+        "vtt": {"path": "C:/Users/joana/Downloads/delivery_deadline.vtt", "sha1": "0123456789abcdef0123456789abcdef01234567",
+                "style": "whisperx", "language": "en"},
         "offset_s": 0.0,
         "stats": {"raw": 6, "kept": 5, "merged_dupes": 1, "merged_rolling": 0, "split_long": 0, "extended_fast": 0,
                   "dropped_empty": 0, "overlaps": 0, "nonmonotonic": 0},
         "speakers": [{"tag": "S1", "name": "SPEAKER_01", "cues": 2, "talk_s": 4.1},
                      {"tag": "S2", "name": "SPEAKER_03", "cues": 1, "talk_s": 0.5},
-                     {"tag": "S?", "name": "FALANTE_?", "cues": 1, "talk_s": 0.3}],
+                     {"tag": "S?", "name": "SPEAKER_?", "cues": 1, "talk_s": 0.3}],
         "cues": [
-            cue(1, 2.034, 3.115, "S1", "E o que vem depois?", [1]),
-            cue(2, 3.231, 6.25, "S1", "O painel tentava abrir o arquivo de teste.", [2, 3]),
-            cue(3, 6.3, 6.8, "S?", "Essa outra.", [4]),
-            cue(4, 6.3, 7.1, "S2", "isso.", [5]),
-            cue(5, 8.0, 9.5, None, "Texto sem falante.", [6]),
+            cue(1, 2.034, 3.115, "S1", "And what comes next?", [1]),
+            cue(2, 3.231, 6.25, "S1", "The panel was trying to open the test file.", [2, 3]),
+            cue(3, 6.3, 6.8, "S?", "That other one.", [4]),
+            cue(4, 6.3, 7.1, "S2", "that.", [5]),
+            cue(5, 8.0, 9.5, None, "Text without a speaker.", [6]),
         ],
     }
 
 
 def workflow_args():
     return {
-        "schema_version": 1,
-        "run_id": "20261006-153012-prazo-real-entregas",
+        "schema_version": 2,
+        "run_id": "20261006-153012-delivery-deadline",
         "run_dir": RUN,
         "objective_path": f"{RUN}/objective.md",
         "roles_dir": "C:/Users/joana/video-analysis/roles",
         "roles_mode": "inline",
-        "language": "pt-BR",
+        "language": "en",
         "options": {"max_batches": 2, "max_parallel_videos": 3, "analyst_effort": "high", "curator_effort": "high"},
         "combined_exists": False,
         "videos": [{
-            "slug": "prazo-real-entregas", "title": "prazo_real_entregas", "duration": "00:07:21", "n_frames": 86,
-            "batches_dir": "C:/Users/joana/video-analysis/cache/prazo-real-entregas-1a2b3c4d/batches-1b2c3d4e",
-            "out_dir": f"{RUN}/prazo-real-entregas",
+            "slug": "delivery-deadline", "title": "delivery_deadline", "duration": "00:07:21", "n_frames": 86,
+            "batches_dir": "C:/Users/joana/video-analysis/cache/delivery-deadline-1a2b3c4d/batches-1b2c3d4e",
+            "out_dir": f"{RUN}/v1",
             "batch_images": [20, 22, 21, 23], "start_batch": 1,
             "ledger_exists": False, "start_prompt_exists": False, "final_exists": False,
             "todo_batches": [1, 2], "earlier_partial": [],
@@ -201,9 +201,9 @@ def test_valid_cues_doc():
     (lambda d: d["cues"][0].update(end=2.034), ["must be > start"]),
     (lambda d: d["cues"][3].update(start=6.2), ["out of order"]),
     (lambda d: d["cues"][1].update(spk="S7"), ["not a speaker tag"]),
-    (lambda d: d["cues"][1].update(text="dois  espaços"), ["collapsed whitespace"]),
-    (lambda d: d["cues"][1].update(text="linha\nquebrada"), ["collapsed whitespace"]),
-    (lambda d: d["cues"][1].update(text="espaço\u00a0duro"), ["invisible"]),
+    (lambda d: d["cues"][1].update(text="two  spaces"), ["collapsed whitespace"]),
+    (lambda d: d["cues"][1].update(text="broken\nline"), ["collapsed whitespace"]),
+    (lambda d: d["cues"][1].update(text="hard\u00a0space"), ["invisible"]),
     (lambda d: d["cues"][1].update(text="zero\u200bwidth"), ["invisible"]),
     (lambda d: d["cues"][1].update(text="  "), ["non-empty string"]),
     (lambda d: (d["cues"][0].update(spk="S2"), d["cues"][1].update(spk="S2"), d["cues"][3].update(spk="S1"),
@@ -244,7 +244,7 @@ def test_workflow_args_variants_still_valid():
         v = a["videos"][0]
         v.update(start_batch=5, ledger_exists=True, start_prompt_exists=True, final_exists=True, todo_batches=[],
                  earlier_partial=[2, 4])
-        a["videos"].append({**copy.deepcopy(v), "slug": "meta-entrega", "out_dir": f"{RUN}/meta-entrega",
+        a["videos"].append({**copy.deepcopy(v), "slug": "delivery-goal", "out_dir": f"{RUN}/v2",
                             "n_frames": 20, "batch_images": [12, 8], "start_batch": 2, "todo_batches": [2],
                             "earlier_partial": [1]})
     assert K.check_workflow_args(mutated(workflow_args(), resumed)) == []
@@ -260,12 +260,12 @@ def test_workflow_typeddicts_match_example():
 
 
 @pytest.mark.parametrize("fn, needles", [
-    (lambda a: a.update(run_dir="C:\\Users\\joana\\video-analysis\\runs\\20261006-153012-prazo-real-entregas"), ["run_dir"]),
+    (lambda a: a.update(run_dir="C:\\Users\\joana\\video-analysis\\runs\\20261006-153012-delivery-deadline"), ["run_dir"]),
     (lambda a: a.update(objective_path="runs/x/objective.md"), ["objective_path"]),
     (lambda a: a.update(roles_dir="C:/Users\\joana/roles"), ["roles_dir"]),
     (lambda a: a["videos"][0].update(batches_dir="cache/x"), ["batches_dir"]),
     (lambda a: a["videos"][0].update(out_dir="C:\\out"), ["out_dir"]),
-    (lambda a: a["videos"][0].update(out_dir="C:/Users/joana/elsewhere/prazo"), ["not inside run_dir"]),
+    (lambda a: a["videos"][0].update(out_dir="C:/Users/joana/elsewhere/deadline"), ["not inside run_dir"]),
     (lambda a: a["videos"][0].update(batch_images=[20, 0, 21]), ["batch_images"]),
     (lambda a: a["videos"][0].update(batch_images=[20, -1]), ["batch_images"]),
     (lambda a: a["videos"][0].update(batch_images=[20, 2.5]), ["batch_images"]),
@@ -288,15 +288,16 @@ def test_workflow_typeddicts_match_example():
     (lambda a: a["videos"][0].pop("todo_batches"), ["missing key 'todo_batches'"]),
     (lambda a: a["videos"][0].pop("earlier_partial"), ["missing key 'earlier_partial'"]),
     (lambda a: a["videos"][0].update(duration="7:21"), ["duration"]),
-    (lambda a: a["videos"][0].update(slug="Prazo Real"), ["slug"]),
+    (lambda a: a["videos"][0].update(slug="Real Deadline"), ["slug"]),
     (lambda a: a["videos"].append(copy.deepcopy(a["videos"][0])), ["duplicate slug", "duplicate out_dir"]),
-    (lambda a: a["videos"][0].update(cache_dir=a["videos"][0].pop("batches_dir")), ["'cache_dir' was renamed to 'batches_dir'"]),
-    (lambda a: a["videos"][0].update(batch_frames=a["videos"][0].pop("batch_images")), ["'batch_frames' was renamed to 'batch_images'"]),
+    (lambda a: a["videos"][0].update(cache_dir=a["videos"][0].pop("batches_dir")), ["unknown key 'cache_dir'", "missing key 'batches_dir'"]),
+    (lambda a: a["videos"][0].update(batch_frames=a["videos"][0].pop("batch_images")), ["unknown key 'batch_frames'", "missing key 'batch_images'"]),
     (lambda a: a["videos"][0].update(extra=1), ["unknown key 'extra'"]),
     (lambda a: a.update(script_path="C:/x.js"), ["unknown key 'script_path'"]),
     (lambda a: a["videos"][0].pop("title"), ["missing key 'title'"]),
     (lambda a: a.pop("objective_path"), ["missing key 'objective_path'"]),
-    (lambda a: a.update(schema_version=2), ["schema_version"]),
+    (lambda a: a.update(schema_version=1), ["schema_version"]),
+    (lambda a: a.update(schema_version=3), ["schema_version"]),
     (lambda a: a.update(schema_version=True), ["schema_version"]),
     (lambda a: a.update(roles_mode="agent"), ["roles_mode"]),
     (lambda a: a.update(run_id="other"), ["basename of run_dir"]),
@@ -304,12 +305,12 @@ def test_workflow_typeddicts_match_example():
     (lambda a: a.update(combined_exists="false"), ["combined_exists"]),
     (lambda a: a["options"].update(analyst_effort="ultra"), ["analyst_effort"]),
     (lambda a: a["options"].update(curator_effort=None), ["curator_effort"]),
-    (lambda a: a["options"].update(curation="lotes"), ["options.curation"]),
+    (lambda a: a["options"].update(curation="weekly"), ["options.curation"]),
     (lambda a: a["options"].update(max_parallel_videos=0), ["max_parallel_videos"]),
     (lambda a: a["options"].update(max_parallel_videos=7), ["max_parallel_videos"]),
     (lambda a: a["options"].update(max_batches=-1), ["max_batches"]),
     (lambda a: a["options"].pop("max_batches"), ["missing key 'max_batches'"]),
-    (lambda a: a["options"].update(paralelo=2), ["unknown key 'paralelo'"]),
+    (lambda a: a["options"].update(parallel=2), ["unknown key 'parallel'"]),
     (lambda a: a.update(videos=[]), ["videos"]),
     (lambda a: a.update(options=[]), ["options"]),
 ])
@@ -327,7 +328,7 @@ def test_is_abs_posix():
     """The forms "C:/..." and "//server/..." on every system; a path that starts with a single "/" only
     outside Windows, where "/c/Users/..." is the Git Bash spelling of a folder, not a path its programs take."""
     drive_or_share = ["C:/Users/joana", "c:/", "//server/share/x"]
-    single_slash = ["/home/joana", "/Users/joana/Movies/aula.mp4", "/tmp/va/runs/20261006-153012-aula", "/",
+    single_slash = ["/home/joana", "/Users/joana/Movies/lesson.mp4", "/tmp/va/runs/20261006-153012-lesson", "/",
                     "/c/Users/joana"]
     never = ["C:\\Users", "C:/a\\b", "/home/joana\\x", "\\\\server\\share", "Users/joana", "./x", "~/x", "C:",
              "///x", "", None, 3, b"/home/joana"]

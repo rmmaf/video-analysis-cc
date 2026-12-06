@@ -2,7 +2,7 @@
 
 > **Errata (implementation).** Where the text below diverges, this holds:
 > - `summary.json`: each row of `batches` has 7 elements, `[n, first_frame, last_frame, t0, t1, n_frames, n_images]` (`n_images` = image path lines in the batch).
-> - Revisit marker: always ` (revisita de Fxxxx)`, also in batches with English labels.
+> - Revisit marker: always ` (revisit of Fxxxx)`.
 > - Synchronized extraction (lockstep): ONE ffmpeg decode with `split` after `fps` (branch A gray to stdout, branch B JPEG into the spool), not two decoders at the same time; measurements in `tests/data/calibration.md`.
 > - Defaults: the calibrated ones of `ALGO_VERSION = "dedup-1.1"` (`DEDUP_DEFAULTS` and `OUTPUT_DEFAULTS` in `scripts/va/__init__.py`), which replace those of §3.6 and the `dedup-1.0` in the examples.
 
@@ -15,12 +15,12 @@ I have what I need. My recommendations rest on measurements I took on this machi
 | Decision | Why (measured on this machine) |
 |---|---|
 | **Two decodes run in lockstep, not one after the other.** Decoder A sends 640×360 gray rawvideo to the analyzer. Decoder B sends MJPEG at output size to a small Python buffer ("spool"). Python writes only the selected JPEGs. | On a 180 s Teams 1080p/16fps clip: gray pass 3.2–3.7 s; MJPEG@2fps pass 3.6 s. A raw RGB pipe at 1568 px costs 7.5 s, and downscaling in numpy costs 5.9 ms per frame (rejected). A single-pass "packed planes" variant took 7.1 s on Teams and 21.6 s vs two passes at 27.5 s on 60 fps, but it removes the lookahead the hot mask needs. Running both decoders at once gives roughly single-pass wall time and keeps a 30 s lookahead with bounded memory. |
-| `-skip_frame:v noref` on both decoders (input option, `:v` is required) | painel_demo (High profile, B-frames): 11.7 s → 8.1 s per 120 s; Retina .mov: 9.7 s → 6.9 s per 60 s. It skips only non-reference frames, so image quality is unchanged. No effect on Teams files (Constrained Baseline). Without `:v`, the aac decoder rejects the option and ffmpeg fails. |
+| `-skip_frame:v noref` on both decoders (input option, `:v` is required) | dashboard_demo (High profile, B-frames): 11.7 s → 8.1 s per 120 s; Retina .mov: 9.7 s → 6.9 s per 60 s. It skips only non-reference frames, so image quality is unchanged. No effect on Teams files (Constrained Baseline). Without `:v`, the aac decoder rejects the option and ffmpeg fails. |
 | `fps=fps=S:start_time=0:round=near` as the sampling grid | showinfo confirms `pts_time = n/S` exactly on the 16 fps VFR fixture, and also with `-ss 100 -t 10` (pts restart at 0). Timestamps are VFR-safe with no stderr parsing. Sample time is t_k = range_start + k/S, and the intervals are cut there. Its image is not the one at t_k: with `round=near`, output k is the last source frame whose time rounds to k or less, i.e. the last one before range_start + (k + 0.5)/S. Measured on clips whose frames carry their own number: at S = 2, sample k shows frame 15k + 7 of a 30 fps clip (0.233 s after k/S) and 30k + 14 of a 60 fps one, the same rule holds at 25 fps, at S = 1, 2.5 and 4, and after `-ss`. So `captured_at` is range_start + (k + 0.5)/S: never before the image, and at most one source frame after it (a few with B-frames, which `-skip_frame noref` drops). The samples, the frames and the intervals are what they were with the old stamp k/S. |
-| No per-frame seeking and no hardware decode | Keyframe intervals are 6 s (Teams), 4 s (painel_demo), ~1 s (.mov), so seeking costs about as much as decoding everything. d3d11va took ~110 s per 120 s (slower). |
+| No per-frame seeking and no hardware decode | Keyframe intervals are 6 s (Teams), 4 s (dashboard_demo), ~1 s (.mov), so seeking costs about as much as decoding everything. d3d11va took ~110 s per 120 s (slower). |
 | Default sample rate 2 fps (same as the baseline); 4 fps available as an option | Decode-bound either way (gray@2 ≈ gray@4). 2 fps keeps the per-sample MJPEG and Python cost low. |
 | Output: `scale=OW:OH:flags=lanczos` then `-c:v mjpeg -q:v 3` | At 1568×882: 161 KB average (4:2:0), 192 KB with 4:4:4. Color error vs raw RGB is 1.66, so color range is correct with the default pixel format. Always below the 500 KB re-encode limit. |
-| Settle/debounce plus motion backoff | In the baseline, 58 of 127 gaps are ≤ 1 s (a mid-transition frame followed by the settled one). mod1_biblioteca kept 900 frames, about 15 frames per 11 s while scrolling a notebook. |
+| Settle/debounce plus motion backoff | In the baseline, 58 of 127 gaps are ≤ 1 s (a mid-transition frame followed by the settled one). mod1_library kept 900 frames, about 15 frames per 11 s while scrolling a notebook. |
 | Cursor tolerance by connected components on small diffs; hot mask = windowed (±30 s), split at layout cuts, three criteria | qa_1405 has a presenter cam, participant avatars with speaker rings, and a nested Teams timer. A global mask covered 0.5% of pixels and missed most of these. |
 
 **Reused from `frames.py`:**
@@ -35,10 +35,10 @@ I have what I need. My recommendations rest on measurements I took on this machi
 
 **Fixed relative to `frames.py`:**
 - the VTT regex required hours and kept `<v>` tags;
-- the generic `Name:` speaker regex misparsed sentences like "A pergunta é: …";
+- the generic `Name:` speaker regex misparsed sentences like "The question is: …";
 - the ±3 s cue slack duplicated text across frames;
 - `low.npy` was a 1.7 GB temp file;
-- `buf += bloco` buffer growth was quadratic;
+- buffer growth by concatenation (`buf += …`) was quadratic;
 - there was no cursor, settle, or motion handling;
 - the 0.8% area rule dropped real small changes such as a typed word.
 
@@ -52,8 +52,8 @@ I have what I need. My recommendations rest on measurements I took on this machi
 SKILL.md, setup.md                         (written by the agentic-layer owner; must include the CLI snippet from §2)
 scripts\
   prepare.py            main CLI (prepare | --resume | --estimate | --gc)          WP3
-  check_environment.py setup/check; the convention of your other skills, where it is verificar_ambiente.py
-                        ([OK]/[FALTA]/[AVISO], --json, exit 0/1)                    WP3
+  check_environment.py setup/check, as the convention of your other skills
+                        ([OK]/[MISSING]/[WARN], --json, exit 0/1)                   WP3
   zoom.py               native-resolution crop of a frame from the source video     WP3
   calibrate.py          parameter sweeps / replays / baseline comparison            WP1
   explain.py            diagnostic panel for "why was this kept / ignored"          WP1
@@ -83,7 +83,7 @@ Scripts start with `sys.dont_write_bytecode = True`, and `pytest.ini` sets `cach
 Location: `VIDEO_ANALYSIS_HOME`, else `--home`, else `C:\Users\joana\video-analysis`. All generated paths are ASCII and short.
 
 ```
-cache\<video_key>\                      video_key = slug + "-" + fp8   (e.g. resenha-plano-de-aulas-20260303-140517-3fa9c2d1)
+cache\<video_key>\                      video_key = slug + "-" + fp8   (e.g. qa-review-qas-lesson-20260303-140517-3fa9c2d1)
    source.json  probe.json  last_used  .lock
    cues-<h8>\     cues.json  stage.json
    frames-<h8>\   F0001_000000.jpg …  frames.json  samples.csv  ffmpeg_a.log  ffmpeg_b.log  stage.json
@@ -316,7 +316,7 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ### Blocks
 1. Split on empty lines. A whitespace-only line is not empty in WebVTT: inside a cue it belongs to the cue and adds nothing to its text. It ends the block only before a timing line, a cue id followed by its timing line, a `NOTE`, `STYLE` or `REGION` block, or the end of the file, so that files which separate their cues with such lines still parse. Skip `NOTE`, `STYLE` and `REGION` blocks.
 2. Timing regex: `^\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})(.*)$`
-   - hours are optional and per cue (treinamento_workshop switches from `59:59.460` to `01:00:00.460`);
+   - hours are optional and per cue (training_workshop switches from `59:59.460` to `01:00:00.460`);
    - pad fractions to the right ("5" = 500 ms); `,` is accepted;
    - minutes or seconds ≥ 60 → warn and skip;
    - anything after `-->` (cue settings) is ignored.
@@ -325,7 +325,7 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ### Payload
 1. Speaker:
    - `<v(?:\.[\w.-]+)?\s+([^>]+)>` → speaker. If a cue has several voices, split it into sub-cues with the same times.
-   - Else `^\s*(?:\[((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\]|((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?)))\s*:\s*`: `SPEAKER_00: text`, or `[SPEAKER_00]: text` as the WhisperX command line writes it (3.8.6). `FALANTE_?` occurs 17 times on disk; it maps to tag `S?`.
+   - Else `^\s*(?:\[(SPEAKER_(?:\d{1,3}|\?))\]|(SPEAKER_(?:\d{1,3}|\?)))\s*:\s*`: `SPEAKER_00: text`, or `[SPEAKER_00]: text` as the WhisperX command line writes it (3.8.6). `SPEAKER_?` maps to tag `S?`. The code also reads `FALANTE_` in that place, the label that Portuguese WhisperX notebooks write (its `_?` form occurred 17 times on disk).
    - No other `Name:` heuristic.
 2. Strip every tag `<[^>]+>`, including `<c.x>`, `<i>`, `<00:00:01.000>` and ruby tags.
 3. `html.unescape` (Teams-like files use `&#233;`, `&#39;`).
@@ -339,18 +339,18 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 - Clip to the range; drop cues that start at or after the range end.
 
 ### Order
-Stable sort by (start, end, source index); kpi_painel_resumido is non-monotonic.
+Stable sort by (start, end, source index); kpi_dashboard_summary is non-monotonic.
 
 ### Merges (only with the cue right before, same speaker, gap ≤ 0.5 s or overlapping)
 A cue is compared only with the cue right before it in the sorted order, and only when both have the same speaker (or none). With another speaker's cue in between, nothing merges: in a transcript, the "yes" said again after someone's question is an answer, and merging it into the earlier cue would drop it or move it ahead of the question.
-- **Identical normalized text** → one cue [min start, max end]. kit_escolar has 30 consecutive cues of 20–100 ms with the same sentence.
-- **Rolling caption, prefix growth**, only for cues without a speaker → keep the longer text, start = first. aba_pesquisas: "A aba de pesquisas" → "A aba de pesquisas mostra". Rolling captions carry no speaker; in a transcript with speakers (WhisperX, Teams), a sentence that starts with the words of the one before is another sentence, and both are kept.
+- **Identical normalized text** → one cue [min start, max end]. school_kit has 30 consecutive cues of 20–100 ms with the same sentence.
+- **Rolling caption, prefix growth**, only for cues without a speaker → keep the longer text, start = first. surveys_tab: "The surveys tab" → "The surveys tab shows". Rolling captions carry no speaker; in a transcript with speakers (WhisperX, Teams), a sentence that starts with the words of the one before is another sentence, and both are kept.
 - **2-line scroll** (last line of the earlier cue = first line of the next), only for cues without a speaker → concatenate the remainder.
-- **Different speakers are never merged.** All Teams overlaps on disk are between different speakers (110 in "KPI - Geral", 57 of them nested interjections); keep both.
+- **Different speakers are never merged.** All Teams overlaps on disk are between different speakers (110 in "KPI - General", 57 of them nested interjections); keep both.
 
 ### Repairs (mark `approx: true`)
 - **Long cue:** duration > 15 s and text > 200 chars (Whisper merges up to 223 s). Split at `(?<=[.!?…])\s+` into chunks of about 6–10 s at the cue's own characters-per-second. If a sentence has no punctuation, cut at word boundaries. Allocate time in proportion to cumulative characters.
-- **Too fast:** more than 30 chars/s (aba_pesquisas has a 220-char cue lasting 0.8 s). Extend end to min(next cue start, start + chars/15).
+- **Too fast:** more than 30 chars/s (surveys_tab has a 220-char cue lasting 0.8 s). Extend end to min(next cue start, start + chars/15).
 
 ### Outputs
 - IDs `C0001…` assigned after all edits; `src` lists source indexes.
@@ -397,11 +397,11 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
 
 ```json
 {"schema":"va.frames/1","algo_version":"dedup-1.0",
- "video":{"path":"C:/Users/joana/Documents/norte/workfolder  shared/docs-norte/01.Assessments/3.QA/Resenha - Plano de Aulas dos QA’s-20260303_140517-Gravação de Reunião.mp4",
-          "title":"Resenha - Plano de Aulas dos QA’s-20260303_140517-Gravação de Reunião","key":"resenha-plano-de-aulas-20260303-140517-3fa9c2d1",
+ "video":{"path":"C:/Users/joana/Videos/team  meetings/QA review - QA’s lesson plan-20260303_140517-Meeting Recording.mp4",
+          "title":"QA review - QA’s lesson plan-20260303_140517-Meeting Recording","key":"qa-review-qas-lesson-20260303-140517-3fa9c2d1",
           "duration_s":544.512,"width":1920,"height":1080,"fps_avg":16.0,"vfr":true,"codec":"h264"},
  "range":[0.0,544.512],"sample_fps":2.0,"n_samples":1089,"analysis_size":[640,360],"output_size":[1568,882],
- "frames_dir":"C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/frames-8c41d2e0",
+ "frames_dir":"C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d1/frames-8c41d2e0",
  "params":{"...all effective dedup+output params...":0},
  "frames":[{"id":"F0001","file":"F0001_000000.jpg","start":0.0,"end":2.0,"captured_at":0.75,"sample":1,
             "kind":"first","same_as":null,"change":{"frac":1.0,"bbox":[0,0,1,1],"blobs":0},
@@ -420,11 +420,11 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
 
 ```json
 {"schema":"va.cues/1","parser_version":"vtt-1.0",
- "vtt":{"path":"…/Resenha - … QA’s-20260303_140517-Gravação de Reunião.vtt","sha1":"…","style":"whisperx","language":"pt"},
+ "vtt":{"path":"…/QA review - … lesson plan-20260303_140517-Meeting Recording.vtt","sha1":"…","style":"whisperx","language":"en"},
  "offset_s":0.0,
  "stats":{"raw":155,"kept":153,"merged_dupes":0,"merged_rolling":0,"split_long":1,"extended_fast":0,"dropped_empty":0,"overlaps":0,"nonmonotonic":0},
- "speakers":[{"tag":"S1","name":"SPEAKER_01","cues":120,"talk_s":401.2},{"tag":"S?","name":"FALANTE_?","cues":1,"talk_s":0.3}],
- "cues":[{"id":"C0001","start":2.034,"end":3.115,"spk":"S1","text":"E o que vem depois?","approx":false,"src":[1],"utt":null}]}
+ "speakers":[{"tag":"S1","name":"SPEAKER_01","cues":120,"talk_s":401.2},{"tag":"S?","name":"SPEAKER_?","cues":1,"talk_s":0.3}],
+ "cues":[{"id":"C0001","start":2.034,"end":3.115,"spk":"S1","text":"And what comes next?","approx":false,"src":[1],"utt":null}]}
 ```
 
 ### timeline.json
@@ -453,52 +453,52 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
 
 ### batch_NNN.md (LLM-facing)
 
-Labels are pt-BR when the detected language is pt, otherwise English. Every frame line carries the full absolute path in the real file; `…` below is only for brevity in this spec.
+Labels are always English (before 2.0, a Portuguese set was used when the detected language was Portuguese). Every frame line carries the full absolute path in the real file; `…` below is only for brevity in this spec.
 
 ```markdown
-# Lote B003 de 6 · F0041–F0060 · 00:02:54.0–00:05:17.5
-Vídeo: Resenha - Plano de Aulas dos QA’s-20260303_140517-Gravação de Reunião · 00:09:04.5 · 1568×882
-Falantes: S1 = SPEAKER_01 · S2 = SPEAKER_02 · S3 = SPEAKER_03 · S? = FALANTE_?
-Folha de contato: C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/batches-1b2c3d4e/sheet_003.jpg
-Anterior: B002 (00:01:12.5–00:02:54.0) · Próximo: B004 (00:05:17.5–00:06:40.0)
-Leitura: frame vale de início a fim; img = instante da imagem; fala completa na 1ª vez no lote, depois ↳ id; ≈ horário aproximado; (cont.) começou antes do lote.
+# Batch B003 of 6 · F0041–F0060 · 00:02:54.0–00:05:17.5
+Video: QA review - QA’s lesson plan-20260303_140517-Meeting Recording · 00:09:04.5 · 1568×882
+Speakers: S1 = SPEAKER_01 · S2 = SPEAKER_02 · S3 = SPEAKER_03 · S? = SPEAKER_?
+Contact sheet: C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d1/batches-1b2c3d4e/sheet_003.jpg
+Previous: B002 (00:01:12.5–00:02:54.0) · Next: B004 (00:05:17.5–00:06:40.0)
+Reading: a frame holds from start to end; img = image instant; a cue is printed in full the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch.
 
 ### F0041 · 00:02:54.0–00:02:58.5 · img 00:02:54.5
-C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/frames-8c41d2e0/F0041_000254.jpg
-- C0061 00:02:54.6–00:02:58.7 S1: Por exemplo, quando eu abro o painel de novo, ele mostra uma tabela com essas três colunas.
+C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d1/frames-8c41d2e0/F0041_000254.jpg
+- C0061 00:02:54.6–00:02:58.7 S1: For example, when I open the dashboard again, it shows a table with these three columns.
 
 ### F0042 · 00:02:58.5–00:03:20.5 · img 00:02:59.5
-C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/frames-8c41d2e0/F0042_000259.jpg
+C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d1/frames-8c41d2e0/F0042_000259.jpg
 - ↳ C0061
-- C0062 00:02:59.3–00:03:03.8 S1: Vale a pena guardar um resumo na planilha com esse resultado.
-- C0063 00:03:04.8–00:03:07.3 S1: Eu anoto esse resultado aqui no quadro, certo?
-- C0064 00:03:08.9–00:03:09.4 S3: isso.
+- C0062 00:02:59.3–00:03:03.8 S1: It is worth keeping a summary of this result in the spreadsheet.
+- C0063 00:03:04.8–00:03:07.3 S1: I'll write this result down here on the board, right?
+- C0064 00:03:08.9–00:03:09.4 S3: exactly.
 
-### F0043 · 00:03:20.5–00:03:22.0 · img 00:03:20.5 · movimento
+### F0043 · 00:03:20.5–00:03:22.0 · img 00:03:20.5 · motion
 C:/…/frames-8c41d2e0/F0043_000320.jpg
-- C0065 00:03:20.6–00:03:21.4 S3: Deixa eu abrir essa outra.
-- C0066 00:03:21.7–00:03:21.8 S2: Bom,
+- C0065 00:03:20.6–00:03:21.4 S3: Let me open this other one.
+- C0066 00:03:21.7–00:03:21.8 S2: Well,
 
-### F0044 · 00:03:22.0–00:03:37.0 · img 00:03:23.0 · = F0042 (mesma tela, acima)
-- C0067 00:03:23.4–00:03:23.7 S?: Essa outra.
-- C0068 00:03:29.1–00:03:36.7 S1: linhas que ficam marcadas na minha lista de tarefas, e eu separo outras duas linhas para cada página.
+### F0044 · 00:03:22.0–00:03:37.0 · img 00:03:23.0 · = F0042 (same screen, above)
+- C0067 00:03:23.4–00:03:23.7 S?: This other one.
+- C0068 00:03:29.1–00:03:36.7 S1: lines that stay marked in my task list, and I set aside two other lines for each page.
 
 ### F0045 · 00:03:37.0–00:03:52.5 · img 00:03:38.0
 C:/…/frames-8c41d2e0/F0045_000338.jpg
-- C0069 ≈00:03:37.8–00:03:44.1 S1: dentro da própria planilha onde ficam estas duas linhas finais olha o nome da página
+- C0069 ≈00:03:37.8–00:03:44.1 S1: inside the spreadsheet itself where these two last lines are look at the name of the page
 ```
 
-- If a revisit's original is in an earlier batch, the frame gets a path line ending in `(revisita de F0012)`.
-- A frame with no cues gets the line `- (sem fala)`.
+- If a revisit's original is in an earlier batch, the frame gets a path line ending in `(revisit of F0012)`.
+- A frame with no cues gets the line `- (no speech)`.
 
 ### transcript.md (read once by the curator)
 
 Consecutive cues from the same speaker form one paragraph when the gap is ≤ 1.5 s, up to 600 chars or 60 s.
 
 ```
-# Transcrição · <title>
-Duração 00:09:04.5 · 153 falas · Falantes: S1 = SPEAKER_01 (78%) · S3 = SPEAKER_03 (15%) …
-[00:02:54.6 · F0041–F0042 · B003] S1: Por exemplo, … esse resultado aqui no quadro, certo? (C0061–C0063)
+# Transcript · <title>
+Duration 00:09:04.5 · 153 cues · Speakers: S1 = SPEAKER_01 (78%) · S3 = SPEAKER_03 (15%) …
+[00:02:54.6 · F0041–F0042 · B003] S1: For example, … this result down here on the board, right? (C0061–C0063)
 ```
 
 ### Contact sheet `sheet_NNN.jpg`
@@ -527,15 +527,15 @@ The stdout JSON is one line (also written to `--json-out`, `<run>/prepare.json` 
 {"ok":true,"mode":"prepare","version":"1.0.0","home":"C:/Users/joana/video-analysis","run_dir":"…","json_path":"…",
  "videos":[{"vid":"v1","...summary fields...":0,"cache_hit":{"cues":true,"frames":false,"batches":false},"timing_s":{"frames":21.4,"batches":1.3}}],
  "workflow_args":{
-   "run_dir":"C:/Users/joana/video-analysis/runs/20261006-153012-resenha-plano","stamp":"20261006-153012",
-   "objective_md":"C:/Users/joana/video-analysis/runs/20261006-153012-resenha-plano/objective.md","language":"pt",
+   "run_dir":"C:/Users/joana/video-analysis/runs/20261006-153012-qa-review","stamp":"20261006-153012",
+   "objective_md":"C:/Users/joana/video-analysis/runs/20261006-153012-qa-review/objective.md","language":"en",
    "python":"C:/Python314/python.exe","scripts_dir":"C:/Users/joana/.claude/skills/video-analysis/scripts",
    "naming":{"batch_md":"{batches_dir}/batch_{NNN}.md","batch_json":"{batches_dir}/batch_{NNN}.json","sheet":"{batches_dir}/sheet_{NNN}.jpg",
              "prompt":"{video_dir}/prompts/batch_{NNN}.md","report":"{video_dir}/reports/batch_{NNN}.md"},
-   "videos":[{"vid":"v1","title":"Resenha - Plano de Aulas dos QA’s-20260303_140517-Gravação de Reunião","duration":"00:09:04",
+   "videos":[{"vid":"v1","title":"QA review - QA’s lesson plan-20260303_140517-Meeting Recording","duration":"00:09:04",
               "n_frames":101,"n_batches":6,"start_batch":1,"done":false,
               "batches_dir":"C:/Users/joana/video-analysis/cache/…/batches-1b2c3d4e","transcript_md":"…/transcript.md",
-              "frames_json":"…/frames-8c41d2e0/frames.json","video_dir":"C:/Users/joana/video-analysis/runs/20261006-153012-resenha-plano/v1",
+              "frames_json":"…/frames-8c41d2e0/frames.json","video_dir":"C:/Users/joana/video-analysis/runs/20261006-153012-qa-review/v1",
               "b":[[0.0,183.5,20],[183.5,301.0,20]]}]},
  "errors":[],"warnings":[]}
 ```
@@ -580,7 +580,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 2. First thing in every script: `sys.stdout/stderr.reconfigure(encoding="utf-8", errors="replace")`. Open every file with `encoding="utf-8"` and write with `newline="\n"`. Provide `--ascii` for consoles that re-decode stdout; PowerShell decodes native output with `[Console]::OutputEncoding`, so recommend running via the Bash tool.
 3. Use pathlib everywhere and subprocess with **argument lists** (never `shell=True` or string commands); ffmpeg receives the UTF-16 command line correctly. Never put source paths inside filter strings.
 4. Unicode-tolerant resolution: walk each path component; if the literal name doesn't exist, scan the folder for an entry whose NFC.casefold matches. This handles Mac NFD names, `’`, and accents. A name that does exist still comes back as its folder lists it: APFS also opens a file typed in another case or normalization, and NTFS one typed in another case, and the typed spelling must not reach the titles and the JSON files. Glob only when `*` or `?` is present and the literal path is missing. `[KPI] …` names exist, so square brackets never trigger globbing.
-5. Same-basename VTT: scan the directory once and require an exact NFC.casefold stem match with a `.vtt` extension. On failure, list candidates in the same folder: stems that are a prefix of the video stem (like "Indicador KPI.vtt" next to "Indicador KPI-20260415_101233-Gravação de Reunião.mp4") plus `difflib` ratio ≥ 0.6. Print a `Rename-Item -LiteralPath '…' -NewName '…'` suggestion; never rename automatically.
+5. Same-basename VTT: scan the directory once and require an exact NFC.casefold stem match with a `.vtt` extension. On failure, list candidates in the same folder: stems that are a prefix of the video stem (like "KPI review.vtt" next to "KPI review-20260415_101233-Meeting Recording.mp4") plus `difflib` ratio ≥ 0.6. Print a `Rename-Item -LiteralPath '…' -NewName '…'` suggestion; never rename automatically.
 6. Never `os.kill(pid, 0)` on Windows: it calls TerminateProcess. Use heartbeat locks; to see whether a lock's process still runs, `OpenProcess` and `GetExitCodeProcess` (`cache.process_state`).
 7. ffmpeg options: `-nostdin` + `stdin=DEVNULL`; stderr to a file or a draining thread, never an undrained PIPE; `CREATE_NO_WINDOW`; kill children in `finally`; `-skip_frame:v` (not `-skip_frame`); `-map 0:v:N -an -sn -dn`.
 8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames, unless a failed rename leaves things whole (`--gc` renames a folder before deleting it, retries, and keeps it whole when the rename keeps failing); retry deletes with backoff; delete folders with `cache.rmtree_robust`, which clears the read-only bit: `shutil.rmtree(onexc=…)` from Python 3.12 on and `onerror=…` on 3.10 and 3.11, which do not have `onexc`.
@@ -620,7 +620,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 
 - **Analyzer** on synthetic numpy frames: classify paths, the cursor predicate table, settle/motion/backoff, revisit, hysteresis, cut-split windows, heartbeat.
 - **VTT:** synthetic snippets in `tests/data/vtt/`, one per structure found in real subtitle files. Their text is invented; excerpts of real subtitles stay out of git, in `tests/local/`:
-  - WhisperX prefixes for two speakers, plus a `FALANTE_?` line and a long cue without punctuation;
+  - WhisperX prefixes for two speakers, plus a `SPEAKER_?` line and a long cue without punctuation;
   - Teams (CRLF, UUID ids, multi-line `<v>`, overlaps between speakers);
   - `<v>` without ids, with character references (`&#233;`);
   - plain, without speakers;
@@ -640,21 +640,21 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
 
 | Fixture | Acceptance |
 |---|---|
-| **Regression: Resenha…140517** (baseline 128 frames) | Store the 128 baseline times in `tests/data/baseline/qa_1405.json` (WP0 does this now; the Temp scratchpad can be cleaned at any time), plus a `sig` flag per frame: change vs the previous baseline JPEG ≥ 2% of the area left of x = 0.83, at 640×360 with \|Δ\| > 16. Accept 50 ≤ n ≤ 128 and recall of significant baseline frames ≥ 90% within ±2 s. Write `debug/regression/qa_1405.md` with thumbnails of unmatched frames from either side for manual review. |
-| prazo_real_entregas | 98 raw cues; contiguity holds; output 1568×882; every JPEG ≤ 500 KB; ≤ 15 frames/min |
-| meta_entrega | ≥ 2 speakers in the legend; overlapping cues present in the md |
-| Subindo sua primeira VM.mov | analysis 552×360, output 1568×1018; ≤ 20 frames/min |
-| aba_pesquisas (optional) | rolling captions merged; fast cues marked approx |
+| **Regression: qa_review_1405**, a QA review meeting (baseline 128 frames) | Store the 128 baseline times in `tests/data/baseline/qa_1405.json` (WP0 does this now; the Temp scratchpad can be cleaned at any time), plus a `sig` flag per frame: change vs the previous baseline JPEG ≥ 2% of the area left of x = 0.83, at 640×360 with \|Δ\| > 16. Accept 50 ≤ n ≤ 128 and recall of significant baseline frames ≥ 90% within ±2 s. Write `debug/regression/qa_1405.md` with thumbnails of unmatched frames from either side for manual review. |
+| delivery_deadline | 98 raw cues; contiguity holds; output 1568×882; every JPEG ≤ 500 KB; ≤ 15 frames/min |
+| delivery_goal | ≥ 2 speakers in the legend; overlapping cues present in the md |
+| first_vm_launch (a Retina .mov whose path has accents) | analysis 552×360, output 1568×1018; ≤ 20 frames/min |
+| surveys_tab (optional) | rolling captions merged; fast cues marked approx |
 
 **Performance (`@pytest.mark.slow`):**
-- First measure a reference decode, D = `ffmpeg -skip_frame:v noref -i X -an -vf fps=2,scale=640:360,format=gray -f null -` (about 8.1 s per 120 s on painel_demo).
-- painel_demo cold run ≤ 1.8·D + 15 s, and ≤ 0.15× realtime (~250 s).
+- First measure a reference decode, D = `ffmpeg -skip_frame:v noref -i X -an -vf fps=2,scale=640:360,format=gray -f null -` (about 8.1 s per 120 s on dashboard_demo).
+- dashboard_demo cold run ≤ 1.8·D + 15 s, and ≤ 0.15× realtime (~250 s).
 - Teams 1080p16 (qa_1405) ≤ 0.06× realtime (≤ 33 s).
 - Warm cache ≤ 2 s per video; batch-only rebuild ≤ 10 s per 1,000 frames; peak RSS ≤ 400 MB (via ctypes `GetProcessMemoryInfo`).
 - The old 0.07× target can't be met for 1080p60, because measured pure decode is already about 0.07–0.1×.
 
 **Determinism:**
-- `meeting_layouts` and prazo_real_entregas are run twice with `--force all`; lockstep is compared against `--sequential`, and `--jobs 1` against `--jobs 2`.
+- `meeting_layouts` and delivery_deadline are run twice with `--force all`; lockstep is compared against `--sequential`, and `--jobs 1` against `--jobs 2`.
 - These must be byte-identical: frames.json, cues.json, timeline.json, batches.json, batch_*.md/json, transcript.md, summary.json, and the sha256 of every frame JPEG and sheet.
 - Excluded: `stage.json` and the stdout `timing_s`.
 
@@ -665,7 +665,7 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
    - contact sheets of kept frames;
    - `explain.py` panels for all motion frames and the 10 smallest-change kept frames (likely false positives);
    - `explain.py --top-ignored 12`: the largest diffs classified as cursor/same (likely false negatives).
-3. A/B `--hot-mode global` against windowed on qa_1405 and meta_entrega: frame counts, plus manual checking of masked content.
+3. A/B `--hot-mode global` against windowed on qa_1405 and delivery_goal: frame counts, plus manual checking of masked content.
 4. Freeze the defaults in `va/__init__.py`, bump `ALGO_VERSION`, record the measurements in `tests/data/calibration.md`.
 
 ---
@@ -711,7 +711,7 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
 7. **Open questions:**
    - Do you accept the `--vtt` escape hatch alongside the strict same-basename rule?
    - What are the agent file names for `check_environment.py` to check (placeholder `video-curator.md`, `video-analyst.md`)?
-   - pt-BR md labels by default? (proposed: follow the detected language)
+   - Portuguese md labels by default? (proposed: follow the detected language; since 2.0 they are always English)
    - Revisit frames on by default? (proposed: yes)
    - Is 2 fps with 1.0 s settle the right default for fast demos, or should the default be 4 fps with 0.5 s?
    - Should `zoom.py` seek the source video (chosen; needs the video to stay in place), or should native-resolution frames also be cached?
@@ -722,4 +722,4 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
 - C:\Users\joana\.claude\skills\video-analysis\scripts\va\extract.py (new: lockstep decoders A and B, JPEG spool, frames.json)
 - C:\Users\joana\.claude\skills\video-analysis\scripts\va\vtt.py (new: parser, merges, repairs)
 - C:\Users\joana\.claude\skills\video-analysis\scripts\prepare.py (new: CLI, cache, runs, workflow_args)
-- C:\Users\joana\AppData\Local\Temp\claude\C--Users-joana-Documents-norte-workfolder--shared\7f3a9c2e-1b4d-4e8a-9c6f-2d5e8a1b3c4f\scratchpad\frames.py (prior art and baseline outputs under `videos\qa_1405\`; copy out before Temp cleanup)
+- C:\Users\joana\AppData\Local\Temp\claude\C--Users-joana-Videos\7f3a9c2e-1b4d-4e8a-9c6f-2d5e8a1b3c4f\scratchpad\frames.py (prior art and baseline outputs under `videos\qa_1405\`; copy out before Temp cleanup)

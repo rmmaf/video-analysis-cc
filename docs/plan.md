@@ -4,16 +4,17 @@
 
 What real use changed in this plan; where they diverge, this holds and not the text below.
 
-- **Launching the Workflow:** the tool refuses a `scriptPath` outside the session, such as the skill's `workflow/video-analysis.js` (step 3 of the architecture). The normal case is the saved workflow, called by name (`name: "video-analysis"`), which the setup installs in `~/.claude/workflows/` with `--instalar-agentes`; the inline script (`script`) stays as a fallback. `prepare.py` says in `env.workflow_current` whether the saved copy is identical to the skill's.
-- **Final report:** it is named `relatorio.md`, per video and combined (on resume, the previous one becomes `relatorio.anterior.md`), and not `report.md`: Claude Code blocks subagents from writing files named `report.md`, `summary.md` or `findings.md`. A `report.md` from an old run still counts as the final report on resume.
+- **Launching the Workflow:** the tool refuses a `scriptPath` outside the session, such as the skill's `workflow/video-analysis.js` (step 3 of the architecture). The normal case is the saved workflow, called by name (`name: "video-analysis"`), which the setup installs in `~/.claude/workflows/` with `--install-agents`; the inline script (`script`) stays as a fallback. `prepare.py` says in `env.workflow_current` whether the saved copy is identical to the skill's.
+- **Final report:** it is named `final.md`, per video and combined (on resume, the previous one becomes `final.previous.md`), and not `report.md`: Claude Code blocks subagents from writing files named `report.md`, `summary.md`, `findings.md` or `analysis.md`, or any name that ends in them. Until 2.0 the name was a Portuguese word, and a `report.md` of an older run still counted on resume; 2.0 renamed it and refuses to resume those runs (last item).
 - **Custom agents:** in this environment, the agents installed in `~/.claude/agents/` were recognized in the middle of the session; the caveat that they only load in a new session may not hold.
 - **Lockstep extraction:** a single ffmpeg decodes the video and the `split` filter feeds the two outputs (A in grayscale, B in JPEG), instead of two synchronized ffmpeg processes.
-- **Folder of each video in the run:** `runs\<YYYYMMDD-HHMMSS>-<slug>\v<N>\` (`videos[].out_dir`), and not `<video-slug>\`: with the slug, the analyst joined the run's slug and the video's and wrote outside the folder. `v<N>` is the video's `vid` in the `prepare.py` JSON, numbered in the order of the inputs; a video that fails in the prepare (exit code 4) does not renumber the others, and the run may end up with `v1` and `v3`. On resume, an old run keeps the `<video-slug>\` folder.
-- **Curation:** the request's `curadoria` option (`--curadoria plano|lotes`; in `workflow_args.options.curation`, `plan` or `batches`) is `plano` by default: the curator only plans, with the INIT writing the ledger and the prompt of batch 1, and the analysts of the following batches receive sections 4 and 5 of the ledger. The NEXT, before each batch after the 1st, only runs with `--curadoria lotes`, which on a 13-batch video cost ≈ 2× (US$ 9.9 against 5.4) with no gain in recall. Per video, there is 1 agent per batch plus 2 (with `lotes`, 2 per batch plus 1): the 55-min meeting in "Risks and mitigation" (≈50 batches) gives ≈52 agents, and not ≈100. With two or more videos, the run has 1 more, the CROSS (full count in `estimate.agents`, in `reference/contracts.md`).
-- **Curator effort:** the `esforco_curador` option (`--esforco-curador`; in `workflow_args.options.curator_effort`) only applies to the NEXT; in the Workflow, INIT, FINAL and CROSS always run at `high`. In the default curation (`plano`), without NEXT, it changes nothing.
-- **Translation to English:** on 2026-11-04, the skill was translated to English without changing its behavior: `README.md`, `SKILL.md`, `setup.md`, `reference/`, the agent roles and the workflow prompts, the comments, docstrings, messages and help texts of the code, the tests and `docs/`. The interface stays in Portuguese: the command-line flags and their values, the grammar of `pedido.md` (until the next item), the `retomar` and `ultimo` keywords, the names of files and folders, the JSON keys and values, the labels of the files generated for the agents and the templates of the reports.
-- **Request in English:** right after the translation, the request became `request.md`, in `~/video-analysis/requests/` (it was `pedido.md`, in `pedidos/`), read by `prepare.py --request` (it was `--pedido`), with the sections `# videos`, `# objective` and `# options` and the option keys in English: `roles`, `max_batches`, `parallel`, `analyst_effort`, `curator_effort`, `curation`, `language`, `range`, `speakers`, `sensitivity` and `ignore_region`, with the values `all`, `plan` and `batches`. The old names still work: `--pedido`, `# objetivo`, `# opcoes`, the Portuguese keys (the names of the command-line options) and values; a request named `pedido.md` that fails still becomes `pedido.erro.md`, and the new one becomes `request.error.md`. The run keeps the copy as `request.md` and `run.json` points to it under `request` (an older run has `pedido.md` and the key `pedido`; nothing reads them). `SKILL.md` pre-approves Write in `requests/*` and still in `pedidos/*`. The command-line options, the error codes (`pedido_invalido`…) and the labels of `objective.md` stay in Portuguese.
-- **English interface:** after the request, the rest of the interface became English, and the Portuguese names still work as aliases. The options of `prepare.py`, which are also the keys of `request.md`: `--roles`, `--max-batches`, `--parallel`, `--analyst-effort`, `--curator-effort`, `--curation plan|batches`, `--language`, `--range`, `--speakers`, `--sensitivity` and `--ignore-region`, plus `--estimate` and `--ignore-agent-limit` (the old `--papeis`, `--max-lotes`…, `--estimar` and `--forcar` still work). The keywords `resume` and `latest` (`retomar` and `ultimo`). The verifier, now `check_environment.py` with `--install-agents` and `--apply-permissions` (`verificar_ambiente.py` runs it), with `[MISSING]`/`[WARN]` and its JSON in English (`ready`, `actions`, `items`, `state`, `step`…). The module `scripts/va/environment.py` (`va.ambiente` re-exports it), the reference files (`contracts.md`, `troubleshooting.md`, `parameters.md`, `without-workflow.md`) and the files of `docs/` (`plan.md`, `design-agentic.md`, `design-deterministic.md`). The error codes (`missing_vtt`, `invalid_request`…), the states of `status.json` (`ready`, `partial`, `error`…) and the `range` key of `run.json` (it was `trecho`) changed without aliases: they are output, and nothing outside the skill reads them. What stays in Portuguese is the vocabulary of the agents: the run files (`relatorio.md`, `_descartado/`), the ledger and report templates, and the labels of `objective.md` and of the batches.
+- **Folder of each video in the run:** `runs\<YYYYMMDD-HHMMSS>-<slug>\v<N>\` (`videos[].out_dir`), and not `<video-slug>\`: with the slug, the analyst joined the run's slug and the video's and wrote outside the folder. `v<N>` is the video's `vid` in the `prepare.py` JSON, numbered in the order of the inputs; a video that fails in the prepare (exit code 4) does not renumber the others, and the run may end up with `v1` and `v3`. Until 2.0, a resume of an older run kept its `<video-slug>\` folder.
+- **Curation:** the request's `curation` option (`--curation plan|batches`; in `workflow_args.options.curation`, `plan` or `batches`) is `plan` by default: the curator only plans, with the INIT writing the ledger and the prompt of batch 1, and the analysts of the following batches receive sections 4 and 5 of the ledger. The NEXT, before each batch after the 1st, only runs with `--curation batches`, which on a 13-batch video cost ≈ 2× (US$ 9.9 against 5.4) with no gain in recall. Per video, there is 1 agent per batch plus 2 (with `batches`, 2 per batch plus 1): the 55-min meeting in "Risks and mitigation" (≈50 batches) gives ≈52 agents, and not ≈100. With two or more videos, the run has 1 more, the CROSS (full count in `estimate.agents`, in `reference/contracts.md`).
+- **Curator effort:** the `curator_effort` option (`--curator-effort`; in `workflow_args.options.curator_effort`) only applies to the NEXT; in the Workflow, INIT, FINAL and CROSS always run at `high`. In the default curation (`plan`), without NEXT, it changes nothing.
+- **Translation to English:** on 2026-11-04, the skill was translated to English without changing its behavior: `README.md`, `SKILL.md`, `setup.md`, `reference/`, the agent roles and the workflow prompts, the comments, docstrings, messages and help texts of the code, the tests and `docs/`. The interface stayed in Portuguese for the moment: the command-line flags and their values, the grammar of the request file (until the next item), the keywords to resume a run and to pick the latest one, the names of files and folders, the JSON keys and values, the labels of the files generated for the agents and the templates of the reports.
+- **Request in English:** right after the translation, the request became `request.md`, in `~/video-analysis/requests/` (until then it had a Portuguese name, in a folder with a Portuguese name), read by `prepare.py --request`, with the sections `# videos`, `# objective` and `# options` and the option keys in English: `roles`, `max_batches`, `parallel`, `analyst_effort`, `curator_effort`, `curation`, `language`, `range`, `speakers`, `sensitivity` and `ignore_region`, with the values `all`, `plan` and `batches`. A request that fails becomes `request.error.md`. The Portuguese names (the flag, the file and folder, the headings, the keys and values) stayed as aliases until 2.0. The run keeps the copy as `request.md` and `run.json` points to it under `request`. The command-line options, the error codes and the labels of `objective.md` were still in Portuguese.
+- **English interface:** after the request, the rest of the interface became English, and the Portuguese names stayed as aliases until 2.0. The options of `prepare.py`, which are also the keys of `request.md`: `--roles`, `--max-batches`, `--parallel`, `--analyst-effort`, `--curator-effort`, `--curation plan|batches`, `--language`, `--range`, `--speakers`, `--sensitivity` and `--ignore-region`, plus `--estimate` and `--ignore-agent-limit`. The keywords `resume` and `latest`. The verifier, now `check_environment.py` with `--install-agents` and `--apply-permissions` (a file with the old name ran it until 2.0), with `[MISSING]`/`[WARN]` and its JSON in English (`ready`, `actions`, `items`, `state`, `step`…). The module `scripts/va/environment.py` (re-exported under its old name until 2.0), the reference files (`contracts.md`, `troubleshooting.md`, `parameters.md`, `without-workflow.md`) and the files of `docs/` (`plan.md`, `design-agentic.md`, `design-deterministic.md`). The error codes (`missing_vtt`, `invalid_request`…), the states of `status.json` (`ready`, `partial`, `error`…) and the `range` key of `run.json` changed without aliases: they are output, and nothing outside the skill reads them. The vocabulary of the agents stayed in Portuguese until 2.0: the names of the run files, the ledger and report templates, and the labels of `objective.md` and of the batches.
+- **English only (2.0.0):** every Portuguese alias went, with no compatibility shim: the flags, the request file, folder, headings, keys and values, the keywords, the words of the speaker count, the old verifier file and the old module name. A Portuguese input is now an ordinary unknown one. The vocabulary of the agents became English: the final report is `final.md` (on resume, the previous one becomes `final.previous.md`), the folder of a discarded attempt `_discarded/` and the run's copy of the subtitles `subtitles.vtt`; the ledger (`Integrated through batch: N of B · Type · Language` and its sections), the prompt, the batch report and the final report templates, the headings and keys of `objective.md`, the labels of the batch files (always English, `render-1.3`, with the revisit marker `(revisit of Fxxxx)`) and the stage names of the progress. The default report language is `en`: `SKILL.md` passes `language` when the objective is in another language, and Claude talks to the user in the user's language and maps the answers to the English values. The generated VTT marks an unknown speaker `SPEAKER_?` and has an English NOTE line (transcript render `r3`: the subtitles are rendered again from the cache, nothing is transcribed again). `workflow_args` is `schema_version` 2 and a workflow saved by 1.x refuses it, so after the update the setup (`--install-agents`) must run again. `run.json` is `va.run/2`: a resume of a run made by 1.x stops with `run_too_old` (exit code 2) and changes nothing, and a new analysis of the same videos reuses the frames and the transcription from the cache. The fixture ids of the real-video tests became English too (the table for `tests/fixtures.local.json` is in `docs/development.md`).
 
 ## Context
 
@@ -38,20 +39,20 @@ Environment checked:
 - Console in cp1252, so the scripts force UTF-8.
 - `~/.claude/agents/` does not exist yet, so agents created in this session only load in a new session.
 
-What is reused: in September, a session already wrote `frames.py` (ffmpeg + numpy, 2 fps, webcam mask), `preparar_janelas.py` and `wf_videos.js` for you. They are in `C:\Users\joana\AppData\Local\Temp\claude\C--Users-joana-Documents-norte-workfolder--shared\7f3a9c2e-1b4d-4e8a-9c6f-2d5e8a1b3c4f\scratchpad\`.
+What is reused: in September, a session already wrote for you `frames.py` (ffmpeg + numpy, 2 fps, webcam mask), a script that prepares the windows of frames and a workflow script for the videos. They are in `C:\Users\joana\AppData\Local\Temp\claude\C--Users-joana-Videos\7f3a9c2e-1b4d-4e8a-9c6f-2d5e8a1b3c4f\scratchpad\`.
 - Lesson 1: Sonnet skipped 17 to 38 frames in windows of 50. Hence the batches of ~20 frames with a check of `frames_seen`.
 - Lesson 2: the quota ran out. Hence the lean curation and the minimal returns.
-- The old outputs serve as a regression baseline; for example, "Resenha… QA’s" produced 128 frames.
+- The old outputs serve as a regression baseline; for example, the QA review meeting (`qa_review_1405`) produced 128 frames.
 - Since the Temp folder may be cleaned up, the first wave copies this data.
 
 ## Architecture
 
 ```
-/video-analysis <videos|folder> <objective> [options]   |   /video-analysis retomar [run_id]   |   /video-analysis setup
+/video-analysis <videos|folder> <objective> [options]   |   /video-analysis resume [run_id]     |   /video-analysis setup
       │
       ▼ MAIN AGENT — lightweight orchestrator: never opens frames, batches, transcript, prompts, ledger or batch reports
- 1. Write ~/video-analysis/pedidos/pedido.md   (videos + verbatim objective + options; avoids quotes in the shell)
- 2. Bash  python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --pedido … [--estimar]   → 1 JSON (summary + workflow_args)
+ 1. Write ~/video-analysis/requests/request.md (videos + verbatim objective + options; avoids quotes in the shell)
+ 2. Bash  python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --request … [--estimate] → 1 JSON (summary + workflow_args)
       │     DETERMINISTIC, with a cache per video: unique frames with interval → .vtt → alignment → batches of ~20 frames
       │     → batch_NNN.md (timeline for the LLM) + contact sheet sheet_NNN.jpg + transcript.md + summary.json
  3. Workflow(scriptPath = …/workflow/video-analysis.js, args = workflow_args)              → runs in the background
@@ -77,10 +78,10 @@ Where tokens are saved:
 
 ```
 C:\Users\joana\.claude\skills\video-analysis\
-  SKILL.md · setup.md · check_environment.py            (the verifier at the root, as verificar_ambiente.py in your other skills)
+  SKILL.md · setup.md · check_environment.py            (the verifier at the root, as in your other skills)
   scripts\prepare.py · calibrate.py · explain.py
   scripts\va\     __init__ (versions + default parameters), common, contracts, probe, ffmpeg_io, dedup, extract,
-                  vtt, align, batching, render, sheets, cache, discover, runs, ambiente
+                  vtt, align, batching, render, sheets, cache, discover, runs, environment
   workflow\video-analysis.js
   agents\video-analysis-curator.md · video-analysis-analyst.md     (canonical; the setup copies them to ~/.claude/agents)
   reference\without-workflow.md · troubleshooting.md · contracts.md · parameters.md
@@ -90,9 +91,9 @@ C:\Users\joana\.claude\agents\video-analysis-{curator,analyst}.md  (installed by
 C:\Users\joana\video-analysis\
   cache\<slug>-<fp8>\      cues-<h8>\ · frames-<h8>\ (F0001_hhmmss.jpg, frames.json, samples.csv) ·
                            batches-<h8>\ (batch_NNN.md/.json, sheet_NNN.jpg, overview.jpg, transcript.md, summary.json, timeline.json)
-  runs\<YYYYMMDD-HHMMSS>-<slug>\   pedido.md, objective.md, run.json, prepare.json, status.json, report.md (combined)
+  runs\<YYYYMMDD-HHMMSS>-<slug>\   request.md, objective.md, run.json, prepare.json, status.json, report.md (combined)
                                    <video-slug>\{ledger.md, report.md, prompts\, reports\}
-  pedidos\ · roles\ (copy of the roles for inline mode) · logs\ · debug\ · tmp\
+  requests\ · roles\ (copy of the roles for inline mode) · logs\ · debug\ · tmp\
 ```
 
 ## Deterministic layer (Python: ffmpeg + numpy + Pillow, no new dependencies)
@@ -162,7 +163,7 @@ C:\Users\joana\video-analysis\
 ### Workflow `workflow/video-analysis.js`
 
 **Input and returns**:
-- The input is `workflow_args` v1 (see Unified contract).
+- The input is `workflow_args` v2 (see Unified contract; v1 until 1.x).
 - Structured returns (schema) of each agent:
 
   | Agent | Fields |
@@ -182,7 +183,7 @@ C:\Users\joana\video-analysis\
 - If the curation fails, the analyst receives a contingency prompt.
 - Two consecutive failures of the same role stop the video. The files are kept for resuming.
 
-**Resume from files**: the ledger header `Integrado até o lote: NNN` makes each step idempotent.
+**Resume from files**: the ledger header `Integrated through batch: NNN` makes each step idempotent.
 
 **Roles**:
 - `agents` mode: uses `agentType`.
@@ -199,14 +200,14 @@ C:\Users\joana\video-analysis\
 - **Frontmatter**: `tools: Read, Write, Edit, Grep` · `model: opus` · `effort: high` · `maxTurns: 40`.
 - **Modes**: INIT, NEXT, FINAL, CROSS.
 - **Ledger** (≤1,500 words):
-  1. Objetivo interpretado
-  2. Mapa e plano por lote
-  3. Contrato do relatório
-  4. Contexto acumulado
-  5. Fios abertos
-  6. Achados consolidados `[batch · hh:mm:ss · Fxxxx]`
-  7. Lacunas
-  8. Log de curadoria
+  1. Interpreted objective
+  2. Map and plan
+  3. Batch report contract
+  4. Accumulated context
+  5. Open threads
+  6. Consolidated findings `[batch · hh:mm:ss · Fxxxx]`
+  7. Gaps
+  8. Curation log
 - **Batch prompt** (≤450 words): objective of the batch, what the analyst needs to know (≤150 words), focus by id or time, questions Q1–Q6, format and up to 2 reference frames.
 - **Rules**:
   - never copy the timeline or the speech; cite the path;
@@ -226,27 +227,27 @@ C:\Users\joana\video-analysis\
   3. Writes the report.
   4. Returns the status.
 - **Default report contract**:
-  1. Linha do tempo: frame | intervalo | tela | fala | relação (confirma, complementa, diverge, só tela, só fala)
-  2. Respostas
-  3. Achados `[Fxxxx · hh:mm:ss]` com confiança
-  4. Para levar adiante
-  5. Incertezas e correções de legenda
-  6. Alertas
-- **Rules**: inference always marked; illegible text recorded as "ilegível"; sensitive data never copied; up to 1,000 words per 20 frames.
+  1. Timeline: frame | interval | screen | speech | relation (confirms, complements, diverges, screen only, speech only)
+  2. Answers
+  3. Findings for the objective `[Fxxxx · hh:mm:ss]`, with confidence
+  4. To carry forward
+  5. Uncertainties and corrections (of the subtitles too)
+  6. Alerts
+- **Rules**: inference always marked; illegible text recorded as "illegible"; sensitive data never copied; up to 1,000 words per 20 frames.
 
-### SKILL.md (pt-BR, ≤180 lines)
+### SKILL.md (≤180 lines)
 - **Frontmatter**:
   - `name`;
-  - `description` with ~950 characters and triggers such as "frame a frame", "contra a legenda", meetings, `retomar` and `setup`;
+  - `description` with triggers such as frame by frame, against the subtitles, meetings, resume and `setup` (planned in Portuguese, with about 950 characters; English since 2026-11-04);
   - `argument-hint`;
-  - `allowed-tools`: Bash for `prepare.py` and `check_environment.py`, and Write in `~/video-analysis/pedidos/*`.
-- **Commands**: analysis, `retomar [run_id]` and `setup`.
-- **Options**: `--max-lotes`, `--trecho hh:mm:ss-hh:mm:ss`, `--paralelo`, `--esforco-analista`, `--papeis` and `--idioma`.
+  - `allowed-tools`: Bash for `prepare.py` and `check_environment.py`, and Write in `~/video-analysis/requests/*`.
+- **Commands**: analysis, `resume [run_id]` and `setup`.
+- **Options**: `--max-batches`, `--range hh:mm:ss-hh:mm:ss`, `--parallel`, `--analyst-effort`, `--roles` and `--language`.
 - **Flow of the main agent**:
   1. Interprets the request. Asks only if the objective or the video is missing.
   2. Chooses the roles mode.
-  3. Writes `pedido.md`.
-  4. Runs `prepare.py --estimar`. Above 400 s, runs the prepare in the background (the Bash limit is 600 s).
+  3. Writes `request.md`.
+  4. Runs `prepare.py --estimate`. Above 400 s, runs the prepare in the background (the Bash limit is 600 s).
   5. Runs `prepare.py`.
   6. Calls the Workflow with `script_path` and `workflow_args` without editing, replies in at most 3 lines and ends the turn.
   7. On the notification, presents the results.
@@ -254,19 +255,19 @@ C:\Users\joana\video-analysis\
 
 ## Unified contract (prevails over the specs in `docs/` when there is a conflict)
 
-1. **`workflow_args` v1** follows the format of the agentic design, with two changes:
+1. **`workflow_args` v2** (`schema_version` 2 since 2.0; v1 before) follows the format of the agentic design, with two changes:
    - `cache_dir` becomes **`batches_dir`**, which holds `batch_NNN.md`, `sheet_NNN.jpg`, `transcript.md`, `summary.json` and `overview.jpg`;
    - `batch_frames` becomes **`batch_images`**: how many images to open per batch. Revisits within the same batch do not count.
 
-   Fields: `schema_version, run_id, run_dir, objective_path, roles_dir, roles_mode, language, options{max_batches, max_parallel_videos=3, analyst_effort=high, curator_effort=high}, combined_exists, videos[{slug, title, duration, n_frames, batches_dir, out_dir, batch_images[], start_batch, ledger_exists, start_prompt_exists, final_exists}]`. All paths are absolute and use `/`.
+   Fields: `schema_version, run_id, run_dir, objective_path, roles_dir, roles_mode, language, options{max_batches, max_parallel_videos=3, analyst_effort=high, curator_effort=high, curation=plan}, combined_exists, videos[{slug, title, duration, n_frames, batches_dir, out_dir, batch_images[], start_batch, todo_batches[], earlier_partial[], ledger_exists, start_prompt_exists, final_exists}]`. All paths are absolute and use `/`.
 2. **`prepare.py`**:
-   - The main input is `--pedido <md>`, with the sections `# videos`, `# objetivo` and `# opcoes`.
-   - Options accepted in the request: `papeis, max_lotes, paralelo, esforco_analista, esforco_curador, idioma, trecho, falantes, sensibilidade, ignorar_regiao`. The last two are for the main agent to repeat the extraction with the region suggested by the density warning.
-   - Once used, the request is moved to the run folder; on an error, it is renamed to `pedido.erro.md`.
-   - `--estimar` does not consume the request.
+   - The main input is `--request <md>`, with the sections `# videos`, `# objective` and `# options`.
+   - Options accepted in the request: `roles, max_batches, parallel, analyst_effort, curator_effort, language, range, speakers, sensitivity, ignore_region`. The last two are for the main agent to repeat the extraction with the region suggested by the density warning.
+   - Once used, the request is moved to the run folder; on an error, it is renamed to `request.error.md`.
+   - `--estimate` does not consume the request.
    - Direct inputs with `--objective-file` still work for manual use.
-   - `--resume <run_id|run_dir|ultimo>` follows the DL-11 semantics of the agentic design.
-   - `trecho` creates its own batches stage over the cache of the whole video: batches numbered 001… within the segment, with the frame ids preserved.
+   - `--resume <run_id|run_dir|latest>` follows the DL-11 semantics of the agentic design.
+   - `range` creates its own batches stage over the cache of the whole video: batches numbered 001… within the segment, with the frame ids preserved.
 3. **Output JSON**: the fields of the deterministic design, plus `run_id`, `script_path`, `estimate{batches, agents, seconds}`, `env{permissions_ok, agents_current}` and `workflow_args`.
    - An error comes out as `{"ok": false, "error": {"code", "detail"}}`.
    - Exit codes: 0 ok, 2 input, 3 environment, 4 video failed, 130 interrupted.
@@ -283,7 +284,7 @@ C:\Users\joana\video-analysis\
    - FINAL runs on Opus;
    - revisit enabled;
    - 2 fps with 1 s stabilization;
-   - labels of `batch_NNN.md` in the language detected in the subtitles;
+   - labels of `batch_NNN.md` in the language detected in the subtitles (always English since 2.0);
    - `zoom.py` is left for v2.
 
 ## Permissions and setup
@@ -301,9 +302,9 @@ C:\Users\joana\video-analysis\
 - The two spellings stay until the E2E shows which one Windows accepts. Then I remove the one that does not work.
 
 **`/video-analysis setup`**:
-- Follows the pattern of `modelo-skill`: `setup.md` + `verificar_ambiente.py [--json] [--instalar-agentes] [--aplicar-permissoes]`, with `[OK]/[FALTA]/[AVISO]` output.
+- Follows the pattern of your template skill: `setup.md` + `check_environment.py [--json] [--install-agents] [--apply-permissions]`, with `[OK]/[MISSING]/[WARN]` output.
 - Checks: Python ≥3.10, ffmpeg and ffprobe, numpy and Pillow, writable central folder, permission rules, and whether the installed agents are identical to the canonical ones.
-- `--instalar-agentes` creates `~/.claude/agents/` and copies the two roles.
+- `--install-agents` creates `~/.claude/agents/` and copies the two roles.
 - Restart warning: a new agent only loads when Claude Code opens. Until then the skill runs in `inline` mode, which works the same and spends a little more per agent.
 
 ## Implementation with Opus subagents (I only orchestrate)
@@ -315,13 +316,13 @@ Every file is written by subagents with `model: "opus"`. I launch the waves, che
 | 0 | Specs + foundation | Extracts the final reports of the two design agents to `docs/design-*.md`. Creates `scripts/va/{__init__,common,contracts}.py`, `tests/conftest.py` and `pytest.ini`. **Copies the September baseline** and short excerpts of your real VTTs to `tests/data/` (they stay only on your machine) | importable modules; data copied |
 | 1 ∥ | Frames | `va/{probe,ffmpeg_io,dedup,extract}.py`, `calibrate.py`, `explain.py`, `tests/synth.py` + tests | synthetic ground truth; determinism |
 | 1 ∥ | Subtitles and batches | `va/{vtt,align,batching,render,sheets}.py` (includes `overview.jpg`) + tests | excerpts of the 4 styles + edge-case file; golden test of `batch_NNN.md` and `transcript.md` |
-| 1 ∥ | CLI and infra | `va/{cache,discover,runs,ambiente}.py`, `prepare.py`, `check_environment.py` + tests with simulated stages | hard names (NFD, ’, double spaces, `[KPI]`); request, resume and estimate |
+| 1 ∥ | CLI and infra | `va/{cache,discover,runs,environment}.py`, `prepare.py`, `check_environment.py` + tests with simulated stages | hard names (NFD, ’, double spaces, `[KPI]`); request, resume and estimate |
 | 1 ∥ | Workflow | `workflow/video-analysis.js`, `tests/harness.mjs` (mocks of `agent`/`parallel`), `tests/check_run.py` | all the harness scenarios; restrictions lint clean |
 | 1 ∥ | Roles | `agents/video-analysis-curator.md`, `agents/video-analysis-analyst.md` | return fields equal to the schemas; ≤3k and ≤2k tokens |
 | 1 ∥ | Docs | `SKILL.md`, `setup.md`, `reference/*.md` | ≤180 lines; description ≤1,024 characters; fallback templates equal to the JS ones |
 | 2 | Integration and calibration | `prepare.py` end to end on the 5 fixtures; calibration loop; freezes the parameters and records them in `tests/data/calibration.md` | Verification 1–4 |
 | 3 ∥ | Review | Checks the contracts end to end (prepare ↔ args ↔ JS ↔ roles ↔ fallback ↔ SKILL), runs pytest and harness, fixes | all green |
-| 3 ∥ | Setup | `--instalar-agentes`, then `--aplicar-permissoes` (after I show you the snippet) | setup without `[FALTA]` |
+| 3 ∥ | Setup | `--install-agents`, then `--apply-permissions` (after I show you the snippet) | setup without `[MISSING]` |
 | 4 | E2E | I launch the skill; subagents check and fix | Verification 6 |
 
 ## Verification
@@ -346,11 +347,11 @@ Every file is written by subagents with `model: "opus"`. I launch the waves, che
    | VFR variant | the same times |
 
 3. **Real fixtures**:
-   - "Resenha… QA’s": between 50 and 128 frames, with recall ≥90% of the significant frames of the baseline (±2 s), plus a panel of the differences for review;
-   - `prazo_real_entregas`: 98 cues, ≤15 frames/min, JPEG ≤500 KB;
-   - `meta_entrega` (Teams): ≥2 speakers and overlapping cues;
-   - `Subindo sua primeira VM.mov`: output 1568×1018, with accents in the path;
-   - performance: `painel_demo` (28 min, 60 fps) ≤0.15× real time, Teams ≤0.06×, warm cache ≤2 s, RAM ≤400 MB.
+   - `qa_review_1405` (a QA review meeting): between 50 and 128 frames, with recall ≥90% of the significant frames of the baseline (±2 s), plus a panel of the differences for review;
+   - `delivery_deadline`: 98 cues, ≤15 frames/min, JPEG ≤500 KB;
+   - `delivery_goal` (Teams): ≥2 speakers and overlapping cues;
+   - `first_vm_launch` (a Retina `.mov` whose path has accents): output 1568×1018;
+   - performance: `dashboard_demo` (28 min, 60 fps) ≤0.15× real time, Teams ≤0.06×, warm cache ≤2 s, RAM ≤400 MB.
 4. **Determinism**: two executions with `--force all`, synchronized × sequential extraction and `--jobs 1` × `2` produce JSON, MD and JPEG identical byte for byte.
 5. **`node tests/harness.mjs`**:
    - happy path;
@@ -364,15 +365,15 @@ Every file is written by subagents with `model: "opus"`. I launch the waves, che
    - size guard;
    - roles modes.
 6. **E2E in this session** (inline mode):
-   - Command: `/video-analysis C:\Users\joana\Downloads\prazo_real_entregas.mp4 Explique o indicador "prazo real entregas": o que é pedido, de onde vem cada dado citado e o que aparece na tela quando cada fonte é mencionada --max-lotes 2`.
+   - Command: `/video-analysis C:\Users\joana\Downloads\delivery_deadline.mp4 Explain the "delivery deadline" indicator: what it measures, where each cited figure comes from and what appears on screen when each source is mentioned --max-batches 2`.
    - Expected: 5 agents (INIT, A1, N2, A2, FINAL) and **no permission request**.
    - `check_run.py` must approve:
      - the ledger evolves;
      - the prompts cite `batch_NNN.md` without copying cues;
      - the reports cover all the frames;
      - `report.md` answers the objective.
-   - Then, `retomar ultimo --max-lotes 3` must run without INIT and integrate batch 3.
-7. **New session** (you open it): the same command with `--papeis agents`, to validate `agentType` + `schema` + `model` and compare the tokens with inline mode.
+   - Then, `resume latest --max-batches 3` must run without INIT and integrate batch 3.
+7. **New session** (you open it): the same command with `--roles agents`, to validate `agentType` + `schema` + `model` and compare the tokens with inline mode.
 
 ## Risks and mitigation
 - **Syntax of the permission rules on Windows**: the E2E is blocking, and `prepare.py` reports `permissions_ok=false`.
@@ -380,9 +381,9 @@ Every file is written by subagents with `model: "opus"`. I launch the waves, che
 - **Workflow refusing a `scriptPath` outside the session folder**: the main agent passes the script inline.
 - **The cursor tolerance hides tiny changes** (one digit, up to ~4 characters). This is by design: they accumulate against the last kept frame, and `--sensitivity high` reduces the effect.
 - **The grayscale difference does not see a color change with the same brightness**: it is documented.
-- **Long videos are expensive and slow**: a 55-min meeting gives ≈50 batches, ≈100 agents, hours in series. Mitigation: confirmation above 80 agents, `--trecho` and `--max-lotes`.
-- **API rate limits**: `--paralelo 1`.
-- **Prepare above 600 s**: runs in the background, guided by `--estimar`.
+- **Long videos are expensive and slow**: a 55-min meeting gives ≈50 batches, ≈100 agents, hours in series. Mitigation: confirmation above 80 agents, `--range` and `--max-batches`.
+- **API rate limits**: `--parallel 1`.
+- **Prepare above 600 s**: runs in the background, guided by `--estimate`.
 
 ## Out of scope (v2)
 - "Coverage by relevance": the curator skips batches unrelated to the objective. It is the biggest gain in long meetings.

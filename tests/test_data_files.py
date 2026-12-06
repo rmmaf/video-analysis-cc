@@ -7,7 +7,8 @@ import subprocess
 
 import pytest
 
-from conftest import DATA_DIR, FIXTURES_JSON, REAL_FIXTURE_IDS, SKILL_DIR, fixture_entry, load_local_fixtures
+from conftest import (DATA_DIR, FIXTURES_JSON, REAL_FIXTURE_IDS, SKILL_DIR, TESTS_DIR, check_local_fixture_ids,
+                      fixture_entry, load_local_fixtures, unknown_local_fixture_ids)
 from va.common import slugify
 
 BASELINE = DATA_DIR / "baseline"
@@ -90,6 +91,7 @@ def test_cp1252_copy_matches_utf8_snippet():
     raw = (VTT_DIR / "cp1252_accented.vtt").read_bytes()
     cp = raw.decode("cp1252")
     utf8 = (VTT_DIR / "whisperx_two_speakers.vtt").read_text(encoding="utf-8")
+    # Portuguese on purpose: accented words whose bytes differ between cp1252 and UTF-8
     assert utf8.startswith(cp) and "botão" in cp and "configurações" in cp
     assert b"\x85" in raw and "…" in cp  # the ellipsis: cp1252 only (latin-1 has a control character there)
 
@@ -173,16 +175,68 @@ def test_real_tests_skip_without_the_local_file(tmp_path):
     local = tmp_path / "fixtures.local.json"
     with pytest.raises(pytest.skip.Exception, match="tests/fixtures.local.json not found: copy tests/fixtures.json"):
         load_local_fixtures(local)
-    local.write_text(json.dumps({"fixtures": {"painel_demo": FIXTURES["aula_exemplo"]}}), encoding="utf-8")
+    local.write_text(json.dumps({"fixtures": {"dashboard_demo": FIXTURES["example_lesson"]}}), encoding="utf-8")
     db = load_local_fixtures(local)
-    assert fixture_entry(db, "painel_demo") == FIXTURES["aula_exemplo"]
-    with pytest.raises(pytest.skip.Exception, match="fixture meta_entrega: not listed in tests/fixtures.local.json"):
-        fixture_entry(db, "meta_entrega")
-    with pytest.raises(pytest.fail.Exception, match="unknown fixture 'aula_exemplo'"):
-        fixture_entry(db, "aula_exemplo")
+    assert fixture_entry(db, "dashboard_demo") == FIXTURES["example_lesson"]
+    with pytest.raises(pytest.skip.Exception, match="fixture delivery_goal: not listed in tests/fixtures.local.json"):
+        fixture_entry(db, "delivery_goal")
+    with pytest.raises(pytest.fail.Exception, match="unknown fixture 'example_lesson'"):
+        fixture_entry(db, "example_lesson")
     local.write_text("[]", encoding="utf-8")
     with pytest.raises(pytest.fail.Exception, match="expected an object with a 'fixtures' object"):
         load_local_fixtures(local)
+
+
+def test_unknown_ids_in_the_local_file_stop_the_session(tmp_path):
+    """An id of tests/fixtures.local.json that no test looks up (an id of an earlier version, a made-up entry
+    copied from tests/fixtures.json) would make the tests of that recording skip as if it were missing: the
+    check of conftest.py stops the session instead, naming the unknown ids and the expected ones. A file in
+    another shape is left to load_local_fixtures, which fails the real tests."""
+    local = tmp_path / "fixtures.local.json"
+    assert unknown_local_fixture_ids(local) == []                       # no file: nothing to check
+    check_local_fixture_ids(local)
+    entry = FIXTURES["example_lesson"]
+    local.write_text(json.dumps({"fixtures": {"qa_review_1405": entry, "surveys_tab": entry}}), encoding="utf-8")
+    assert unknown_local_fixture_ids(local) == []
+    check_local_fixture_ids(local)
+    local.write_text(json.dumps({"fixtures": {"qa_review_1405": entry, "qa_1405": entry, "example_lesson": entry}}),
+                     encoding="utf-8")
+    assert unknown_local_fixture_ids(local) == ["example_lesson", "qa_1405"]
+    with pytest.raises(pytest.UsageError) as info:
+        check_local_fixture_ids(local)
+    message = str(info.value)
+    assert message.startswith("tests/fixtures.local.json lists unknown fixture ids: example_lesson, qa_1405. ")
+    assert f"The expected ids are {', '.join(sorted(REAL_FIXTURE_IDS))} " in message
+    for text in ("[]", "{\"fixtures\": []}", "not json"):
+        local.write_text(text, encoding="utf-8")
+        assert unknown_local_fixture_ids(local) == []
+
+
+def test_unknown_ids_in_the_local_file_fail_at_collection(tmp_path):
+    """The same check in a real pytest run: a copy of tests/conftest.py next to a fixtures.local.json of its
+    own (never the one of this machine) stops at collection, with the message, and runs no test."""
+    import sys
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("conftest.py", "strict_skips.py"):
+        shutil.copy(TESTS_DIR / name, tests / name)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tests / "test_sample.py").write_text("def test_passes():\n    pass\n", encoding="utf-8")
+    local = tests / "fixtures.local.json"
+
+    def run():
+        proc = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tests)],
+                              cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    local.write_text(json.dumps({"fixtures": {"delivery_deadline": FIXTURES["example_lesson"]}}), encoding="utf-8")
+    code, out = run()
+    assert code == 0 and "1 passed" in out, out
+    local.write_text(json.dumps({"fixtures": {"delivery_deadline": {}, "old_id": {}}}), encoding="utf-8")
+    code, out = run()
+    assert code == pytest.ExitCode.USAGE_ERROR, out
+    assert "tests/fixtures.local.json lists unknown fixture ids: old_id. The expected ids are " in out
+    assert ", ".join(sorted(REAL_FIXTURE_IDS)) in out and "passed" not in out
 
 
 @pytest.mark.real

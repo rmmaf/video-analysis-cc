@@ -131,7 +131,7 @@ class CueStats(TypedDict):
 
 
 class Speaker(TypedDict):
-    tag: str               # "S1"... by first appearance; "S?" for FALANTE_?
+    tag: str               # "S1"... by first appearance; "S?" for SPEAKER_?
     name: str
     cues: int
     talk_s: float
@@ -327,7 +327,7 @@ class WorkflowVideo(TypedDict):
     duration: str                  # "HH:MM:SS"
     n_frames: int
     batches_dir: str               # batch_NNN.md, sheet_NNN.jpg, transcript.md, summary.json, overview.jpg
-    out_dir: str                   # <run_dir>/v<N> (older runs: <run_dir>/<slug>): ledger.md, relatorio.md, prompts/, reports/
+    out_dir: str                   # <run_dir>/v<N>: ledger.md, final.md, prompts/, reports/
     batch_images: list[int]        # images to open per batch (revisits within the batch excluded)
     start_batch: int               # first batch without reports/batch_NNN.md (1-based)
     ledger_exists: bool
@@ -338,7 +338,7 @@ class WorkflowVideo(TypedDict):
 
 
 class WorkflowArgs(TypedDict):
-    schema_version: int            # 1
+    schema_version: int            # SCHEMA_VERSION (2)
     run_id: str                    # basename of run_dir
     run_dir: str
     objective_path: str
@@ -719,12 +719,9 @@ def check_cues(doc: Any, duration_s: float | None = None) -> list[str]:
     return errors
 
 
-_LEGACY_KEYS = {"cache_dir": "batches_dir", "batch_frames": "batch_images"}
-
-
 def check_workflow_args(args: Any) -> list[str]:
-    """Validate workflow_args v1 exactly as the Workflow script consumes it: required keys and
-    no unknown ones, schema_version 1, forward-slash absolute paths, out_dir inside run_dir,
+    """Validate workflow_args v2 exactly as the Workflow script consumes it: required keys and
+    no unknown ones, schema_version 2 (SCHEMA_VERSION), forward-slash absolute paths, out_dir inside run_dir,
     batch_images positive ints, start_batch in 1..len+1, todo_batches and earlier_partial increasing
     batches of the video with none in common (start_batch the first of todo_batches), valid modes and
     efforts."""
@@ -779,11 +776,8 @@ def check_workflow_args(args: Any) -> list[str]:
         if not isinstance(v, dict):
             errors.append(f"{where}: expected an object")
             continue
-        for old, new in _LEGACY_KEYS.items():
-            if old in v:
-                errors.append(f"{where}: {old!r} was renamed to {new!r} (plan, unified contract)")
         errors += _missing(v, _required(WorkflowVideo), where)
-        errors += [f"{where}: unknown key {k!r}" for k in v if k not in WorkflowVideo.__annotations__ and k not in _LEGACY_KEYS]
+        errors += [f"{where}: unknown key {k!r}" for k in v if k not in WorkflowVideo.__annotations__]
         slug = v.get("slug")
         if "slug" in v:
             if not (isinstance(slug, str) and _SLUG_RE.match(slug) and len(slug) <= 40):

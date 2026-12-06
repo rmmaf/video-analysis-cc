@@ -8,8 +8,7 @@ From the skill (always the Bash tool), with --skill first: the restricted mode, 
     python prepare.py --skill --resume <run_id> [--roles agents|inline] [--max-batches N] [--curation plan|batches]
 In that mode nothing else is accepted (reference/contracts.md, section 2): no --home, no --json-out, no video
 on the command line, no --gc, no --force; the request is a file of <home>/requests with a generated name, and
---resume takes only a run_id. The Portuguese option names of before the rename (--estimar, --papeis,
---max-lotes, --curadoria plano|lotes, --forcar…) still work.
+--resume takes only a run_id, of a run made by this version (an older one: run_too_old).
 Manual use (without --skill; from Claude Code, each call asks for permission):
     python prepare.py --request "<home>/requests/request.md" [--estimate]
     python prepare.py --resume <run_id|run_dir|latest> [options]
@@ -72,16 +71,16 @@ from va.common import (as_posix, atomic_write_bytes, fmt_hms, parse_time, read_j
 SCRIPT_PATH = as_posix(SKILL_DIR / "workflow" / "video-analysis.js")
 WEBCAM_SCRIPT = SCRIPTS_DIR / "webcam_mask.py"   # run with the Python of the DeepFace environment
 TRANSCRIBE_SCRIPT = SCRIPTS_DIR / "transcribe.py"   # run with the Python of the transcription environment
-RUN_VTT = "legenda.vtt"   # <run_dir>/v<N>/: a copy of transcribed subtitles, for a resume after --gc
+RUN_VTT = "subtitles.vtt"   # <run_dir>/v<N>/: a copy of transcribed subtitles, for a resume after --gc
 STATUS_INTERVAL_S = 5.0
 WORKERS_STOP_S = 15.0   # interrupted: how long the pool workers get to release their locks and kill ffmpeg
 LONG_PATH = 240
-DEFAULT_LANGUAGE = "pt-BR"
+DEFAULT_LANGUAGE = "en"   # of the reports; SKILL.md passes the objective's language when it is not English
 
 EXIT = {
     "invalid_usage": 2, "invalid_request": 2, "missing_objective": 2, "invalid_option": 2,
     "video_not_found": 2, "permission_denied": 2, "missing_vtt": 2, "run_not_found": 2, "inconsistent_run": 2,
-    "run_too_large": 2,
+    "run_too_large": 2, "run_too_old": 2,
     "missing_ffmpeg": 3, "missing_dependency": 3, "workspace_not_writable": 3, "incomplete_install": 3,
     "video_failed": 4,
     "interrupted": 130,
@@ -91,17 +90,16 @@ _REASONS = {"not_found": "nothing at this path", "folder_without_videos": "folde
             "glob_without_videos": "the wildcard matched no video"}
 _BACKSLASH = ('on macOS and Linux, a {what} with a "\\" in the name of the file or of a folder above it is not '
               'supported (the skill writes every path with "/" only): {paths}. Rename the file or the folder')
-# The restricted mode (--skill as the first argument): the options the skill's flow uses, each with the
-# Portuguese name of before the rename, and whether it takes a value (True), takes none (False) or may take
-# one (None). Whatever is not in these two tables is refused before anything is created: --home, --json-out,
-# --objective-file, a video on the command line, --gc, --force, the options for manual use, an abbreviation.
-SKILL_OPTIONS = {("--request", "--pedido"): True, ("--resume", "--retomar"): True, ("--jobs",): True,
-                 ("--estimate", "--estimar"): False, ("--quiet",): False, ("--ascii",): False,
+# The restricted mode (--skill as the first argument): the options the skill's flow uses (each tuple: the
+# option's names), and whether it takes a value (True), takes none (False) or may take one (None). Whatever is
+# not in these two tables is refused before anything is created: --home, --json-out, --objective-file, a video
+# on the command line, --gc, --force, the options for manual use, an abbreviation.
+SKILL_OPTIONS = {("--request",): True, ("--resume",): True, ("--jobs",): True,
+                 ("--estimate",): False, ("--quiet",): False, ("--ascii",): False,
                  ("--speaker-shots",): None}
 # only next to --resume: what a resume may change (in a new analysis these are lines of the request)
-RESUME_OPTIONS = {("--roles", "--papeis"): True, ("--max-batches", "--max-lotes"): True,
-                  ("--parallel", "--paralelo"): True, ("--analyst-effort", "--esforco-analista"): True,
-                  ("--curator-effort", "--esforco-curador"): True, ("--curation", "--curadoria"): True}
+RESUME_OPTIONS = {("--roles",): True, ("--max-batches",): True, ("--parallel",): True, ("--analyst-effort",): True,
+                  ("--curator-effort",): True, ("--curation",): True}
 _DENIED_HINT = {   # permission_denied, by "is this macOS?": what the person does about it
     True: ("On macOS this is usually the privacy protection: an app reads the Desktop, Documents and Downloads "
            "folders, iCloud Drive, external drives and network volumes only after the person allows it, in System "
@@ -150,15 +148,15 @@ def build_parser() -> argparse.ArgumentParser:
                         "named), --estimate, --speaker-shots, --resume <run_id> with --roles, --max-batches, "
                         "--parallel, --analyst-effort, --curator-effort and --curation, --jobs, --quiet, --ascii")
     m = p.add_argument_group("mode")
-    m.add_argument("--request", "--pedido", dest="request", metavar="MD",
-                   help="request.md with # videos, # objective and # options (the skill's input; --pedido is the old name)")
-    m.add_argument("--estimate", "--estimar", dest="estimate", action="store_true",
+    m.add_argument("--request", dest="request", metavar="MD",
+                   help="request.md with # videos, # objective and # options (the skill's input)")
+    m.add_argument("--estimate", dest="estimate", action="store_true",
                    help="ffprobe and cache only: estimates the time; does not consume the request or create a run")
     m.add_argument("--speaker-shots", dest="speaker_shots", nargs="?", const="all", metavar="VIDS",
                    help="screenshots spread over each video (or only the vids given: v1,v3), for the agent that "
                         "counts who speaks when the person does not know (SKILL.md, step 4); like --estimate, it "
                         "does not consume the request or create a run")
-    m.add_argument("--resume", "--retomar", dest="resume", metavar="RUN", help="run_id, run folder or latest")
+    m.add_argument("--resume", dest="resume", metavar="RUN", help="run_id, run folder or latest")
     m.add_argument("--gc", nargs="?", const=30.0, type=float, metavar="DAYS",
                    help="deletes from the cache the videos unused for more than DAYS (default 30)")
     g = p.add_argument_group("general")
@@ -166,46 +164,47 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--jobs", type=int, default=2, help="videos processed in parallel, in separate processes (default 2)")
     g.add_argument("--force", nargs="?", const="all", choices=["all", "cues", "frames", "batches"],
                    help="redoes the stage and the following ones (no value: all)")
-    g.add_argument("--ignore-agent-limit", "--forcar", dest="ignore_agent_limit", action="store_true",
+    g.add_argument("--ignore-agent-limit", dest="ignore_agent_limit", action="store_true",
                    help="prepares even above 800 estimated agents (diagnostics: the Workflow refuses; split the run)")
     g.add_argument("--vtt", metavar="FILE", help="explicit subtitles (only with exactly 1 video)")
     g.add_argument("--skip-missing", action="store_true", help="skips the videos without a .vtt of the same name")
     g.add_argument("--recursive", action="store_true", help="also looks for videos in subfolders")
     g.add_argument("--run", nargs="?", const="", metavar="NAME", help="creates runs/<stamp>-<NAME> (manual use)")
     o = g.add_mutually_exclusive_group()
-    o.add_argument("--objective-file", "--objetivo-arquivo", dest="objective_file", metavar="MD")
-    o.add_argument("--objective", "--objetivo", dest="objective", metavar="TEXT")
+    o.add_argument("--objective-file", dest="objective_file", metavar="MD")
+    o.add_argument("--objective", dest="objective", metavar="TEXT")
     g.add_argument("--json-out", metavar="FILE", help="also writes the JSON to this file")
     g.add_argument("--ascii", action="store_true", help="ASCII-only JSON (\\uXXXX)")
     g.add_argument("--quiet", action="store_true", help="no progress on stderr (the run_dir line stays)")
     g.add_argument("--debug", action="store_true", help="full traceback on stderr")
     a = p.add_argument_group("request options (the command line's value prevails)")
-    a.add_argument("--roles", "--papeis", dest="roles", metavar="agents|inline")
-    a.add_argument("--max-batches", "--max-lotes", dest="max_batches", metavar="N")
-    a.add_argument("--parallel", "--paralelo", dest="parallel", metavar="N")
-    a.add_argument("--analyst-effort", "--esforco-analista", dest="analyst_effort", metavar="LEVEL")
-    a.add_argument("--curator-effort", "--esforco-curador", dest="curator_effort", metavar="LEVEL")
-    a.add_argument("--curation", "--curadoria", dest="curation", metavar="plan|batches",
-                   help="batches = curator before each batch (default: plan; with --resume, the run's, or batches for a run older than the option)")
-    a.add_argument("--language", "--idioma", dest="language", metavar="xx")
-    a.add_argument("--range", "--trecho", dest="range", metavar="hh:mm:ss-hh:mm:ss")
-    a.add_argument("--speakers", "--speaker-names", "--falantes", dest="speakers", metavar='"SPEAKER_01=Name;…"')
-    a.add_argument("--sensitivity", "--sensibilidade", dest="sensitivity", metavar="low|normal|high")
-    a.add_argument("--ignore-region", "--ignorar-regiao", dest="ignore_region", action="append", metavar="x,y,w,h")
-    a.add_argument("--ignore-timeline", "--ignorar-linha-do-tempo", dest="ignore_timeline", action="append",
+    a.add_argument("--roles", dest="roles", metavar="agents|inline")
+    a.add_argument("--max-batches", dest="max_batches", metavar="N")
+    a.add_argument("--parallel", dest="parallel", metavar="N")
+    a.add_argument("--analyst-effort", dest="analyst_effort", metavar="LEVEL")
+    a.add_argument("--curator-effort", dest="curator_effort", metavar="LEVEL")
+    a.add_argument("--curation", dest="curation", metavar="plan|batches",
+                   help="batches = curator before each batch (default: plan; with --resume, the run's)")
+    a.add_argument("--language", dest="language", metavar="xx",
+                   help="the language of the reports (default: en)")
+    a.add_argument("--range", dest="range", metavar="hh:mm:ss-hh:mm:ss")
+    a.add_argument("--speakers", "--speaker-names", dest="speakers", metavar='"SPEAKER_01=Name;…"')
+    a.add_argument("--sensitivity", dest="sensitivity", metavar="low|normal|high")
+    a.add_argument("--ignore-region", dest="ignore_region", action="append", metavar="x,y,w,h")
+    a.add_argument("--ignore-timeline", dest="ignore_timeline", action="append",
                    metavar="FILE.json", help="regions ignored only during spans of the video (scripts/webcam_mask.py "
                                              "--timeline writes it); one file per video, each naming its video")
-    a.add_argument("--webcam-timeline", "--linha-do-tempo-webcam", dest="webcam_timeline", metavar="auto|on|off",
+    a.add_argument("--webcam-timeline", dest="webcam_timeline", metavar="auto|on|off",
                    help="the webcam timeline made with DeepFace, when its environment exists (setup.md, step 8): "
                         "auto (default) probes the video and runs the full scan only if a face shows up; "
                         "on always runs the full scan (without the environment: exit 3); off never runs it")
-    a.add_argument("--num-speakers", "--num-falantes", dest="num_speakers", metavar="N|N-M|N+|auto",
+    a.add_argument("--num-speakers", dest="num_speakers", metavar="N|N-M|N+|auto",
                    help="how many people speak, for the videos transcribed here: 3, 2-4, 4+ or auto; per video, "
                         "v1=3; v2=auto (the vid of the estimate, the slug or the file name). 1 = no diarization")
-    a.add_argument("--whisper-model", "--modelo-whisper", dest="whisper_model", metavar="MODEL",
+    a.add_argument("--whisper-model", dest="whisper_model", metavar="MODEL",
                    help="the Whisper model of the transcription (default: large-v3 on an NVIDIA GPU, "
                         "large-v3-turbo otherwise)")
-    a.add_argument("--audio-language", "--idioma-audio", dest="audio_language", metavar="xx|auto",
+    a.add_argument("--audio-language", dest="audio_language", metavar="xx|auto",
                    help="the language spoken in the videos transcribed here (default: auto, detected over speech)")
     d = p.add_argument_group("extraction and batches (manual use; design §2)")
     d.add_argument("--start", metavar="T", help="start of the extracted range ([HH:]MM:SS[.mmm] or seconds)")
@@ -717,12 +716,12 @@ def transcript_note(tp: dict) -> str:
         return ""
     mode, found = tp.get("mode"), tp.get("speakers_found")
     if mode == "single":
-        who = "1 falante (SPEAKER_00)"
+        who = "1 speaker (SPEAKER_00)"
     elif mode == "pyannote" and tp.get("diarized"):
-        who = f"{found} falantes anônimos (SPEAKER_00…)" if found else "falantes anônimos (SPEAKER_00…)"
+        who = f"{found} anonymous speakers (SPEAKER_00…)" if found else "anonymous speakers (SPEAKER_00…)"
     else:
-        who = "falantes não separados"
-    return f" (transcrição automática: WhisperX {tp.get('model')} · {tp.get('language') or '?'} · {who})"
+        who = "speakers not separated"
+    return f" (automatic transcription: WhisperX {tp.get('model')} · {tp.get('language') or '?'} · {who})"
 
 
 def make_transcript(ctx: Ctx, it: dict, st: dict, errors: list[dict]) -> bool:
@@ -775,7 +774,7 @@ def make_transcript(ctx: Ctx, it: dict, st: dict, errors: list[dict]) -> bool:
 
 
 def snapshot_subtitles(ctx: Ctx, it: dict) -> None:
-    """A run that uses, unchanged, subtitles the skill made keeps a copy of them too (``legenda.vtt``): a later
+    """A run that uses, unchanged, subtitles the skill made keeps a copy of them too (``subtitles.vtt``): a later
     run with other settings may replace them, and a resume after --gc rebuilds the cues from the copy. The copy
     is kept only when its bytes are the ones behind the run's cues key."""
     if ctx.run_dir is None or it["keys"] is None:
@@ -968,37 +967,38 @@ def run_jobs(ctx: Ctx, jobs: list[dict], n_jobs: int) -> list[dict]:
 
 
 def resume_option_lines(wopts: dict, roles_mode: str) -> list[str]:
-    """The lines of objective.md's "# Opções" for the six options a resume may change (RESUME_OPTIONS)."""
-    return [f"papeis: {roles_mode}",
-            f"max_lotes: {wopts['max_batches'] if wopts['max_batches'] else 'todos'}",
-            f"paralelo: {wopts['max_parallel_videos']}",
-            f"esforco_analista: {wopts['analyst_effort']}",
-            f"esforco_curador: {wopts['curator_effort']}",
-            f"curadoria: {'lotes' if wopts['curation'] == 'batches' else 'plano'}"]
+    """The lines of objective.md's "# Options" for the six options a resume may change (RESUME_OPTIONS): the
+    request's keys and values (the curator reads ``curation: batches``)."""
+    return [f"roles: {roles_mode}",
+            f"max_batches: {wopts['max_batches'] if wopts['max_batches'] else 'all'}",
+            f"parallel: {wopts['max_parallel_videos']}",
+            f"analyst_effort: {wopts['analyst_effort']}",
+            f"curator_effort: {wopts['curator_effort']}",
+            f"curation: {wopts['curation']}"]
 
 
 def option_lines(opts: dict, wopts: dict, roles_mode: str, language: str) -> list[str]:
-    lines = resume_option_lines(wopts, roles_mode) + [f"idioma: {language}"]
+    lines = resume_option_lines(wopts, roles_mode) + [f"language: {language}"]
     if opts.get("range"):
-        lines.append(f"trecho: {fmt_hms(opts['range'][0], 0)}-{fmt_hms(opts['range'][1], 0)}")
+        lines.append(f"range: {fmt_hms(opts['range'][0], 0)}-{fmt_hms(opts['range'][1], 0)}")
     if opts.get("speakers"):
-        lines.append("falantes: " + "; ".join(f"{k}={v}" for k, v in opts["speakers"].items()))
+        lines.append("speakers: " + "; ".join(f"{k}={v}" for k, v in opts["speakers"].items()))
     if opts.get("sensitivity"):
-        lines.append(f"sensibilidade: {opts['sensitivity']}")
+        lines.append(f"sensitivity: {opts['sensitivity']}")
     if opts.get("ignore_region"):
-        lines.append("ignorar_regiao: " + "; ".join(",".join(f"{x:g}" for x in r) for r in opts["ignore_region"]))
+        lines.append("ignore_region: " + "; ".join(",".join(f"{x:g}" for x in r) for r in opts["ignore_region"]))
     for t in opts.get("ignore_timeline") or []:
-        target = f", vídeo {Path(t['video']).name}" if t["video"] else ""
-        lines.append(f"ignorar_linha_do_tempo: {t['file']} ({len(t['spans'])} trecho(s){target})")
+        target = f", video {Path(t['video']).name}" if t["video"] else ""
+        lines.append(f"ignore_timeline: {t['file']} ({len(t['spans'])} span(s){target})")
     if opts.get("webcam_timeline"):
-        lines.append(f"linha_do_tempo_webcam: {opts['webcam_timeline']}")
+        lines.append(f"webcam_timeline: {opts['webcam_timeline']}")
     ns = transcript.format_num_speakers(opts.get("num_speakers"))
     if ns:
-        lines.append(f"num_falantes: {ns}")
+        lines.append(f"num_speakers: {ns}")
     if opts.get("whisper_model"):
-        lines.append(f"modelo_whisper: {opts['whisper_model']}")
+        lines.append(f"whisper_model: {opts['whisper_model']}")
     if opts.get("audio_language"):
-        lines.append(f"idioma_audio: {opts['audio_language']}")
+        lines.append(f"audio_language: {opts['audio_language']}")
     return lines
 
 
@@ -1034,20 +1034,24 @@ def run_gc(ctx: Ctx, args) -> int:
 
 
 def gc_unfinished_runs(home: Path, keys: set[str]) -> list[dict]:
-    """The runs not finished yet (some ``relatorio.md`` missing: a video's, or the combined one) that use a
-    video whose cache --gc deleted (``keys``): their ``--resume`` rebuilds it."""
+    """The runs not finished yet (some ``final.md`` missing: a video's, or the combined one) that use a
+    video whose cache --gc deleted (``keys``): their ``--resume`` rebuilds it. Only files are looked at. A run
+    of an earlier version (run.json ``schema`` other than ``va.run/2``) is left out: a resume refuses it."""
     out = []
     root = home / WORKSPACE_DIRS["runs"]
     for run_dir in sorted(root.iterdir()) if keys and root.is_dir() else []:
         try:
-            videos = read_json(run_dir / "run.json")["videos"]
+            rj = read_json(run_dir / "run.json")
+            if rj.get("schema") != runs.RUN_SCHEMA:
+                continue
+            videos = rj["videos"]
             used = {v["video_key"] for v in videos} & keys
-            folders = [run_dir / Path(v.get("out_dir") or v["slug"]).name for v in videos]
+            folders = [run_dir / Path(v["out_dir"]).name for v in videos]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if len(folders) > 1:
             folders.append(run_dir)
-        if used and not all((f / runs.FINAL_MD).is_file() or (f / runs.LEGACY_FINAL_MD).is_file() for f in folders):
+        if used and not all((f / runs.FINAL_MD).is_file() for f in folders):
             out.append({"run_id": run_dir.name, "run_dir": as_posix(run_dir), "keys": sorted(used)})
     return out
 
@@ -1179,7 +1183,7 @@ def run_prepare(ctx: Ctx, args) -> int:
     if any(k["info"] is None for k in known):
         need.insert(0, "ffprobe")
     if shots_mode or any(not k["hits"]["frames"] or k["transcript"]["state"] in ("pending", "choice") for k in known):
-        need.insert(0, "ffmpeg")  # --estimar checks it too: the prepare that follows will need it (and the transcription)
+        need.insert(0, "ffmpeg")  # --estimate checks it too: the prepare that follows will need it (and the transcription)
     ffmpeg_version = runtime_check(ctx, tuple(need))
 
     # ffprobe for what the cache does not answer (fast; before the run folder exists)
@@ -1311,18 +1315,18 @@ def run_prepare(ctx: Ctx, args) -> int:
     vlines = []
     for v in wvideos:
         it = v["_it"]
-        line = (f"{v['slug']}: {it['title']} · {fmt_hms(v['duration_s'], 0)} · {len(v['batch_images'])} lotes · "
-                f"vídeo {as_posix(it['video'])} · legenda {as_posix(it['vtt'])}{transcript_note(it['transcript'])}")
+        line = (f"{v['slug']}: {it['title']} · {fmt_hms(v['duration_s'], 0)} · {len(v['batch_images'])} batches · "
+                f"video {as_posix(it['video'])} · subtitles {as_posix(it['vtt'])}{transcript_note(it['transcript'])}")
         if segment:
-            line += f" · trecho {fmt_hms(segment[0], 0)}-{fmt_hms(min(segment[1], it['duration']), 0)}"
+            line += f" · range {fmt_hms(segment[0], 0)}-{fmt_hms(min(segment[1], it['duration']), 0)}"
         vlines.append(line)
     made = [(v["_it"]["webcam"], v["_it"]["video"]) for v in wvideos]
-    made = [f"ignorar_linha_do_tempo: {w['path']} ({len(w['spans'])} trecho(s), vídeo {Path(video).name}, DeepFace)"
+    made = [f"ignore_timeline: {w['path']} ({len(w['spans'])} span(s), video {Path(video).name}, DeepFace)"
             for w, video in made if w["state"] in ("made", "cached") and w["spans"]]
     write_text(ctx.run_dir / "objective.md",
                runs.objective_markdown(objective, option_lines(opts, wopts, roles_mode, language) + made, vlines))
     run_doc = {
-        "schema": "va.run/1", "version": va.VERSION, "run_id": ctx.run_id, "run_dir": as_posix(ctx.run_dir),
+        "schema": runs.RUN_SCHEMA, "version": va.VERSION, "run_id": ctx.run_id, "run_dir": as_posix(ctx.run_dir),
         "created": cache.iso_now(), "argv": sys.argv[1:], "home": as_posix(ctx.home),
         "request": as_posix(ctx.run_dir / runs.REQUEST_MD) if ctx.request else None,
         "objective_md": as_posix(ctx.run_dir / "objective.md"), "objective": objective, "language": language,
@@ -1332,9 +1336,6 @@ def run_prepare(ctx: Ctx, args) -> int:
         "overrides": overrides, "params": params,
         "versions": {"algo": va.ALGO_VERSION, "vtt": va.VTT_VERSION, "render": va.RENDER_VERSION,
                      "transcript": va.TRANSCRIBE_VERSION},
-        # the analysts of this run end each report with a coverage line: a resume counts a report only with it
-        # (an older run, without this key, counts every non-empty report: runs.plan_video)
-        "coverage_line": True,
         "videos": [{"vid": v["_it"]["vid"], "slug": v["slug"], "title": v["title"],
                     "video_path": as_posix(v["_it"]["video"]), "vtt_path": as_posix(v["_it"]["vtt"]),
                     "video_key": v["_it"]["video_key"], "out_dir": as_posix(v["out_dir"]),
@@ -1492,10 +1493,13 @@ def run_resume(ctx: Ctx, args) -> int:
         raise Fail(exc.code, exc.detail) from None
     try:
         rj = read_json(run_dir / "run.json")
+        runs.check_run_schema(rj, run_dir.name)   # a run of an earlier version: run_too_old, nothing touched
         old = rj["workflow_args"]
         vids = rj["videos"]
         assert isinstance(vids, list) and vids and len(vids) == len(old["videos"])
         runs.check_run_names(vids, old["videos"])   # they become paths below, and run.json is an editable file
+    except runs.RunError as exc:                    # run_too_old (a RunError is a ValueError: caught first)
+        raise Fail(exc.code, exc.detail) from None
     except (OSError, ValueError, KeyError, TypeError, AssertionError) as exc:
         raise Fail("inconsistent_run", f"{as_posix(run_dir / 'run.json')} incomplete or unreadable ({exc})") from None
     ctx.run_dir, ctx.run_id = run_dir, run_dir.name
@@ -1519,7 +1523,7 @@ def run_resume(ctx: Ctx, args) -> int:
     stored = rj.get("options") or {}
     wopts = {"max_batches": old["options"].get("max_batches"), "max_parallel_videos": old["options"]["max_parallel_videos"],
              "analyst_effort": old["options"]["analyst_effort"], "curator_effort": old["options"]["curator_effort"],
-             "curation": old["options"].get("curation") or "batches"}  # run older than the option: it had the NEXT
+             "curation": old["options"]["curation"]}
     if args.max_batches is not None:
         wopts["max_batches"] = over["max_batches"] or None
     if over["parallel"]:
@@ -1546,7 +1550,7 @@ def run_resume(ctx: Ctx, args) -> int:
             # transcribed subtitles gone (deleted, the cache's after --gc) or replaced by a later run with other
             # settings: the run's copy, the bytes behind its keys (prepare_video checks them: verify_vtt)
             vtt_path = run_copy
-        job = {"vid": v.get("vid") or f"v{i + 1}", "slug": v["slug"], "title": v["title"], "video_path": v["video_path"],
+        job = {"vid": v["vid"], "slug": v["slug"], "title": v["title"], "video_path": v["video_path"],
                "vtt_path": vtt_path, "video_key": v["video_key"], "video_dir": str(vdir), "keys": keys,
                "params": params, "info": None, "force": [], "meta": v.get("meta") or {}, "verify_vtt": True,
                "expected_fp": v["video_key"].rsplit("-", 1)[-1], "log_path": str(ctx.log_path), "quiet": ctx.quiet}
@@ -1574,16 +1578,14 @@ def run_resume(ctx: Ctx, args) -> int:
             err = res.get("error") or {}
             if err.get("code") == "incomplete_install":
                 raise Fail("incomplete_install", err.get("detail", ""))
-            errors.append({"vid": v.get("vid"), "slug": v["slug"], "video": v["video_path"], "code": "video_failed",
+            errors.append({"vid": v["vid"], "slug": v["slug"], "video": v["video_path"], "code": "video_failed",
                            "detail": err.get("detail") or "cache missing and not rebuilt"})
     if errors:
         raise Fail("video_failed", "could not resume: " + "; ".join(f"{e['slug']}: {e['detail']}" for e in errors),
                    errors=errors)
 
     # the state each video will have, and the moves that give it (plan_video): made only after the checks below.
-    # Only the batches without a report run again (todo_batches); a run made before the coverage line counts
-    # its reports by their existence
-    legacy = not rj.get("coverage_line")
+    # Only the batches without a report run again (todo_batches)
     states, videos_out, wvideos = [], [], []
     for i, (v, ov) in enumerate(zip(vids, old["videos"])):
         res = results[i]
@@ -1594,11 +1596,9 @@ def run_resume(ctx: Ctx, args) -> int:
         if images != list(ov["batch_images"]):
             warn.append("the rebuilt batches differ from the original run's: old reports may not match")
         out_dir = run_dir / Path(ov["out_dir"]).name  # recomputed: still valid if the central folder was moved
-        st = runs.plan_video(out_dir, len(images), wopts["max_batches"], stamp, legacy)
-        if st["unknown_coverage"] and not st["final_exists"]:
-            warn.append(runs.coverage_warning(st["unknown_coverage"]))
+        st = runs.plan_video(out_dir, len(images), wopts["max_batches"], stamp)
         states.append(st)
-        videos_out.append(video_entry(v.get("vid") or f"v{i + 1}", v["slug"], v["title"], res, warn))
+        videos_out.append(video_entry(v["vid"], v["slug"], v["title"], res, warn))
         wvideos.append({"slug": ov["slug"], "title": ov["title"], "n_frames": n_frames, "batch_images": images,
                         "duration_s": _hms_seconds(ov["duration"]),
                         "batches_dir": (res.get("dirs") or {}).get("batches") or ov["batches_dir"],
@@ -1626,7 +1626,7 @@ def run_resume(ctx: Ctx, args) -> int:
     runs.apply_moves(combined_moves)
     actions += combined_actions
     if objective_new is None:
-        ctx.warnings.append("objective.md has no '# Opções' section before '# Vídeos' (edited by hand?): the options "
+        ctx.warnings.append("objective.md has no '# Options' section before '# Videos' (edited by hand?): the options "
                             "of this resume were not written in it")
     elif objective_new != objective_md:
         atomic_write_bytes(run_dir / "objective.md", objective_new.encode("utf-8", "surrogateescape"))
@@ -1673,7 +1673,7 @@ def skill_check(tokens: list[str]) -> set[str]:
     """The arguments that follow --skill, checked one by one against SKILL_OPTIONS and RESUME_OPTIONS before
     argparse sees them (argparse would also take an abbreviation such as --json-o, and anything without a
     "-" as a video). Each option is written in full, at most once, with its value in the next argument or
-    after "="; a value never starts with "-". Returns the options given, as argparse names them (--max-lotes
+    after "="; a value never starts with "-". Returns the options given, as argparse names them (--max-batches
     -> max_batches). Raises Fail ``invalid_usage``."""
     table = {name: (names[0], takes) for group in (SKILL_OPTIONS, RESUME_OPTIONS)
              for names, takes in group.items() for name in names}

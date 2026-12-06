@@ -12,7 +12,7 @@ Pipeline (spec section 4, in this order): read (UTF-16 when the file says so, el
 cp1252 for the lines that are not valid UTF-8; newlines, NFC) -> blocks (split at empty lines,
 and at a whitespace-only line when a new block follows; NOTE/STYLE/REGION skipped, cue ids, a
 second timing line splits a block) -> payload (``<v Name>`` voices and ``SPEAKER_xx:`` /
-``[SPEAKER_xx]:`` / ``FALANTE_?:`` prefixes, tags stripped, entities decoded, invisible characters
+``[SPEAKER_xx]:`` / ``SPEAKER_?:`` prefixes, tags stripped, entities decoded, invisible characters
 removed) -> times (end < start, offset, clip to [0, duration]) -> stable sort -> merges (only
 with the cue right before, of the same speaker: identical text; without a speaker, also rolling
 growth and 2-line scroll) -> minimum duration (after the merges, so a run of 20 ms stutter cues
@@ -55,7 +55,9 @@ __all__ = [
 _TIME = r"(?:\d+:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?"
 _TIMING_RE = re.compile(rf"^\s*({_TIME})\s*-->\s*({_TIME})(.*)$")
 _VOICE_RE = re.compile(r"<v(?:\.[\w.-]+)?\s+([^>]+)>")
-# "SPEAKER_00: text", or "[SPEAKER_00]: text" as the WhisperX command line writes it (3.8.6)
+# "SPEAKER_00: text", or "[SPEAKER_00]: text" as the WhisperX command line writes it (3.8.6); "SPEAKER_?" is speech
+# whose speaker was not found. "FALANTE_" is the same label as Portuguese WhisperX notebooks write it: input
+# the parser recognizes, like the localized names of Teams recordings
 _PREFIX_RE = re.compile(r"^\s*(?:\[((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\]|((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?)))\s*:\s*")
 _TAG_RE = re.compile(r"<[^>]+>")
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
@@ -71,7 +73,6 @@ _CUE_ALIASES = {
     "vtt_offset_s": "offset_s",
     "offset": "offset_s",
     "speakers": "speaker_names",
-    "falantes": "speaker_names",
 }
 _FLOAT_KEYS = ("offset_s", "min_duration_s", "end_before_start_s", "merge_gap_s", "long_min_s",
                "split_chunk_min_s", "split_chunk_max_s", "fast_max_cps", "fast_target_cps",
@@ -89,7 +90,7 @@ def parse_speaker_names(value: Any) -> dict[str, str]:
 
     Accepts a dict, a list of "A=B" strings, or one string "SPEAKER_01=Ana;SPEAKER_03=Bruno"
     (";" or newlines between entries). Keys are matched case-insensitively against the name
-    in the subtitle ("SPEAKER_01", "FALANTE_?", a Teams name) or the tag ("S1"). The result is
+    in the subtitle ("SPEAKER_01", "SPEAKER_?", a Teams name) or the tag ("S1"). The result is
     sorted by key so equal mappings hash to the same cache key.
     """
     if value is None or value == "":
@@ -119,7 +120,7 @@ def parse_speaker_names(value: Any) -> dict[str, str]:
 def effective_cue_params(overrides: dict | None = None) -> dict:
     """CUES_DEFAULTS updated with ``overrides`` (None values are ignored), validated.
 
-    Aliases: vtt_offset/vtt_offset_s/offset -> offset_s; speakers/falantes -> speaker_names.
+    Aliases: vtt_offset/vtt_offset_s/offset -> offset_s; speakers -> speaker_names.
     Unknown keys raise ValueError. Types are normalized to the defaults' types (floats stay
     floats, offset rounded to the millisecond), so the result is stable for hashing.
     Idempotent: effective_cue_params(effective_cue_params(x)) == effective_cue_params(x).
@@ -365,7 +366,7 @@ def _clean_lines(text: str) -> list[str]:
 
 def _segments(payload: list[str]) -> list[tuple[str | None, str | None, list[str]]]:
     """Split a payload into (speaker, kind, cleaned lines) parts: one per ``<v Name>`` voice,
-    or one per line starting with a ``SPEAKER_xx:`` / ``FALANTE_?:`` prefix, with or without
+    or one per line starting with a ``SPEAKER_xx:`` / ``SPEAKER_?:`` prefix, with or without
     brackets around the name. Text before the first voice or prefix is a part without speaker."""
     joined = "\n".join(payload)
     voices = list(_VOICE_RE.finditer(joined))
@@ -665,7 +666,7 @@ def parse_vtt_bytes(data: bytes, params: dict | None = None, *, duration_s: floa
     stats["kept"] = len(repaired)
     stats["overlaps"] = _count_overlaps(repaired)
 
-    # speakers: tags by first appearance; FALANTE_? (any "_?" name) shares the tag "S?"
+    # speakers: tags by first appearance; SPEAKER_? (any "_?" name) shares the tag "S?"
     names = p["speaker_names"]
     lookup = {nfc_casefold(k): v for k, v in names.items()}
     tags: dict[str, str] = {}

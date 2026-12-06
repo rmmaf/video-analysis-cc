@@ -67,16 +67,16 @@ def test_contact_sheet_is_deterministic_and_labelled(tmp_path):
 
 
 def test_missing_image_and_font_fallback(tmp_path):
-    params = {**P, "sheet_font": "C:/nao/existe.ttf"}
+    params = {**P, "sheet_font": "C:/does/not/exist.ttf"}
     paths = jpgs(tmp_path / "frames", [(10, 10, 10)])
     tiles = [{"path": paths[0], "label": "F0001 00:00.5", "id": "F0001"},
-             {"path": (tmp_path / "sumiu.jpg").as_posix(), "label": "F0002 00:01.0", "id": "F0002"}]
+             {"path": (tmp_path / "gone.jpg").as_posix(), "label": "F0002 00:01.0", "id": "F0002"}]
     out = make_contact_sheet(tiles, tmp_path / "sheet_001.jpg", ASPECT, params)
     assert out["missing"] == ["F0002"]
     with Image.open(tmp_path / "sheet_001.jpg") as im:
         px = im.convert("RGB").getpixel((4 + 315 + 4 + 157, 4 + 88))
         assert all(80 <= c <= 112 for c in px)  # gray placeholder
-    assert load_font("C:/nao/existe.ttf", 14) is not None
+    assert load_font("C:/does/not/exist.ttf", 14) is not None
     with pytest.raises(ValueError):
         make_contact_sheet([], tmp_path / "x.jpg", ASPECT, P)
 

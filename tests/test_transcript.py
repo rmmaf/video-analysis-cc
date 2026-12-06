@@ -1,5 +1,5 @@
 """va/transcript.py: the speaker count of the request, the keys, the plan of a video without subtitles, the
-checks of the driver's JSON (the notebook's carregar_bruto), the cues (speaker changes, pauses, limits), the
+checks of the driver's JSON (the notebook's raw loader), the cues (speaker changes, pauses, limits), the
 VTT the existing parser reads back, the subtitles written next to the video (never over a person's file) and
 make() with an in-process stand-in for transcribe.py. Nothing here needs WhisperX."""
 import errno
@@ -23,36 +23,38 @@ STATUS = {"ok": True, "state": "ok", "device": "cpu", "default_model": "large-v3
 # --- the speaker count --------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value, spec, bounds", [
-    ("3", "3", (3, 3)), ("1", "1", (1, 1)), (" 2-4 ", "2-4", (2, 4)), ("2 a 4", "2-4", (2, 4)), ("3–5", "3-5", (3, 5)),
-    ("4+", "4+", (4, None)), ("4 ou mais", "4+", (4, None)), ("5 or more", "5+", (5, None)), ("3 pessoas", "3", (3, 3)),
-    ("Não sei", "auto", (None, None)), ("AUTO", "auto", (None, None)), ("?", "auto", (None, None)),
+    ("3", "3", (3, 3)), ("1", "1", (1, 1)), (" 2-4 ", "2-4", (2, 4)), ("2 to 4", "2-4", (2, 4)), ("3–5", "3-5", (3, 5)),
+    ("4+", "4+", (4, None)), ("4 or more", "4+", (4, None)), ("5 or more", "5+", (5, None)), ("3 people", "3", (3, 3)),
+    ("1 person", "1", (1, 1)), ("2 speakers", "2", (2, 2)),
+    ("Not sure", "auto", (None, None)), ("AUTO", "auto", (None, None)), ("?", "auto", (None, None)),
     ("1+", "auto", (None, None)), ("2-2", "2", (2, 2)),
 ])
 def test_canon_speakers(value, spec, bounds):
     assert T.canon_speakers(value) == spec and T.speakers_bounds(spec) == bounds
 
 
-@pytest.mark.parametrize("value", ["", "0", "21", "5-2", "dois", "2,5", "1-30"])
+@pytest.mark.parametrize("value", ["", "0", "21", "5-2", "two", "2,5", "1-30"])
 def test_canon_speakers_refuses(value):
     with pytest.raises(ValueError):
         T.canon_speakers(value)
 
 
 def test_num_speakers_per_video():
-    opt = T.parse_num_speakers("3; v2 = auto ; Reunião de Teste.MP4=2 a 4")
-    assert opt == {"all": "3", "videos": {"v2": "auto", "reunião de teste.mp4": "2-4"}}
-    assert T.speakers_for(opt, "v1", "C:/x/aula.mp4", "aula") == "3"                     # the value for all
+    # an accented file name on purpose: the key keeps the accent and folds the case, the slug is ASCII
+    opt = T.parse_num_speakers("3; v2 = auto ; Café Review.MP4=2 to 4")
+    assert opt == {"all": "3", "videos": {"v2": "auto", "café review.mp4": "2-4"}}
+    assert T.speakers_for(opt, "v1", "C:/x/lesson.mp4", "lesson") == "3"                 # the value for all
     assert T.speakers_for(opt, "v2", "C:/x/a.mp4", "a") == "auto"                         # by vid
-    assert T.speakers_for(opt, "v3", "C:/x/Reunião de Teste.mp4", "reuniao-de-teste") == "2-4"   # by file name
-    assert T.speakers_for(T.parse_num_speakers("reuniao-de-teste=5"), "v9", "C:/y.mp4", "reuniao-de-teste") == "5"
+    assert T.speakers_for(opt, "v3", "C:/x/Café Review.mp4", "cafe-review") == "2-4"      # by file name
+    assert T.speakers_for(T.parse_num_speakers("cafe-review=5"), "v9", "C:/y.mp4", "cafe-review") == "5"
     assert T.speakers_for(None, "v1", "C:/x.mp4", "x") is None
     only = T.parse_num_speakers("v1=2")
     assert T.speakers_for(only, "v2", "C:/b.mp4", "b") is None                           # not given for v2
-    videos = [("v1", "C:/x/aula.mp4", "aula"), ("v2", "C:/x/b.mp4", "b")]
-    assert T.unknown_speaker_keys(T.parse_num_speakers("v1=2; v7=3; outra.mp4=2; aula=4"), videos) == ["v7", "outra.mp4"]
+    videos = [("v1", "C:/x/lesson.mp4", "lesson"), ("v2", "C:/x/b.mp4", "b")]
+    assert T.unknown_speaker_keys(T.parse_num_speakers("v1=2; v7=3; other.mp4=2; lesson=4"), videos) == ["v7", "other.mp4"]
     # back to text, as run.json and objective.md keep it
-    assert T.format_num_speakers(opt) == "3; v2=auto; reunião de teste.mp4=2-4"
-    assert T.format_num_speakers(T.parse_num_speakers("4 a 12")) == "4-12" and T.format_num_speakers(None) is None
+    assert T.format_num_speakers(opt) == "3; v2=auto; café review.mp4=2-4"
+    assert T.format_num_speakers(T.parse_num_speakers("4 to 12")) == "4-12" and T.format_num_speakers(None) is None
     assert T.parse_num_speakers(T.format_num_speakers(opt)) == opt
 
 
@@ -65,7 +67,7 @@ def passage(name, start, end=None):
 
 def counts_in(text):
     """The speaker counts a passage gives: what it has in backticks that is a value of num_speakers (`4-12`,
-    `SPEAKERS: 4+`, `num_speakers: v1=3; v2=auto`, a label of the form such as `3 pessoas`) and the answer
+    `SPEAKERS: 4+`, `num_speakers: v1=3; v2=auto`, a label of the form such as `3 people`) and the answer
     lines of the prompt (SPEAKERS: auto). A shape to fill in (`<min>-<max>`) is not a count."""
     spans = [" ".join(s.split()) for s in re.findall(r"`([^`]+)`", text)] + re.findall(r"(?m)^SPEAKERS: .+$", text)
     values = [re.sub(r"^(?:SPEAKERS|num_speakers): ", "", s) for s in spans]
@@ -122,8 +124,8 @@ def test_a_typed_count_the_option_refuses_goes_to_the_request_as_a_minimum():
 def test_model_and_language():
     assert [T.canon_model(m) for m in ("turbo", "Large", "large-v3-turbo", "MEDIUM", "large_v2")] == \
         ["large-v3-turbo", "large-v3", "large-v3-turbo", "medium", "large-v2"]
-    assert [T.canon_language(x) for x in ("pt-BR", "EN", "auto", "Automático", "es_419")] == ["pt", "en", "auto", "auto", "es"]
-    for bad, fn in (("gigante", T.canon_model), ("português", T.canon_language), ("p", T.canon_language)):
+    assert [T.canon_language(x) for x in ("pt-BR", "EN", "auto", "Detect", "es_419")] == ["pt", "en", "auto", "auto", "es"]
+    for bad, fn in (("giant", T.canon_model), ("Portuguese", T.canon_language), ("p", T.canon_language)):
         with pytest.raises(ValueError):
             fn(bad)
 
@@ -131,10 +133,10 @@ def test_model_and_language():
 def test_keys():
     """The ASR key ignores the speakers and the rendering (hours of CPU are not redone for them); the
     diarization key follows the speakers and the mode."""
-    a = T.asr_key("aula-1a2b3c4d", "large-v3-turbo", "auto")
-    assert a == T.asr_key("aula-1a2b3c4d", "large-v3-turbo", "auto") and len(a) == 8
-    assert len({a, T.asr_key("aula-1a2b3c4d", "large-v3", "auto"), T.asr_key("aula-1a2b3c4d", "large-v3-turbo", "pt"),
-                T.asr_key("aula-99999999", "large-v3-turbo", "auto")}) == 4
+    a = T.asr_key("lesson-1a2b3c4d", "large-v3-turbo", "auto")
+    assert a == T.asr_key("lesson-1a2b3c4d", "large-v3-turbo", "auto") and len(a) == 8
+    assert len({a, T.asr_key("lesson-1a2b3c4d", "large-v3", "auto"), T.asr_key("lesson-1a2b3c4d", "large-v3-turbo", "pt"),
+                T.asr_key("lesson-99999999", "large-v3-turbo", "auto")}) == 4
     d = {T.diar_key("3", "pyannote"), T.diar_key("2", "pyannote"), T.diar_key("auto", "pyannote"), T.diar_key("3", "none"),
          T.diar_key("1", "single")}
     assert len(d) == 5
@@ -145,7 +147,7 @@ def test_keys():
 
 def asr_doc(segments, **fields):
     return {"schema": "va.asr/1", "complete": True, "whisperx": "3.8.6", "model": "large-v3-turbo", "device": "cpu",
-            "language": "pt", "language_probability": 0.97, "language_requested": "auto", "aligned": True,
+            "language": "en", "language_probability": 0.97, "language_requested": "auto", "aligned": True,
             "segments": segments, **fields}
 
 
@@ -199,41 +201,42 @@ def W(word, start=None, end=None):
 
 
 SEGMENTS = [
-    {"start": 0.5, "end": 3.5, "text": "Olá a todos. Tudo bem?",
-     "words": [W("Olá", 0.5, 0.9), W("a", 1.0, 1.1), W("todos.", 1.1, 1.6), W("Tudo", 2.8, 3.1), W("bem?", 3.1, 3.5)]},
-    {"start": 5.0, "end": 6.6, "text": "Sim, 2024 foi bom.",
-     "words": [W("Sim,", 5.0, 5.3), W("2024"), W("foi", 5.9, 6.1), W("bom.", 6.1, 6.6)]},
-    {"start": 8.0, "end": 9.0, "text": "Sem palavras alinhadas."},
+    {"start": 0.5, "end": 3.5, "text": "Hi, everyone, welcome. All good?",
+     "words": [W("Hi,", 0.5, 0.9), W("everyone,", 1.0, 1.1), W("welcome.", 1.1, 1.6), W("All", 2.8, 3.1), W("good?", 3.1, 3.5)]},
+    {"start": 5.0, "end": 6.6, "text": "Yes, 2024 was good.",
+     "words": [W("Yes,", 5.0, 5.3), W("2024"), W("was", 5.9, 6.1), W("good.", 6.1, 6.6)]},
+    {"start": 8.0, "end": 9.0, "text": "No aligned words."},
 ]
 TURNS = [[0.0, 1.8, "SPEAKER_00"], [2.5, 3.6, "SPEAKER_01"], [4.9, 9.5, "SPEAKER_00"]]
 
 
 def test_build_cues_speakers_and_inheritance():
-    cues = T.build_cues({"language": "pt", "segments": SEGMENTS}, TURNS, "pyannote")
+    cues = T.build_cues({"language": "en", "segments": SEGMENTS}, TURNS, "pyannote")
     assert [(c["speaker"], c["text"]) for c in cues] == [
-        ("SPEAKER_00", "Olá a todos."), ("SPEAKER_01", "Tudo bem?"),     # the speaker changes mid-segment
-        ("SPEAKER_00", "Sim, 2024 foi bom."),                            # "2024" has no time: it joins its neighbours
-        ("SPEAKER_00", "Sem palavras alinhadas.")]                       # a segment without words keeps its own times
+        ("SPEAKER_00", "Hi, everyone, welcome."), ("SPEAKER_01", "All good?"),   # the speaker changes mid-segment
+        ("SPEAKER_00", "Yes, 2024 was good."),                           # "2024" has no time: it joins its neighbours
+        ("SPEAKER_00", "No aligned words.")]                             # a segment without words keeps its own times
     assert (cues[0]["start"], cues[0]["end"]) == (0.5, 1.6) and (cues[3]["start"], cues[3]["end"]) == (8.0, 9.0)
 
 
 def test_build_cues_modes_and_unknown_speaker():
-    asr = {"language": "pt", "segments": SEGMENTS[:1]}
+    asr = {"language": "en", "segments": SEGMENTS[:1]}
     assert {c["speaker"] for c in T.build_cues(asr, None, "single")} == {"SPEAKER_00"}
     none = T.build_cues(asr, None, "none")
-    assert {c["speaker"] for c in none} == {None} and [c["text"] for c in none] == ["Olá a todos.", "Tudo bem?"]  # the pause
+    assert {c["speaker"] for c in none} == {None} and [c["text"] for c in none] == ["Hi, everyone, welcome.", "All good?"]  # the pause
     far = T.build_cues(asr, [[100.0, 101.0, "SPEAKER_03"]], "pyannote")
-    assert {c["speaker"] for c in far} == {"FALANTE_?"}                  # no turn near the words
+    assert {c["speaker"] for c in far} == {"SPEAKER_?"}                  # no turn near the words
     near = T.build_cues(asr, [[1.7, 2.7, "SPEAKER_02"]], "pyannote")     # gaps under 1 s: the nearest turn
     assert {c["speaker"] for c in near} == {"SPEAKER_02"}
 
 
 def test_build_cues_limits_and_languages():
-    words = [W(f"palavra{i}", i * 0.5, i * 0.5 + 0.4) for i in range(40)]  # 20 s of speech without a pause
-    cues = T.build_cues({"language": "pt", "segments": [{"start": 0, "end": 20, "text": "x", "words": words}]}, None, "none")
+    words = [W(f"word{i}", i * 0.5, i * 0.5 + 0.4) for i in range(40)]  # 20 s of speech without a pause
+    cues = T.build_cues({"language": "en", "segments": [{"start": 0, "end": 20, "text": "x", "words": words}]}, None, "none")
     assert len(cues) >= 3 and all(c["end"] - c["start"] <= TRANSCRIBE_DEFAULTS["cue_max_s"] for c in cues)
     assert all(len(c["text"]) <= TRANSCRIBE_DEFAULTS["cue_max_chars"] for c in cues)
     assert " ".join(c["text"] for c in cues) == " ".join(w["word"] for w in words)
+    # Japanese on purpose: its words are joined without spaces
     ja = T.build_cues({"language": "ja", "segments": [{"start": 0, "end": 1, "words": [W("こん", 0, .3), W("にちは", .3, .8)]}]},
                       None, "none")
     assert ja[0]["text"] == "こんにちは"
@@ -242,35 +245,37 @@ def test_build_cues_limits_and_languages():
 def test_render_vtt_is_read_back_by_the_parser():
     """The VTT this module writes is the WhisperX style the cues stage already reads: the language from the
     header, the speakers in order of appearance, the NOTE skipped, exact times (no ≈ repair)."""
-    cues = T.build_cues({"language": "pt", "segments": SEGMENTS}, TURNS, "pyannote")
-    meta = {"version": TRANSCRIBE_VERSION, "whisperx": "3.8.6", "model": "large-v3-turbo", "language": "pt",
+    cues = T.build_cues({"language": "en", "segments": SEGMENTS}, TURNS, "pyannote")
+    meta = {"version": TRANSCRIBE_VERSION, "whisperx": "3.8.6", "model": "large-v3-turbo", "language": "en",
             "language_requested": "auto", "speakers": "2", "mode": "pyannote", "diarized": True, "reason": None,
             "asr": "aaaaaaaa", "diar": "dddddddd", "render": "r1"}
-    text = T.render_vtt(cues, "pt", meta)
-    assert text.startswith("WEBVTT\nLanguage: pt\n\nNOTE\nLegenda gerada automaticamente pela skill video-analysis")
-    assert "\n00:00:00.500 --> 00:00:01.600\nSPEAKER_00: Olá a todos.\n" in text and "-->" not in text.split("NOTE")[1].split("\n\n")[0]
+    text = T.render_vtt(cues, "en", meta)
+    assert text.startswith("WEBVTT\nLanguage: en\n\nNOTE\nSubtitles generated automatically by the video-analysis skill")
+    assert "\n00:00:00.500 --> 00:00:01.600\nSPEAKER_00: Hi, everyone, welcome.\n" in text and "-->" not in text.split("NOTE")[1].split("\n\n")[0]
     doc = vtt.parse_vtt_bytes(text.encode("utf-8"))
-    assert doc["vtt"]["style"] == "whisperx" and doc["vtt"]["language"] == "pt"
+    assert doc["vtt"]["style"] == "whisperx" and doc["vtt"]["language"] == "en"
     assert [(s["tag"], s["name"]) for s in doc["speakers"]] == [("S1", "SPEAKER_00"), ("S2", "SPEAKER_01")]
-    assert [c["text"] for c in doc["cues"]] == ["Olá a todos.", "Tudo bem?", "Sim, 2024 foi bom.", "Sem palavras alinhadas."]
+    assert [c["text"] for c in doc["cues"]] == ["Hi, everyone, welcome.", "All good?", "Yes, 2024 was good.", "No aligned words."]
     assert not any(c.get("approx") for c in doc["cues"])
     named = vtt.parse_vtt_bytes(text.encode("utf-8"), {"speaker_names": "SPEAKER_00=Ana"})
     assert [(s["tag"], s["name"]) for s in named["speakers"]][0] == ("S1", "Ana")
 
 
 def test_note_says_how_many_speakers_were_found():
-    """The NOTE's sentence gives the speakers pyannote found, with the count asked for: "falantes: 4-12" alone
+    """The NOTE's sentence gives the speakers pyannote found, with the count asked for: "speakers: 4-12" alone
     (the range of the request) read like a result."""
-    base = {"version": TRANSCRIBE_VERSION, "whisperx": "3.8.6", "model": "large-v3-turbo", "language": "pt"}
+    base = {"version": TRANSCRIBE_VERSION, "whisperx": "3.8.6", "model": "large-v3-turbo", "language": "en"}
 
     def human(**meta):
         return T.note_lines({**base, **meta})[1]
-    assert "6 falantes (pedido: 4-12)" in human(mode="pyannote", diarized=True, speakers="4-12", speakers_found=6)
-    assert "3 falantes (número detectado automaticamente)" in human(mode="pyannote", diarized=True, speakers="auto",
-                                                                   speakers_found=3)
-    assert "1 falante)" in human(mode="single", diarized=True, speakers="1", speakers_found=1)
-    assert "falantes não separados (sem token" in human(mode="none", diarized=False, speakers="auto")
-    assert "falantes não separados)" in human(mode="pyannote", diarized=False, speakers="3", reason="no_access")
+    assert "6 speakers (requested: 4-12)" in human(mode="pyannote", diarized=True, speakers="4-12", speakers_found=6)
+    assert "3 speakers (number detected automatically)" in human(mode="pyannote", diarized=True, speakers="auto",
+                                                                 speakers_found=3)
+    assert "1 speaker)" in human(mode="single", diarized=True, speakers="1", speakers_found=1)
+    assert "speakers not separated (no Hugging Face token" in human(mode="none", diarized=False, speakers="auto")
+    assert "speakers not separated)" in human(mode="pyannote", diarized=False, speakers="3", reason="no_access")
+    assert "speakers: 4-12)" in human(mode="pyannote", diarized=True, speakers="4-12")
+    assert "speakers detected automatically)" in human(mode="pyannote", diarized=True, speakers="auto")
 
 
 def test_render_vtt_cleans_text():
@@ -283,13 +288,13 @@ def test_render_vtt_cleans_text():
 def test_render_vtt_escaping_and_the_parser_give_the_text_back():
     """``&``, ``<`` and ``>`` in the speech go out as character references: written as they are, the parser
     takes ``< ... >`` for a tag and drops it, and ``-->`` is not allowed in cue text."""
-    said = ["Se a nota < 5 ou a nota > 9, avise.", "P&D --> produção", "No HTML é <b> e &amp;, nessa ordem.",
-            "1 < 2 && 3 > 2", "<v Ana> não é uma voz aqui"]
+    said = ["If the grade is < 5 or the grade is > 9, warn us.", "R&D --> production", "In HTML it is <b> and &amp;, in that order.",
+            "1 < 2 && 3 > 2", "<v Ana> is not a voice here"]
     for speaker in ("SPEAKER_00", None):
         cues = [{"start": 2.0 * i, "end": 2.0 * i + 1.8, "speaker": speaker, "text": t} for i, t in enumerate(said)]
-        text = T.render_vtt(cues, "pt", META)
+        text = T.render_vtt(cues, "en", META)
         body = text.split("\n\n", 2)[2]
-        assert "Se a nota &lt; 5 ou a nota &gt; 9, avise." in body and "P&amp;D --&gt; produção" in body
+        assert "If the grade is &lt; 5 or the grade is &gt; 9, warn us." in body and "R&amp;D --&gt; production" in body
         assert body.count("-->") == len(said) and "<" not in body
         doc = vtt.parse_vtt_bytes(text.encode("utf-8"))
         assert [c["text"] for c in doc["cues"]] == said
@@ -304,26 +309,27 @@ META = {"version": TRANSCRIBE_VERSION, "model": "large-v3-turbo", "language_requ
 
 
 def test_sidecar_is_created_once_and_never_over_a_persons_file(tmp_path):
-    video, vdir = tmp_path / "vids" / "Reunião.mp4", tmp_path / "cache" / "reuniao-1"
+    # an accented name on purpose: the subtitles go next to a video whose name is not ASCII
+    video, vdir = tmp_path / "vids" / "Café.mp4", tmp_path / "cache" / "cafe-1"
     video.parent.mkdir()
     vdir.mkdir(parents=True)
     video.write_bytes(b"v")
-    text = T.render_vtt([], "pt", META)
+    text = T.render_vtt([], "en", META)
     path, warn = T.export_sidecar(text, video, vdir)
-    assert path == video.with_name("Reunião.vtt") and warn is None and path.read_text(encoding="utf-8") == text
+    assert path == video.with_name("Café.vtt") and warn is None and path.read_text(encoding="utf-8") == text
     assert T.read_note(path)["speakers"] == "3" and T.own_sidecar(path, vdir)["mode"] == "pyannote"
-    assert read_json(vdir / T.EXPORT_JSON)["path"].endswith("/vids/Reunião.vtt")
+    assert read_json(vdir / T.EXPORT_JSON)["path"].endswith("/vids/Café.vtt")
     path2, warn = T.export_sidecar(text + "\n", video, vdir)                  # already there: kept
     assert path2 is None and "appeared next to the video" in warn and path.read_text(encoding="utf-8") == text
-    new = T.render_vtt([], "pt", {**META, "speakers": "2"})
+    new = T.render_vtt([], "en", {**META, "speakers": "2"})
     path3, warn = T.export_sidecar(new, video, vdir, replace=True)            # ours, untouched: replaced
     assert path3 == path and warn is None and T.own_sidecar(path, vdir)["speakers"] == "2"
-    path.write_text(path.read_text(encoding="utf-8") + "\n00:00:09.000 --> 00:00:10.000\nnome corrigido\n", encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8") + "\n00:00:09.000 --> 00:00:10.000\ncorrected name\n", encoding="utf-8")
     assert T.read_note(path) is not None and T.own_sidecar(path, vdir) is None   # edited by the person: no longer ours
     path4, warn = T.export_sidecar(text, video, vdir, replace=True)
-    assert path4 is None and "changed since the skill wrote it" in warn and "nome corrigido" in path.read_text(encoding="utf-8")
-    user = tmp_path / "vids" / "outra.vtt"
-    user.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nolá\n", encoding="utf-8")
+    assert path4 is None and "changed since the skill wrote it" in warn and "corrected name" in path.read_text(encoding="utf-8")
+    user = tmp_path / "vids" / "other.vtt"
+    user.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhello\n", encoding="utf-8")
     assert T.read_note(user) is None and T.own_sidecar(user, vdir) is None
 
 
@@ -331,11 +337,11 @@ def test_sidecar_stays_ours_after_gc_removes_the_cache(tmp_path):
     """--gc removes the video's cache folder, transcript-export.json with it: the NOTE's own hash still says
     the skill wrote the subtitles and nobody edited them, so another model still replaces them; an edit, to a
     cue, to the header or to the NOTE's settings, still makes them the person's."""
-    video, vdir = tmp_path / "aula.mp4", tmp_path / "cache"
+    video, vdir = tmp_path / "lesson.mp4", tmp_path / "cache"
     vdir.mkdir()
     video.write_bytes(b"v")
-    cues = T.build_cues({"language": "pt", "segments": SEGMENTS}, TURNS, "pyannote")
-    path, warn = T.export_sidecar(T.render_vtt(cues, "pt", META), video, vdir)
+    cues = T.build_cues({"language": "en", "segments": SEGMENTS}, TURNS, "pyannote")
+    path, warn = T.export_sidecar(T.render_vtt(cues, "en", META), video, vdir)
     assert warn is None
     shutil.rmtree(vdir)                                                         # what cache.gc_cache does
     own = T.own_sidecar(path, vdir)
@@ -343,11 +349,11 @@ def test_sidecar_stays_ours_after_gc_removes_the_cache(tmp_path):
     p = plan(tmp_path, {"whisper_model": "large-v3"}, vtt=path, own=own)
     assert (p["state"], p["replace"], p["model"]) == ("pending", True, "large-v3")
     assert plan(tmp_path, vtt=path, own=own)["state"] == "file"                 # unchanged: reused (and copied)
-    new = T.render_vtt(cues, "pt", {**META, "model": "large-v3"})
+    new = T.render_vtt(cues, "en", {**META, "model": "large-v3"})
     path2, warn = T.export_sidecar(new, video, vdir, replace=True)
     assert path2 == path and warn is None and T.own_sidecar(path, vdir)["model"] == "large-v3"
     original = path.read_bytes()
-    for old, edit in (("Olá a todos.", "Olá a todas."), ("Language: pt", "Language: en"),
+    for old, edit in (("Hi, everyone, welcome.", "Hi, everyone, welcome!"), ("Language: en", "Language: fr"),
                       ('"speakers":"3"', '"speakers":"4"')):
         path.write_bytes(original.replace(old.encode("utf-8"), edit.encode("utf-8")))
         assert path.read_bytes() != original
@@ -361,10 +367,10 @@ def test_sidecar_in_a_folder_that_refuses_writes(tmp_path, monkeypatch):
     vdir.mkdir()
 
     def refuse(*a, **k):
-        raise PermissionError("somente leitura")
+        raise PermissionError("read-only")
     monkeypatch.setattr(T.os, "open", refuse)
     path, warn = T.export_sidecar("WEBVTT\n", video, vdir)
-    assert path is None and "could not write the subtitles next to the video" in warn and "somente leitura" in warn
+    assert path is None and "could not write the subtitles next to the video" in warn and "read-only" in warn
 
 
 class FullFolder:
@@ -411,15 +417,15 @@ class FullFile:
 def test_sidecar_ctrl_c_in_the_middle_of_the_write_leaves_nothing(tmp_path, video, monkeypatch):
     FullFolder(monkeypatch, video.parent, written=100, ctrl_c=True)
     with pytest.raises(KeyboardInterrupt):
-        T.export_sidecar(T.render_vtt([], "pt", META), video, tmp_path / "cache")
-    assert os.listdir(video.parent) == ["aula.mp4"]                          # no aula.vtt cut at 100 bytes
+        T.export_sidecar(T.render_vtt([], "en", META), video, tmp_path / "cache")
+    assert os.listdir(video.parent) == ["lesson.mp4"]                          # no lesson.vtt cut at 100 bytes
 
 
 # --- the plan -----------------------------------------------------------------------------------------------
 
 def plan(tmp_path, opts=None, status=None, vtt=None, candidates=None, own=None, vid="v1"):
-    return T.plan(video=tmp_path / "aula.mp4", video_dir=tmp_path / "cache", video_key="aula-1a2b3c4d", vid=vid,
-                  slug="aula", opts=opts or {}, status=status if status is not None else STATUS, vtt=vtt,
+    return T.plan(video=tmp_path / "lesson.mp4", video_dir=tmp_path / "cache", video_key="lesson-1a2b3c4d", vid=vid,
+                  slug="lesson", opts=opts or {}, status=status if status is not None else STATUS, vtt=vtt,
                   candidates=candidates, own=own)
 
 
@@ -427,7 +433,7 @@ def finish_asr(p):
     sdir = Path(p["sdir"])
     sdir.mkdir(parents=True, exist_ok=True)
     write_json(sdir / "asr.json", asr_doc(SEGMENTS))
-    cache.write_stage_json(sdir, T.STAGE, p["akey"], language="pt")
+    cache.write_stage_json(sdir, T.STAGE, p["akey"], language="en")
 
 
 def finish_diar(p, **fields):
@@ -479,14 +485,14 @@ def test_plan_failed_diarization_is_tried_again(tmp_path):
 
 
 def test_plan_choice_with_similar_subtitles(tmp_path):
-    p = plan(tmp_path, candidates=["C:/x/Reunião.vtt"])
-    assert p["state"] == "choice" and p["candidates"] == ["C:/x/Reunião.vtt"] and p["needs_speakers"] is True
-    told = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, candidates=["C:/x/Reunião.vtt"])
+    p = plan(tmp_path, candidates=["C:/x/Weekly meeting.vtt"])
+    assert p["state"] == "choice" and p["candidates"] == ["C:/x/Weekly meeting.vtt"] and p["needs_speakers"] is True
+    told = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, candidates=["C:/x/Weekly meeting.vtt"])
     assert told["state"] == "pending"                                          # the count given: transcribe
 
 
 def test_plan_with_subtitles_and_when_ours_are_redone(tmp_path):
-    vtt_path = tmp_path / "aula.vtt"
+    vtt_path = tmp_path / "lesson.vtt"
     assert plan(tmp_path, vtt=vtt_path, status={})["state"] == "file"          # a person's file: always used
     own = {**META, "speakers": "3", "model": "large-v3-turbo", "language_requested": "auto"}
     same = {"num_speakers": T.parse_num_speakers("3")}
@@ -505,7 +511,7 @@ def test_plan_with_subtitles_and_when_ours_are_redone(tmp_path):
 
 def test_plan_redoing_ours_keeps_the_model_and_language_they_were_made_with(tmp_path):
     # subtitles made with medium and a forced pt: another count, or a token added later, redoes only the speakers
-    vtt_path = tmp_path / "aula.vtt"
+    vtt_path = tmp_path / "lesson.vtt"
     first = plan(tmp_path, {"num_speakers": T.parse_num_speakers("3"), "whisper_model": "medium",
                             "audio_language": "pt"})
     finish_asr(first)
@@ -523,17 +529,17 @@ def test_plan_redoing_ours_keeps_the_model_and_language_they_were_made_with(tmp_
     auto = plan(tmp_path, {"audio_language": "auto"}, vtt=vtt_path, own=own)
     assert (auto["model"], auto["language"], auto["phase"]) == ("medium", "auto", "asr")
     odd = plan(tmp_path, {"num_speakers": T.parse_num_speakers("4")}, vtt=vtt_path,
-               own={**own, "model": "gigante", "language_requested": "??"})   # a NOTE that makes no sense
+               own={**own, "model": "giant", "language_requested": "??"})   # a NOTE that makes no sense
     assert (odd["model"], odd["language"]) == ("large-v3-turbo", "auto")
 
 
 def test_plan_redoing_ours_keeps_the_speaker_count_they_were_made_with(tmp_path):
     # only the model or the language changes: the count of the subtitles stays, with no question asked again
-    vtt_path = tmp_path / "aula.vtt"
+    vtt_path = tmp_path / "lesson.vtt"
     no_tok = {**STATUS, "token": False}
     single = {**META, "speakers": "1", "mode": "single", "diarized": True, "model": "large-v3-turbo",
               "language_requested": "auto"}
-    for opts in ({"audio_language": "en"}, {"whisper_model": "medium"}):
+    for opts in ({"audio_language": "fr"}, {"whisper_model": "medium"}):
         for status in (no_tok, STATUS):
             p = plan(tmp_path, opts, status=status, vtt=vtt_path, own=single)
             assert (p["replace"], p["phase"], p["speakers"], p["mode"]) == (True, "asr", "1", "single")
@@ -546,7 +552,7 @@ def test_plan_redoing_ours_keeps_the_speaker_count_they_were_made_with(tmp_path)
     told = plan(tmp_path, {"whisper_model": "medium", "num_speakers": T.parse_num_speakers("2")}, vtt=vtt_path,
                 own=three)
     assert told["speakers"] == "2"                                             # what the call gives wins
-    odd = plan(tmp_path, {"whisper_model": "medium"}, vtt=vtt_path, own={**three, "speakers": "muitos"})
+    odd = plan(tmp_path, {"whisper_model": "medium"}, vtt=vtt_path, own={**three, "speakers": "many"})
     assert (odd["speakers"], odd["needs_speakers"]) == ("auto", True)        # a NOTE that makes no sense: asked
     # the count given without a token, a token added later: only the speakers, with that count
     first = plan(tmp_path, {"num_speakers": T.parse_num_speakers("3")}, status=no_tok)
@@ -575,7 +581,7 @@ def test_view_and_estimate():
 class FakeDriver:
     """run_transcribe: writes asr.json and diar-<d8>.json as transcribe.py does, from ``diar`` and ``code``."""
 
-    def __init__(self, diar=None, code=0, log="carregando large-v3-turbo\nfeito\n", segments=None):
+    def __init__(self, diar=None, code=0, log="loading large-v3-turbo\ndone\n", segments=None):
         self.diar = diar if diar is not None else {"diarized": True, "turns": TURNS}
         self.code, self.log, self.calls = code, log, []
         self.segments = segments if segments is not None else SEGMENTS
@@ -598,7 +604,7 @@ class FakeDriver:
 
 @pytest.fixture
 def video(tmp_path):
-    v = tmp_path / "vids" / "aula.mp4"
+    v = tmp_path / "vids" / "lesson.mp4"
     v.parent.mkdir()
     v.write_bytes(b"video")
     return v
@@ -614,14 +620,14 @@ def make(tmp_path, video, monkeypatch, driver, p=None, **kw):
 def test_make_transcribes_writes_next_to_the_video_and_reuses(tmp_path, video, monkeypatch):
     drv = FakeDriver()
     res = make(tmp_path, video, monkeypatch, drv)
-    assert res["state"] == "made" and res["vtt"] == video.with_name("aula.vtt") and res["sidecar"].endswith("/vids/aula.vtt")
-    assert (res["language"], res["speakers_found"], res["diarized"], res["mode"], res["n_cues"]) == ("pt", 2, True, "pyannote", 4)
+    assert res["state"] == "made" and res["vtt"] == video.with_name("lesson.vtt") and res["sidecar"].endswith("/vids/lesson.vtt")
+    assert (res["language"], res["speakers_found"], res["diarized"], res["mode"], res["n_cues"]) == ("en", 2, True, "pyannote", 4)
     args = drv.calls[0]
     assert args[0] == str(video) and args[args.index("--speakers") + 1] == "2"
     assert args[args.index("--min-speakers") + 1] == "2" and args[args.index("--max-speakers") + 1] == "2"
     assert args[-1] == "--watch-stdin"
     sdir = Path(res["sdir"])
-    assert read_json(sdir / "stage.json")["status"] == "complete" and read_json(sdir / "stage.json")["language"] == "pt"
+    assert read_json(sdir / "stage.json")["status"] == "complete" and read_json(sdir / "stage.json")["language"] == "en"
     assert res["cache_vtt"].read_bytes() == res["vtt"].read_bytes()
     doc = vtt.parse_vtt_bytes(res["vtt"].read_bytes())
     assert doc["vtt"]["style"] == "whisperx" and len(doc["speakers"]) == 2
@@ -651,7 +657,7 @@ def test_make_retries_a_failed_diarization_when_the_count_is_given_again(tmp_pat
     assert (res["state"], res["diarized"], res["mode"]) == ("made", False, "none")
     assert any("the diarization failed (error: ProxyError" in w and "call again with num_speakers" in w
                for w in res["warnings"])
-    side, sdir = video.with_name("aula.vtt"), Path(res["sdir"])
+    side, sdir = video.with_name("lesson.vtt"), Path(res["sdir"])
     own = T.own_sidecar(side, tmp_path / "cache")
     asr_stage = (sdir / "stage.json").read_bytes()
     assert plan(tmp_path, vtt=side, own=own)["state"] == "file"               # no count: the subtitles as they are
@@ -664,7 +670,7 @@ def test_make_retries_a_failed_diarization_when_the_count_is_given_again(tmp_pat
     assert (res2["state"], res2["diarized"], res2["mode"], res2["speakers_found"]) == ("made", True, "pyannote", 2)
     assert not any("speakers not separated" in w for w in res2["warnings"])
     assert (sdir / "stage.json").read_bytes() == asr_stage                      # the speech was not redone
-    assert res2["sidecar"].endswith("/vids/aula.vtt") and len(vtt.parse_vtt_bytes(side.read_bytes())["speakers"]) == 2
+    assert res2["sidecar"].endswith("/vids/lesson.vtt") and len(vtt.parse_vtt_bytes(side.read_bytes())["speakers"]) == 2
 
 
 def test_make_another_language_keeps_the_single_speaker_without_a_token(tmp_path, video, monkeypatch):
@@ -672,15 +678,15 @@ def test_make_another_language_keeps_the_single_speaker_without_a_token(tmp_path
     no_tok = {**STATUS, "token": False}
     res = make(tmp_path, video, monkeypatch, FakeDriver(),
                p=plan(tmp_path, {"num_speakers": T.parse_num_speakers("1")}, status=no_tok))
-    side = video.with_name("aula.vtt")
+    side = video.with_name("lesson.vtt")
     own = T.own_sidecar(side, tmp_path / "cache")
     assert res["mode"] == "single" and own["speakers"] == "1"
-    p = plan(tmp_path, {"audio_language": "en"}, status=no_tok, vtt=side, own=own)
+    p = plan(tmp_path, {"audio_language": "fr"}, status=no_tok, vtt=side, own=own)
     res2 = make(tmp_path, video, monkeypatch, FakeDriver(), p=p)
     assert (res2["state"], res2["mode"]) == ("made", "single")
     assert not any("speakers not separated" in w for w in res2["warnings"])
     assert [s["name"] for s in vtt.parse_vtt_bytes(side.read_bytes())["speakers"]] == ["SPEAKER_00"]
-    assert (T.read_note(side)["speakers"], T.read_note(side)["language_requested"]) == ("1", "en")
+    assert (T.read_note(side)["speakers"], T.read_note(side)["language_requested"]) == ("1", "fr")
 
 
 def test_make_single_and_no_token(tmp_path, video, monkeypatch):
@@ -688,7 +694,7 @@ def test_make_single_and_no_token(tmp_path, video, monkeypatch):
     res = make(tmp_path, video, monkeypatch, drv, p=plan(tmp_path, {"num_speakers": T.parse_num_speakers("1")}))
     assert "--diar-out" not in drv.calls[0] and res["speakers_found"] == 1
     assert {s["name"] for s in vtt.parse_vtt_bytes(res["vtt"].read_bytes())["speakers"]} == {"SPEAKER_00"}
-    video.with_name("aula.vtt").unlink()
+    video.with_name("lesson.vtt").unlink()
     p = plan(tmp_path, status={**STATUS, "token": False})
     drv2 = FakeDriver()
     res = make(tmp_path, video, monkeypatch, drv2, p=p)
@@ -701,9 +707,9 @@ def test_make_single_and_no_token(tmp_path, video, monkeypatch):
 ])
 def test_make_driver_failures(tmp_path, video, monkeypatch, code, needle):
     with pytest.raises(T.TranscriptError) as exc:
-        make(tmp_path, video, monkeypatch, FakeDriver(code=code, log="linha 1\nModuleNotFoundError: No module named 'x'\n"))
+        make(tmp_path, video, monkeypatch, FakeDriver(code=code, log="line 1\nModuleNotFoundError: No module named 'x'\n"))
     assert needle in str(exc.value) and "No module named 'x'" in str(exc.value)
-    assert not video.with_name("aula.vtt").exists()
+    assert not video.with_name("lesson.vtt").exists()
 
 
 def test_make_video_without_audio(tmp_path, video, monkeypatch):
@@ -716,20 +722,20 @@ def test_make_video_without_audio(tmp_path, video, monkeypatch):
 @pytest.mark.parametrize("written", [0, 100])
 def test_make_on_a_full_disk_leaves_no_partial_subtitles(tmp_path, video, monkeypatch, written):
     # the video's drive fills up while the cache's has room: the run warns and uses the cache's subtitles, and
-    # leaves no empty or cut aula.vtt next to the video, which every later run would take for the person's file
+    # leaves no empty or cut lesson.vtt next to the video, which every later run would take for the person's file
     # (0 cues, or the end of the meeting missing) instead of the complete transcript in the cache
     full = FullFolder(monkeypatch, video.parent, written)
     res = make(tmp_path, video, monkeypatch, FakeDriver())
     assert res["state"] == "made" and res["sidecar"] is None and res["vtt"] == res["cache_vtt"] and res["n_cues"] == 4
     assert any("could not write the subtitles next to the video" in w and "No space left" in w for w in res["warnings"])
-    assert os.listdir(video.parent) == ["aula.mp4"] and not (tmp_path / "cache" / T.EXPORT_JSON).exists()
+    assert os.listdir(video.parent) == ["lesson.mp4"] and not (tmp_path / "cache" / T.EXPORT_JSON).exists()
     full.on = False                                                          # room again: the next analysis
     assert discover.find_vtt(video) is None
     p = plan(tmp_path)
     assert p["state"] == "cached"
     drv = FakeDriver()
     res2 = make(tmp_path, video, monkeypatch, drv, p=p)
-    assert drv.calls == [] and res2["sidecar"].endswith("/vids/aula.vtt") and res2["vtt"].read_bytes() == res["vtt"].read_bytes()
+    assert drv.calls == [] and res2["sidecar"].endswith("/vids/lesson.vtt") and res2["vtt"].read_bytes() == res["vtt"].read_bytes()
     assert T.own_sidecar(res2["vtt"], tmp_path / "cache")["speakers"] == "2"   # the skill's: replaceable later
 
 
@@ -737,7 +743,7 @@ def test_make_keeps_the_gc_away_while_it_transcribes(tmp_path, video, monkeypatc
     # hours on a CPU under .transcript.lock alone: a --gc run meanwhile, on a video last used 40 days ago (another
     # num_speakers now) or with --gc 0, leaves its checkpoints and its folder alone
     root = tmp_path / "home" / "cache"
-    vdir = root / "aula-1a2b3c4d"
+    vdir = root / "lesson-1a2b3c4d"
     vdir.mkdir(parents=True)
     cache.touch_last_used(vdir)
     old = time.time() - 40 * 86400
@@ -754,7 +760,7 @@ def test_make_keeps_the_gc_away_while_it_transcribes(tmp_path, video, monkeypatc
             return super().__call__(cmd, log_path, env)
 
     monkeypatch.setitem(cache.STAGE_OVERRIDES, "run_transcribe", GcMeanwhile())
-    p = T.plan(video=video, video_dir=vdir, video_key="aula-1a2b3c4d", vid="v1", slug="aula",
+    p = T.plan(video=video, video_dir=vdir, video_key="lesson-1a2b3c4d", vid="v1", slug="lesson",
                opts={"num_speakers": T.parse_num_speakers("2")}, status=STATUS)
     res = T.make(p=p, python="C:/env/python.exe", script="transcribe.py", video=video, video_dir=vdir, duration_s=10.0)
     assert res["state"] == "made" and res["n_cues"] == 4 and (Path(res["sdir"]) / "asr.json").is_file()
@@ -771,7 +777,7 @@ def test_make_does_not_publish_when_its_lock_was_taken(tmp_path, video, monkeypa
     class TakenMeanwhile(FakeDriver):
         def __call__(self, cmd, log_path, env=None):
             code = super().__call__(cmd, log_path, env)
-            write_json(lock, {"token": "outro", "pid": 4242, "host": "outra-maquina"})
+            write_json(lock, {"token": "other", "pid": 4242, "host": "other-machine"})
             return code
 
     with pytest.raises(cache.LockLost) as exc:
@@ -779,13 +785,13 @@ def test_make_does_not_publish_when_its_lock_was_taken(tmp_path, video, monkeypa
     assert "taken by another process" in str(exc.value)
     sdir = Path(plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")})["sdir"])
     assert (sdir / "asr.json").is_file() and not (sdir / "stage.json").exists() and not list(sdir.glob("*.vtt"))
-    assert os.listdir(video.parent) == ["aula.mp4"]
-    assert read_json(lock)["token"] == "outro"
+    assert os.listdir(video.parent) == ["lesson.mp4"]
+    assert read_json(lock)["token"] == "other"
 
 
 # --- our subtitles of another rendering revision ------------------------------------------------------------
 
-SAID = "Se a nota < 5 ou a nota > 9, avise o P&D."
+SAID = "If the grade is < 5 or the grade is > 9, tell R&D."
 
 
 def made_by_revision(rev, tmp_path, video, monkeypatch, driver=None, p=None):
@@ -797,10 +803,10 @@ def made_by_revision(rev, tmp_path, video, monkeypatch, driver=None, p=None):
         return make(tmp_path, video, earlier, driver or FakeDriver(), p=p)
 
 
-def plan_again(tmp_path, video, opts=None, status=None, video_key="aula-1a2b3c4d"):
+def plan_again(tmp_path, video, opts=None, status=None, video_key="lesson-1a2b3c4d"):
     """The plan of a later run, for the subtitles next to the video; no status, as in the usual repeat run."""
-    side, vdir = video.with_name("aula.vtt"), tmp_path / "cache"
-    return T.plan(video=video, video_dir=vdir, video_key=video_key, vid="v1", slug="aula", opts=opts or {},
+    side, vdir = video.with_name("lesson.vtt"), tmp_path / "cache"
+    return T.plan(video=video, video_dir=vdir, video_key=video_key, vid="v1", slug="lesson", opts=opts or {},
                   status=status, vtt=side, own=T.own_sidecar(side, vdir))
 
 
@@ -810,10 +816,10 @@ def test_our_subtitles_of_another_revision_are_rendered_again_from_the_cache(tmp
     them, with the settings of their NOTE, without the status of the environment and without the driver."""
     first = made_by_revision("r0", tmp_path, video, monkeypatch,
                              FakeDriver(segments=[{"start": 1.0, "end": 4.0, "text": SAID}]))
-    side, vdir = video.with_name("aula.vtt"), tmp_path / "cache"
+    side, vdir = video.with_name("lesson.vtt"), tmp_path / "cache"
     own = T.own_sidecar(side, vdir)
     assert first["state"] == "made" and (own["render"], own["speakers"]) == ("r0", "2")
-    assert [c["text"] for c in vtt.parse_vtt_bytes(side.read_bytes())["cues"]] == ["Se a nota 9, avise o P&D."]
+    assert [c["text"] for c in vtt.parse_vtt_bytes(side.read_bytes())["cues"]] == ["If the grade is 9, tell R&D."]
     assert T.needs_status(own, None, None, None) is False
     p = plan_again(tmp_path, video)
     assert (p["state"], p["replace"], p["speakers"], p["speakers_given"], p["mode"]) == ("cached", True, "2", False, "pyannote")
@@ -830,17 +836,17 @@ def test_our_subtitles_of_another_revision_are_rendered_again_from_the_cache(tmp
 
 def test_our_subtitles_of_another_revision_stay_when_the_cache_cannot_give_them_back(tmp_path, video, monkeypatch):
     first = made_by_revision("r0", tmp_path, video, monkeypatch)
-    side, vdir = video.with_name("aula.vtt"), tmp_path / "cache"
+    side, vdir = video.with_name("lesson.vtt"), tmp_path / "cache"
     old = side.read_bytes()
     assert plan_again(tmp_path, video)["state"] == "cached"
-    assert plan_again(tmp_path, video, video_key="aula-99999999")["state"] == "file"   # not this video's transcript
+    assert plan_again(tmp_path, video, video_key="lesson-99999999")["state"] == "file"   # not this video's transcript
     # a call with other settings redoes them as before; with the settings they have, only the rendering
     other = plan_again(tmp_path, video, {"num_speakers": T.parse_num_speakers("3")}, STATUS)
     assert (other["state"], other["phase"], other["replace"]) == ("pending", "diar", True)
     same = plan_again(tmp_path, video, {"num_speakers": T.parse_num_speakers("2")}, STATUS)
     assert (same["state"], same["replace"], same["speakers"], same["speakers_given"]) == ("cached", True, "2", False)
     # edited by the person: theirs, whatever the revision
-    side.write_bytes(old.replace("Tudo bem?".encode("utf-8"), "Tudo certo?".encode("utf-8")))
+    side.write_bytes(old.replace("All good?".encode("utf-8"), "All fine?".encode("utf-8")))
     assert side.read_bytes() != old and plan_again(tmp_path, video)["state"] == "file"
     side.write_bytes(old)
     # a damaged transcript in the cache must not cost subtitles that work
@@ -864,7 +870,7 @@ def test_rendering_again_keeps_how_the_speakers_came_out_and_runs_nothing(tmp_pa
     status = {**STATUS, "token": token}
     opts = {"num_speakers": T.parse_num_speakers("2")} if token else {}
     made_by_revision("r0", tmp_path, video, monkeypatch, FakeDriver(diar=diar), p=plan(tmp_path, opts, status=status))
-    side, vdir = video.with_name("aula.vtt"), tmp_path / "cache"
+    side, vdir = video.with_name("lesson.vtt"), tmp_path / "cache"
     own, old = T.own_sidecar(side, vdir), side.read_bytes()
     assert (own["render"], own["diarized"]) == ("r0", False)
     p = plan_again(tmp_path, video)
@@ -883,10 +889,34 @@ def test_rendering_again_keeps_how_the_speakers_came_out_and_runs_nothing(tmp_pa
 
 
 def test_driver_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("PYTHONPATH", "C:/vazamento")
+    from va import ffmpeg_io
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    monkeypatch.setenv("PYTHONPATH", "C:/leak")
     ff = tmp_path / "ff" / "ffmpeg.exe"
+    ff.parent.mkdir()
+    ff.write_bytes(b"")                                                        # find_tool takes a file that exists
     monkeypatch.setenv("VA_FFMPEG", str(ff))
     env = T.driver_env("C:/env/nltk_data")
     assert "PYTHONPATH" not in env and env["NLTK_DATA"] == "C:/env/nltk_data" and env["PYTHONIOENCODING"] == "utf-8"
     assert env["PATH"].split(os.pathsep)[0] == str(ff.parent)                 # the same ffmpeg as the skill's
     assert env["MPLBACKEND"] == "Agg" and env["CUDA_CACHE_MAXSIZE"]
+
+
+def test_driver_env_finds_homebrew_off_path(monkeypatch, tmp_path):
+    """A Mac whose Claude Code never ran ``brew shellenv`` (simulated): the skill finds ffmpeg in Homebrew's bin
+    folder, and WhisperX, which runs ``ffmpeg`` by name, gets that folder first on its PATH."""
+    from va import environment, ffmpeg_io
+    brew = tmp_path / "usr-local-bin"
+    brew.mkdir()
+    (brew / "ffmpeg").write_bytes(b"")
+    os.chmod(brew / "ffmpeg", 0o755)
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    monkeypatch.setattr(environment, "BREW_BIN_DIRS", (str(tmp_path / "opt-homebrew-bin"), str(brew)))
+    monkeypatch.setattr(environment.sys, "platform", "darwin")
+    monkeypatch.setattr(ffmpeg_io.shutil, "which", lambda name: None)         # not on PATH
+    monkeypatch.delenv("VA_FFMPEG", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    assert T.driver_env(None)["PATH"].split(os.pathsep) == [str(brew), "/usr/bin"]
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    monkeypatch.setattr(environment, "BREW_BIN_DIRS", ())                     # no ffmpeg anywhere
+    assert T.driver_env(None)["PATH"] == "/usr/bin"                            # the PATH as it is

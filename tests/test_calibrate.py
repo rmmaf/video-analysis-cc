@@ -61,8 +61,8 @@ def sweep(monkeypatch, tmp_path):
 def test_cache_stream_is_kept_per_file_not_per_name(sweep, tmp_path):
     """Two files with the same name in different folders are two videos. The stream was kept under the slug
     of the name alone, so the sweep of the second one replayed the first one's stream and reported its frames."""
-    one = slides(tmp_path / "turma a" / "aula.mp4")                      # a single screen: 1 frame
-    four = slides(tmp_path / "turma b" / "aula.mp4", 5, 10, 15)          # the screen changes 3 times: 4 frames
+    one = slides(tmp_path / "class a" / "lesson.mp4")                    # a single screen: 1 frame
+    four = slides(tmp_path / "class b" / "lesson.mp4", 5, 10, 15)        # the screen changes 3 times: 4 frames
     assert (sweep(one), sweep(four)) == (1, 4)                           # decoded on each sweep: the reference
     assert (sweep(one, "--cache-stream"), sweep(four, "--cache-stream")) == (1, 4)
     assert len(list(sweep.cache.glob("*.npy"))) == 2
@@ -73,8 +73,8 @@ def test_cache_stream_is_kept_per_file_not_per_name(sweep, tmp_path):
 def test_cache_stream_tells_long_names_apart_and_sees_a_changed_file(sweep, tmp_path):
     """The slug is cut at 24 characters: two long names that begin alike have the same one. And a file written
     again under its name is another video: the stream of the old bytes is not replayed."""
-    monday = slides(tmp_path / "aula de teste com um nome bem comprido, turma de segunda.mp4")
-    wednesday = slides(tmp_path / "aula de teste com um nome bem comprido, turma de quarta.mp4", 4, 8, 12, 16)
+    monday = slides(tmp_path / "a test lesson with a very long name, monday group.mp4")
+    wednesday = slides(tmp_path / "a test lesson with a very long name, wednesday group.mp4", 4, 8, 12, 16)
     assert slugify(monday.stem) == slugify(wednesday.stem)
     assert (sweep(monday, "--cache-stream"), sweep(wednesday, "--cache-stream")) == (1, 5)
     slides(monday, 6, 12)                                               # edited: another size, another time

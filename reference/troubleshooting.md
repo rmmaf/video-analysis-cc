@@ -2,9 +2,20 @@
 
 `prepare.py` writes its progress to `<home>/logs/` (`<home>` is the central folder, `~/video-analysis` by
 default; its concrete path is the `home` of the `prepare.py` JSON) and its state to
-`runs/<run_id>/status.json`. Its errors come out as `{"ok": false, "error": {"code", "detail"}}`, with exit
-code `2` (input), `3` (environment), `4` (a video failed), `130` (interrupted) or `1` (internal error);
-the table of the `error.code` values is in [`contracts.md`](contracts.md), section 2. An error in the
+`runs/<run_id>/status.json`. Its errors come out as `{"ok": false, "error": {"code", "detail"}}`, with one
+of the exit codes below; the table of the `error.code` values is in [`contracts.md`](contracts.md),
+section 2.
+
+| exit code | meaning |
+|---|---|
+| `0` | ok, sometimes with warnings |
+| `2` | input: video not found, subtitles not found without the transcription environment, invalid request or option, run too large, a resume of a run of version 1.x |
+| `3` | environment: ffmpeg, ffprobe, Python, numpy or Pillow missing or older than the minimums, or a transcription environment that does not work; run `/video-analysis setup` |
+| `4` | a video failed; the others go on |
+| `130` | interrupted; what was completed stays in the cache |
+| `1` | internal error; the traceback goes to `logs/` |
+
+An error in the
 prepare renames the request file to `<name>.error.md` (`request-<…>.error.md`; `--estimate` does not touch
 it). The exception is an error found before any video is looked at, in the request itself, in an option,
 in the command or in the central folder: the request was not consumed and stays where it was. The commands
@@ -21,24 +32,24 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   when a similar `.vtt` is in the folder and nobody chose yet ("Local transcription", below). The `detail`
   lists the candidates in the folder (names that are a prefix of the video name or similar to it) and
   suggests a `Rename-Item` on Windows, or an `mv -n` on macOS and Linux. Nothing is renamed on its own.
-- **Teams pattern:** the recording comes out as `<Meeting>-YYYYMMDD_HHMMSS-Gravação de Reunião.mp4` (or
-  `…-Meeting Recording.mp4`), and the downloaded transcript as `<Meeting>.vtt`. Example, in PowerShell:
+- **Teams pattern:** the recording comes out as `<Meeting>-YYYYMMDD_HHMMSS-Meeting Recording.mp4` (the
+  suffix in the language of Teams: in Portuguese, `Gravação de Reunião`), and the downloaded transcript as
+  `<Meeting>.vtt`. Example, in PowerShell:
 
   ```powershell
-  Rename-Item -LiteralPath 'C:\…\Indicador KPI.vtt' -NewName 'Indicador KPI-20260415_101233-Gravação de Reunião.vtt'
+  Rename-Item -LiteralPath 'C:\…\KPI review.vtt' -NewName 'KPI review-20260415_101233-Meeting Recording.vtt'
   ```
 
   And in a macOS or Linux terminal:
 
   ```bash
-  mv -n '/Users/<user>/…/Indicador KPI.vtt' '/Users/<user>/…/Indicador KPI-20260415_101233-Gravação de Reunião.vtt'
+  mv -n '/Users/<user>/…/KPI review.vtt' '/Users/<user>/…/KPI review-20260415_101233-Meeting Recording.vtt'
   ```
 
-- **What to do:** show the candidates and the suggested command (also in `missing_vtt`). Rename only after
-  the user's "yes" (the answer `Usar a legenda existente` of the form in step 4 of `SKILL.md` is one), or let
-  the user run it. Then repeat: if the error came from
-  the prepare, write the request again (the previous one became `<name>.error.md`); if it came from
-  `--estimate`, the request file is still there.
+- **What to do:** show the candidates and the suggested command (also in `missing_vtt`). Rename only after the
+  user's "yes" (the answer `Use the existing subtitles` of the form in step 4 of `SKILL.md` is one), or let
+  the user run it. Then repeat: if the error came from the prepare, write the request again (the previous one
+  became `<name>.error.md`); if it came from `--estimate`, the request file is still there.
   - Rename the `.vtt`, not the video: a renamed video gets another cache key and is extracted again.
   - In PowerShell, use `-LiteralPath`: with `-Path`, brackets in the name (`[KPI] …`) become wildcards.
   - In PowerShell, `’` and `‘` also close a single-quoted string: inside it, double them (`’’`).
@@ -85,12 +96,13 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   or `invalid_usage` (command options that do not go together, or `--resume does not accept …`: an option
   a resume would ignore, such as `--language` or `--range`). The `detail` says which. A `detail` that ends
   with `write the request in the order '# videos', '# options', '# objective'` comes from a request with
-  the objective before `# options` and a line of the objective that looks like a heading (`# Opções`).
-- **What to do:** fix it and write the request again, in the format of [`contracts.md`](contracts.md),
-  section 1: the objective last, never edited. An error found in the request itself did not consume it:
-  the request file is still there, so read it before the Write. For a refused resume, run it again without
-  that option (it changed nothing); another language or range is a new analysis. An `invalid_usage` that
-  starts with `--skill:` is the next entry.
+  the objective before `# options` and a line of the objective that looks like a heading (`# Options`).
+- **What to do:** fix it and write the request again, in the format of [`contracts.md`](contracts.md), section
+  1: the objective last, never edited. The names are the English ones only: a Portuguese option, key or
+  section of version 1.x is an unknown one now. An error found in the request itself did not consume it: the
+  request file is still there, so read it before the Write. For a refused resume, run it again without that
+  option (it changed nothing); another language or range is a new analysis. An `invalid_usage` that starts
+  with `--skill:` is the next entry.
 
 ### `--skill: … is not accepted`, or `--skill: --request takes only …` (exit code 2)
 
@@ -226,8 +238,7 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   `run_too_large` and the Workflow refuses (its cap is 1000); `--ignore-agent-limit` only makes the prepare
   accept it. Split into smaller runs, use `--range` on what matters, or `--max-batches` to test the
   objective first; with `--curation batches`, running without it cuts the count almost in half. On resume,
-  only `--max-batches` and `--curation plan` change the count: without `--curation`, the run's applies (a
-  run older than the option comes back with `batches`).
+  only `--max-batches` and `--curation plan` change the count: without `--curation`, the run's applies.
 
 ## Setup (`check_environment.py`)
 
@@ -300,7 +311,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** on Apple silicon, Homebrew installs in `/opt/homebrew/bin` and puts that folder on the PATH
   through the shell profile (`~/.zprofile`). Claude Code opened before that line existed, or opened from
   the Dock without reading the profile, has a shorter PATH. The skill finds ffmpeg, ffprobe and uv in
-  Homebrew's folders by itself, but `python3` always comes from the PATH. (On Intel, Homebrew's
+  Homebrew's folders by itself, and puts that ffmpeg first on the transcription's PATH, but `python3` always
+  comes from the PATH. (On Intel, Homebrew's
   `/usr/local/bin` is already ahead of `/usr/bin`.)
 - **What to do:** check that `~/.zprofile` has the line the Homebrew installer printed
   (`eval "$(/opt/homebrew/bin/brew shellenv)"`), then close and reopen Claude Code.
@@ -481,12 +493,12 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 
 - **Cause:** a call that starts in another language, or little speech; the warning `language detected with
   low confidence` comes with it when the probability was below 0.6.
-- **What to do:** a new run with `audio_language: pt` (or the right code): the video is transcribed again.
+- **What to do:** a new run with `audio_language: en` (or the right code): the video is transcribed again.
 
 ### To transcribe a video again from scratch
 
-- Delete the `.vtt` next to the video, only if the skill made it (its `NOTE` starts with `Legenda gerada
-  automaticamente pela skill video-analysis`), and the folders `cache/<slug>-<fp8>/transcript-*`: the
+- Delete the `.vtt` next to the video, only if the skill made it (its `NOTE` has a line that starts with
+  `video-analysis: {`), and the folders `cache/<slug>-<fp8>/transcript-*`: the
   next analysis transcribes it again. Another `whisper_model` or `audio_language` does the same without
   deleting anything. A `.vtt` the person wrote or edited is never replaced: on one the skill made, the
   warning `… was made by the skill but changed since: kept as it is` says so; delete or rename it.
@@ -555,7 +567,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 ### `invalid workflow_args (…)`
 
 - **Cause:** the args were edited or passed as a string, or the workflow saved in
-  `~/.claude/workflows/` is from an earlier version of the skill.
+  `~/.claude/workflows/` is from an earlier version of the skill: after an update from 1.x to 2.0, the old
+  workflow refuses the new args with `invalid workflow_args (schema_version)`.
 - **What to do:** pass `workflow_args` as a JSON object, exactly as `prepare.py` printed it. If the JSON
   was lost, `--resume <run_id>` prints it again. If the args were right and the verifier flags the
   workflow as `different` (`prepare.py`, with `env.workflow_current: false`), run the setup (step 4) and,
@@ -566,17 +579,17 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Symptom:** an agent's Write fails with "Subagents should return findings as text, not write report
   files. Include this content in your final response instead.", and the final report or the combined one
   does not show up (`final report failed twice`, `synthesis failed twice`).
-- **Cause:** Claude Code blocks subagents from writing files named exactly `report.md`, `summary.md` or
-  `findings.md`; other names, such as `relatorio.md`, go through. That is why the final report is
-  `relatorio.md`, and both roles forbid those three names and require writing exactly to the path in the
-  call. With the skill up to date, it only shows up in a run launched with an old copy of the workflow or
-  of the roles.
+- **Cause:** Claude Code blocks subagents from writing files named `report.md`, `summary.md`,
+  `findings.md` or `analysis.md`, or a name that ends in them; other names, such as `final.md`, go through.
+  That is why the final report is `final.md`, and both roles forbid those names and require writing
+  exactly to the path in the call. With the skill up to date, it only shows up with an old copy of the
+  workflow or of the roles.
 - **What to do:** `/video-analysis setup` (`--install-agents` renews the roles in `~/.claude/agents/`
   and the saved workflow) and `/video-analysis resume`: the finished batches are not redone, only what is
-  missing runs, and a `report.md` from an old run counts as a finished report. In the setup conversation,
-  launch `resume` without the name (next section).
+  missing runs. In the setup conversation, launch `resume` without the name (next section). A run made by
+  version 1.x cannot be resumed: start a new analysis ("`resume` fails with `run_too_old`", below).
 
-### The Workflow runs the old version (it tries to write `report.md`, or the return carries `output_tokens`)
+### The Workflow runs the old version (`invalid workflow_args (schema_version)` right after an update)
 
 - **Cause:** the workflow saved in `~/.claude/workflows/` changed while this session was open, usually
   through the setup's `--install-agents` (the verifier warns about it). The Workflow tool keeps in
@@ -635,13 +648,6 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **What to do:** `/video-analysis resume`: it analyses only the batches without a report. If the second
   attempts were many, find the cause first (`Batch partial or failed`, above), or split the run.
 
-### "coverage of batches … unknown" warning
-
-- **Cause:** the run was made before the analysts ended each report with a coverage line, so the resume
-  counts its existing reports as done without knowing whether each one saw every image.
-- **What to do:** nothing, if the final report reads well. A batch that matters and may have gaps: start a
-  run with `--range` covering it; the cache is reused.
-
 ### `inline` mode more expensive than expected
 
 - **Cause:** each inline agent loads the default subagent prompt, the session's tool list and the
@@ -656,7 +662,7 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 
 ### `resume` does nothing
 
-- **Cause:** the run is already complete, with `relatorio.md` in every video.
+- **Cause:** the run is already complete, with `final.md` in every video.
 - **What to do:** for another question about the same video, a new run; the cache is reused.
 
 ### `resume` fails with `run_not_found` or `inconsistent_run` (exit code 2)
@@ -666,10 +672,18 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **What to do:** check the id with the user (the runs are in `<home>/runs/`); a
   run without `run.json` cannot be resumed: run the analysis again, and the cache is reused.
 
+### `resume` fails with `run_too_old` (exit code 2)
+
+- **Cause:** the run was made by version 1.x of the skill (its `run.json` has a `schema` other than
+  `va.run/2`). Version 2.0 renamed the files of a run and the vocabulary of the agents, and does not read
+  the runs of 1.x. The resume stopped before changing anything.
+- **What to do:** start a new analysis of the same videos, with the same objective: the frames and the
+  transcription come from the cache, so only the agents run again. The old run folder stays as it was.
+
 ### `resume` fails with "the subtitles changed since the run" (`video_failed`)
 
 - **Cause:** the cache was deleted (`--gc`) and the `.vtt` next to the video is no longer the one the run
   used (edited, or replaced by a later run with another `num_speakers`, model or language), with no
-  `legenda.vtt` of the run holding the old bytes. Rebuilding would mix the reports already written with
+  `subtitles.vtt` of the run holding the old bytes. Rebuilding would mix the reports already written with
   other speech or speakers.
 - **What to do:** a new run with the subtitles as they are now; the frames come from the cache.

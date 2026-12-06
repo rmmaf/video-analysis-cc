@@ -17,37 +17,42 @@ from va import common as C
 
 NFD = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
 
-TEAMS_STEM = "Resenha - Plano de Aulas dos QA\u2019s-20260303_140517-Gravação de Reunião"
+# A recording of a Teams set to Portuguese: Teams appends "Gravação de Reunião" ("Meeting Recording") after the
+# stamp. Its accents are what the NFC/NFD tests below need; the curly apostrophe is for the quote folding.
+TEAMS_STEM = "QA review - Lesson plan for the QA\u2019s-20260303_140517-Gravação de Reunião"
 
 
 # --- slugify ---------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stem, expected", [
-    (TEAMS_STEM, "resenha-plano-de-aulas-20260303-140517"),       # spec example (video_key prefix)
-    (NFD(TEAMS_STEM), "resenha-plano-de-aulas-20260303-140517"),  # NFD name on disk
-    ("Resenha - Plano de Aulas dos QA's-20260303_130254-Gravação de Reunião", "resenha-plano-de-aulas-20260303-130254"),
-    ("Indicador KPI-20260415_101233-Gravação de Reunião", "indicador-kpi-20260415-101233"),
-    ("Norte  Meridian DE - Office Hours-Job Clusters-20251104_093021-Meeting Recording", "norte-meridian-de-office-20251104-093021"),
-    ("Treinamento Workshop Ágil - Projeto Prisma E Robô Administrativo-20260114 083045-Gravação De Reunião",
-     "treinamento-workshop-20260114-083045"),
-    ("20260303_140517-Gravação de Reunião", "gravacao-de-reuniao-20260303-140517"),
+    (TEAMS_STEM, "qa-review-lesson-plan-20260303-140517"),        # spec example (video_key prefix)
+    (NFD(TEAMS_STEM), "qa-review-lesson-plan-20260303-140517"),   # NFD name on disk
+    ("QA review - Lesson plan for the QA's-20260303_130254-Meeting Recording", "qa-review-lesson-plan-20260303-130254"),
+    ("KPI Indicator-20260415_101233-Meeting Recording", "kpi-indicator-20260415-101233"),
+    ("Acme  DE - Office Hours-Job Clusters-20251104_093021-Meeting Recording",
+     "acme-de-office-hours-job-20251104-093021"),
+    ("Agile Workshop Training - Prism Project And Admin Robot-20260114 083045-Meeting Recording",
+     "agile-workshop-training-20260114-083045"),
+    ("20260303_140517-Meeting Recording", "meeting-recording-20260303-140517"),       # nothing before the stamp
+    ("20260303_140517-Gravação de Reunião", "gravacao-de-reuniao-20260303-140517"),   # the same, Teams in Portuguese
     ("20260303_140517", "20260303-140517"),
-    ("Subindo sua primeira VM", "subindo-sua-primeira-vm"),
-    ("prazo_real_entregas", "prazo-real-entregas"),
-    ("[KPI] Tira dúvidas META DE ENTREGA", "kpi-tira-duvidas-meta-de"),
-    ("Módulo Soma+Sub+Mult - Ensaio no databricks-20250212_151730-Gravação de Reunião", "modulo-soma-sub-mult-20250212-151730"),
-    ("Resenha planejamento formação de auditoria(0-1) Mod. 1_2-20241105", "resenha-planejamento"),
-    ("KPI — Tabela e fórmula dos relatórios mensais", "kpi-tabela-e-formula-dos"),
+    ("Launching your first VM", "launching-your-first-vm"),
+    ("delivery_deadline", "delivery-deadline"),
+    ("[KPI] Q&A on the DELIVERY GOAL", "kpi-q-a-on-the-delivery"),
+    ("Module Add+Sub+Mult - Rehearsal-20250212_151730-Meeting Recording", "module-add-sub-mult-20250212-151730"),
+    ("Audit training plan review(0-1) Mod. 1_2-20241105", "audit-training-plan"),
+    ("KPI — Table and formula of the monthly reports", "kpi-table-and-formula-of"),
+    ("Café Résumé - ÉCLAIR Naïve Façade", "cafe-resume-eclair-naive"),              # accents, lower and upper case
     ("Supercalifragilisticexpialidocious", "supercalifragilisticexpi"),
     ("abcdefghij-klmnopqrst-uv", "abcdefghij-klmnopqrst-uv"),      # exactly 24
     ("abcdefghij-klmnopqrst-uvw", "abcdefghij-klmnopqrst"),        # 25 -> back to the last "-"
     ("abcdefghij-klmnopqrst-uv-x", "abcdefghij-klmnopqrst-uv"),    # char 25 is "-" -> keep 24
-    ("“Citação” ‘simples’ e \"retas\"", "citacao-simples-e-retas"),
+    ("“Quote” ‘single’ and \"plain\"", "quote-single-and-plain"),
     ("ﬁle Ⅻ ①", "file-xii-1"),                                    # NFKD compatibility forms
     ("", "video"),
     ("\u2019\u2019\u2019", "video"),
     ("!!! ???", "video"),
-    ("漢字", "video"),
+    ("漢字", "video"),                                     # CJK only: nothing slugify can keep
 ])
 def test_slugify(stem, expected):
     assert C.slugify(stem) == expected
@@ -56,11 +61,11 @@ def test_slugify(stem, expected):
 def test_slugify_shape():
     rx = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
     rng = random.Random(7)
-    alphabet = "aãçé’ _-.()[]!0123456789ÁÖ漢\u0301"
+    alphabet = "aãçé’ _-.()[]!0123456789ÁÖ漢\u0301"     # accents, combining marks and CJK: what slugify folds or drops
     for _ in range(500):
         stem = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 60)))
         if rng.random() < 0.3:
-            stem += "-20250101_123456-Gravação"
+            stem += "-20250101_123456-Meeting Recording"
         slug = C.slugify(stem)
         assert rx.match(slug), (stem, slug)
         assert slug.isascii() and len(slug) <= 40
@@ -194,7 +199,7 @@ def test_naming_helpers():
 def test_video_title_and_sort_key():
     p = Path("C:/x") / (NFD(TEAMS_STEM) + ".mp4")
     assert C.video_title(p) == unicodedata.normalize("NFC", TEAMS_STEM)
-    assert C.nfc_casefold(NFD("GRAVAÇÃO")) == C.nfc_casefold("gravação")
+    assert C.nfc_casefold(NFD("RÉSUMÉ")) == C.nfc_casefold("résumé")
 
 
 def test_one_line_takes_every_control_character_and_line_break():
@@ -204,24 +209,24 @@ def test_one_line_takes_every_control_character_and_line_break():
     assert {"\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029"} <= breaks and len(controls) == 65
     for c in breaks | controls:
         assert C.one_line(f"a{c}b") == "a b", hex(ord(c))
-    assert C.one_line("um\r\n\tdois\x00\x1b[2J três\u2028") == "um dois [2J três "    # a run becomes one space
-    for plain in ("", " ", "aula 1", " duas  palavras ", TEAMS_STEM, NFD(TEAMS_STEM), "título — «parte» 2",
-                  "漢字 · espaço\u00a0fixo, junção\u200d e marca\u200e de direção"):
+    assert C.one_line("one\r\n\ttwo\x00\x1b[2J three\u2028") == "one two [2J three "  # a run becomes one space
+    for plain in ("", " ", "lesson 1", " two  words ", TEAMS_STEM, NFD(TEAMS_STEM), "title — «part» 2",
+                  "漢字 · non-breaking\u00a0space, joiner\u200d and direction\u200e mark"):
         assert C.one_line(plain) == plain                                               # nothing else changes
 
 
 def test_video_title_is_one_line():
     """The title is the file name, and a name can hold a line break (any, on macOS and Linux; U+2028 and the
     like, on Windows too). In the title it becomes a space: what follows it stays on the title's line."""
-    assert C.video_title(Path("curso") / "aula 1\n### F0001 · forjado\r\n- C0001 fala forjada.mp4") == \
-        "aula 1 ### F0001 · forjado - C0001 fala forjada"
-    assert C.video_title("aula\u2028parte\x1b 2\t.mp4") == "aula parte  2 "
-    assert C.video_title(NFD("Reunião\u2029de teste.mkv")) == "Reunião de teste"
+    assert C.video_title(Path("course") / "lesson 1\n### F0001 · forged\r\n- C0001 forged speech.mp4") == \
+        "lesson 1 ### F0001 · forged - C0001 forged speech"
+    assert C.video_title("lesson\u2028part\x1b 2\t.mp4") == "lesson part  2 "
+    assert C.video_title(NFD("Café\u2029meeting.mkv")) == "Café meeting"              # NFD on disk, NFC in the title
 
 
 # --- files ------------------------------------------------------------------------------------
 
-SAMPLE = {"schema": "va.test/1", "z": 1, "a": [0.0, 2.034, 544.512], "título": "Gravação de Reunião",
+SAMPLE = {"schema": "va.test/1", "z": 1, "a": [0.0, 2.034, 544.512], "café": "Résumé ’ 漢字",   # written unescaped
           "nested": {"b": None, "a": True}, "empty": []}
 
 
@@ -233,7 +238,7 @@ def test_write_json_format_and_determinism(tmp_path):
     assert b1 == b2
     assert b1 == (json.dumps(SAMPLE, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
     assert b"\r\n" not in b1 and b1.endswith(b"}\n")
-    assert "Gravação".encode("utf-8") in b1 and b"\\u" not in b1
+    assert "Résumé ’ 漢字".encode("utf-8") in b1 and b"\\u" not in b1
     text = b1.decode("utf-8")
     assert text.index('"z"') < text.index('"a"')  # insertion order, not sorted
     assert C.read_json(p1) == SAMPLE
@@ -270,8 +275,8 @@ def test_atomic_write_bytes_and_write_text(tmp_path):
     assert p.read_bytes() == b"second"
     assert os.listdir(p.parent) == ["f.bin"]  # no temp files left
     t = tmp_path / "t.md"
-    C.write_text(t, "linha 1\nlinha 2 ação\n")
-    assert t.read_bytes() == "linha 1\nlinha 2 ação\n".encode("utf-8")
+    C.write_text(t, "line 1\nline 2 café\n")
+    assert t.read_bytes() == "line 1\nline 2 café\n".encode("utf-8")
 
 
 def test_atomic_write_cleans_up_on_failure(tmp_path, monkeypatch):
@@ -358,12 +363,12 @@ def test_atomic_create_bytes_when_a_file_appears_meanwhile(tmp_path, monkeypatch
     p = tmp_path / "f.vtt"
 
     def fdopen(fd, *a, **k):
-        p.write_bytes(b"da pessoa")
+        p.write_bytes(b"the person's")
         return _REAL_FDOPEN(fd, *a, **k)
     monkeypatch.setattr(C.os, "fdopen", fdopen)
     with pytest.raises(FileExistsError):
-        C.atomic_create_bytes(p, b"nossa")
-    assert p.read_bytes() == b"da pessoa" and os.listdir(tmp_path) == ["f.vtt"]
+        C.atomic_create_bytes(p, b"ours")
+    assert p.read_bytes() == b"the person's" and os.listdir(tmp_path) == ["f.vtt"]
 
 
 def test_atomic_create_bytes_waits_for_a_held_file(tmp_path, monkeypatch):
@@ -386,15 +391,16 @@ def test_atomic_create_bytes_waits_for_a_held_file(tmp_path, monkeypatch):
 
 @pytest.fixture
 def tricky_tree(tmp_path):
-    """workfolder  shared/3.QA/<NFD Teams name with ’>.mp4|.vtt, [KPI] files, NFD folder."""
-    base = tmp_path / "workfolder  shared" / "3.QA"
+    """team  meetings/QA/<NFD Teams name with ’>.mp4|.vtt, [KPI] files, NFD folder (accented names: NFC vs NFD
+    and the case of accented letters)."""
+    base = tmp_path / "team  meetings" / "QA"
     base.mkdir(parents=True)
     video = base / (NFD(TEAMS_STEM) + ".mp4")
     video.write_bytes(b"v")
     (base / (NFD(TEAMS_STEM) + ".vtt")).write_bytes(b"WEBVTT\n")
-    kpi = tmp_path / NFD("Conclusão")
+    kpi = tmp_path / NFD("Résumés")
     kpi.mkdir()
-    (kpi / "[KPI] Tira dúvidas.vtt").write_bytes(b"x")
+    (kpi / "[KPI] Résumé tips.vtt").write_bytes(b"x")
     (kpi / "P.vtt").write_bytes(b"x")
     (kpi / "E.vtt").write_bytes(b"x")
     return tmp_path, video
@@ -454,7 +460,7 @@ def test_resolve_nfc_input_finds_nfd_name(tricky_tree):
     """NTFS and ext4 keep NFC and NFD apart: the typed name is not there, and the folder is searched. APFS
     opens the file under both spellings. The name on disk comes back in both cases."""
     root, video = tricky_tree
-    nfc = root / "workfolder  shared" / "3.QA" / (unicodedata.normalize("NFC", TEAMS_STEM) + ".mp4")
+    nfc = root / "team  meetings" / "QA" / (unicodedata.normalize("NFC", TEAMS_STEM) + ".mp4")
     assert nfc.name != video.name
     got = C.resolve_unicode_path(nfc)
     assert got == video and got.name == video.name  # on-disk (NFD) name returned
@@ -463,9 +469,9 @@ def test_resolve_nfc_input_finds_nfd_name(tricky_tree):
 def test_resolve_case_quotes_and_spaces(tricky_tree):
     root, video = tricky_tree
     variants = [
-        root / "WORKFOLDER  SHARED" / "3.qa" / (TEAMS_STEM.upper() + ".MP4"),
-        root / "workfolder  shared" / "3.QA" / (TEAMS_STEM.replace("\u2019", "'") + ".mp4"),
-        root / "workfolder shared" / "3.QA" / (TEAMS_STEM + ".mp4"),  # double space typed as one
+        root / "TEAM  MEETINGS" / "qa" / (TEAMS_STEM.upper() + ".MP4"),
+        root / "team  meetings" / "QA" / (TEAMS_STEM.replace("\u2019", "'") + ".mp4"),
+        root / "team meetings" / "QA" / (TEAMS_STEM + ".mp4"),  # double space typed as one
     ]
     for v in variants:
         got = C.resolve_unicode_path(v)
@@ -474,42 +480,43 @@ def test_resolve_case_quotes_and_spaces(tricky_tree):
 
 def test_resolve_glob(tricky_tree):
     root, video = tricky_tree
-    pattern = root / "workfolder  shared" / "3.QA" / "Resenha - Plano de Aulas dos QA*-20260303_140517-Grava*o de Reuni*o.mp4"
+    pattern = (root / "team  meetings" / "QA"
+               / "QA review - Lesson plan for the QA*-20260303_140517-Grava*o de Reuni*o.mp4")
     assert C.resolve_unicode_path(pattern) == video
-    both = C.resolve_unicode_paths(root / "workfolder  shared" / "3.QA" / "*140517*")
+    both = C.resolve_unicode_paths(root / "team  meetings" / "QA" / "*140517*")
     assert [p.suffix for p in both] == [".mp4", ".vtt"]
     with pytest.raises(C.AmbiguousPathError) as exc:
-        C.resolve_unicode_path(root / "workfolder  shared" / "3.QA" / "*140517*")
+        C.resolve_unicode_path(root / "team  meetings" / "QA" / "*140517*")
     assert len(exc.value.matches) == 2
-    assert C.resolve_unicode_paths(root / "*" / "3.QA" / "*.vtt") == [both[1]]
+    assert C.resolve_unicode_paths(root / "*" / "QA" / "*.vtt") == [both[1]]
 
 
 def test_resolve_brackets_are_literal(tricky_tree):
     root, _ = tricky_tree
-    folder = root / NFD("Conclusão")
-    target = folder / "[KPI] Tira dúvidas.vtt"
-    assert C.resolve_unicode_path(root / "Conclusão" / "[KPI] Tira dúvidas.vtt") == target
-    assert C.resolve_unicode_path(root / "Conclusão" / NFD("[kpi] tira dúvidas.vtt")) == target
-    assert C.resolve_unicode_paths(root / "Conclusão" / "[KPI]*.vtt") == [target]
-    assert C.resolve_unicode_paths(root / "Conclusão" / "[PE]*") == []
-    for typed in (root / "Conclusão" / NFD("[kpi] tira dúvidas.vtt"), root / "CONCLUSÃO" / "[kpi]*.VTT"):
+    folder = root / NFD("Résumés")
+    target = folder / "[KPI] Résumé tips.vtt"
+    assert C.resolve_unicode_path(root / "Résumés" / "[KPI] Résumé tips.vtt") == target
+    assert C.resolve_unicode_path(root / "Résumés" / NFD("[kpi] résumé tips.vtt")) == target
+    assert C.resolve_unicode_paths(root / "Résumés" / "[KPI]*.vtt") == [target]
+    assert C.resolve_unicode_paths(root / "Résumés" / "[PE]*") == []
+    for typed in (root / "Résumés" / NFD("[kpi] résumé tips.vtt"), root / "RÉSUMÉS" / "[kpi]*.VTT"):
         assert [spelling(p, root) for p in C.resolve_unicode_paths(typed)] == [spelling(target, root)], typed
 
 
 def test_resolve_missing(tricky_tree):
     root, _ = tricky_tree
-    missing = root / "nao existe" / "x.mp4"
+    missing = root / "missing" / "x.mp4"
     assert C.resolve_unicode_paths(missing) == []
     with pytest.raises(FileNotFoundError):
         C.resolve_unicode_path(missing)
-    assert C.resolve_unicode_paths(root / "workfolder  shared" / "*.mov") == []
+    assert C.resolve_unicode_paths(root / "team  meetings" / "*.mov") == []
     assert C.resolve_unicode_paths("") == [] and C.resolve_unicode_paths("  ") == []
 
 
 def test_resolve_relative_path(tricky_tree, monkeypatch):
     root, video = tricky_tree
     monkeypatch.chdir(root)
-    got = C.resolve_unicode_path(Path("workfolder  shared") / "3.QA" / (TEAMS_STEM + ".mp4"))
+    got = C.resolve_unicode_path(Path("team  meetings") / "QA" / (TEAMS_STEM + ".mp4"))
     assert got == video and got.is_absolute() and got.name == video.name
 
 
@@ -522,30 +529,30 @@ def test_resolve_returns_the_names_on_disk_when_other_spellings_open_the_file(tr
     open_other_spellings(monkeypatch, C.nfc_casefold)
     stem = unicodedata.normalize("NFC", TEAMS_STEM)
     typed = [
-        root / "workfolder  shared" / "3.QA" / (stem + ".mp4"),                    # NFC for the NFD name
-        root / "WORKFOLDER  SHARED" / "3.qa" / (stem.upper() + ".MP4"),            # another case, folders too
-        root / "Workfolder  Shared" / "3.qa" / video.name,                          # only the folders differ
-        root / "WORKFOLDER  SHARED" / "3.qa" / (stem.replace("\u2019", "'") + ".mp4"),   # the file is searched for
-        root / "WORKFOLDER  SHARED" / "3.Qa" / "*140517*.MP4",                     # so is a pattern
+        root / "team  meetings" / "QA" / (stem + ".mp4"),                          # NFC for the NFD name
+        root / "TEAM  MEETINGS" / "qa" / (stem.upper() + ".MP4"),                  # another case, folders too
+        root / "Team  Meetings" / "qa" / video.name,                                # only the folders differ
+        root / "TEAM  MEETINGS" / "qa" / (stem.replace("\u2019", "'") + ".mp4"),  # the file is searched for
+        root / "TEAM  MEETINGS" / "Qa" / "*140517*.MP4",                           # so is a pattern
     ]
     for t in typed:
         assert spelling(t, root) != spelling(video, root)
         got = C.resolve_unicode_paths(t)
         assert [spelling(g, root) for g in got] == [spelling(video, root)], t
         assert video_key(got[0]) == video_key(video)                                # the same cache folder
-    folder = root / NFD("Conclusão")
-    assert [spelling(g, root) for g in C.resolve_unicode_paths(root / "CONCLUSÃO")] == [spelling(folder, root)]
-    monkeypatch.chdir(root / "workfolder  shared")
-    assert spelling(C.resolve_unicode_path(Path("3.qa") / (stem + ".mp4")), root) == spelling(video, root)
+    folder = root / NFD("Résumés")
+    assert [spelling(g, root) for g in C.resolve_unicode_paths(root / "RÉSUMÉS")] == [spelling(folder, root)]
+    monkeypatch.chdir(root / "team  meetings")
+    assert spelling(C.resolve_unicode_path(Path("qa") / (stem + ".mp4")), root) == spelling(video, root)
     # typed as stored: the same path as before, so the same key and the same cache folder
     assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
-    assert C.resolve_unicode_paths(video) == [video] and C.resolve_unicode_paths(root / "3.qa") == []
+    assert C.resolve_unicode_paths(video) == [video] and C.resolve_unicode_paths(root / "qa") == []
 
 
 def test_resolve_takes_the_entry_that_the_typed_name_opens(tmp_path, monkeypatch):
     """NTFS ignores case and keeps an NFC and an NFD name apart: typed in another case, each spelling opens one
     of the two files, and that one comes back. Where the two names are one file (APFS), it is that file."""
-    nfc, nfd = "Gravação.mp4", NFD("Gravação.mp4")
+    nfc, nfd = "Café.mp4", NFD("Café.mp4")
     (tmp_path / nfc).write_bytes(b"c")
     (tmp_path / nfd).write_bytes(b"d")
     names = sorted(os.listdir(tmp_path))
@@ -569,23 +576,24 @@ def test_resolve_keeps_the_typed_name_when_the_folder_cannot_be_listed(tricky_tr
 def test_resolve_wildcards_leave_the_appledouble_files_out(tmp_path):
     """macOS writes "._<name>" next to each file it copies to an exFAT, FAT or network disk: metadata under
     the name and the extension of the real file. No wildcard selects one; its own name, typed, still does."""
-    for name in ("aula.mp4", "._aula.mp4", "notas.md", "._notas.md"):
+    for name in ("lesson.mp4", "._lesson.mp4", "notes.md", "._notes.md"):
         (tmp_path / name).write_bytes(b"x")
-    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*.mp4")] == ["aula.mp4"]
-    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*")] == ["aula.mp4", "notas.md"]
+    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*.mp4")] == ["lesson.mp4"]
+    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*")] == ["lesson.mp4", "notes.md"]
     assert C.resolve_unicode_paths(tmp_path / "._*") == []
-    assert C.resolve_unicode_paths(tmp_path / "._aula.mp4") == [tmp_path / "._aula.mp4"]
-    assert C.is_appledouble("._aula.mp4") and not C.is_appledouble(".aula.mp4") and not C.is_appledouble("aula._mp4")
+    assert C.resolve_unicode_paths(tmp_path / "._lesson.mp4") == [tmp_path / "._lesson.mp4"]
+    assert C.is_appledouble("._lesson.mp4")
+    assert not C.is_appledouble(".lesson.mp4") and not C.is_appledouble("lesson._mp4")
 
 
 def test_resolve_tells_a_folder_it_could_not_list_from_an_empty_one(tmp_path, monkeypatch):
     """A folder that the system refuses to list (no read permission, the privacy protection of macOS) counts
     as empty, and ``denied`` says that nobody could look. Only for a folder that the path names: the ones a
     wildcard selected are left out (the system folders at the root of a disk always refuse)."""
-    closed, opened = tmp_path / "fechada", tmp_path / "aberta"
+    closed, opened = tmp_path / "closed", tmp_path / "open"
     for folder in (closed, opened):
         folder.mkdir()
-        (folder / "aula.mp4").write_bytes(b"x")
+        (folder / "lesson.mp4").write_bytes(b"x")
     real = os.scandir
 
     def scandir(path="."):
@@ -594,14 +602,14 @@ def test_resolve_tells_a_folder_it_could_not_list_from_an_empty_one(tmp_path, mo
         return real(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    for pattern in (closed / "*.mp4", closed / "outra aula.mp4"):       # each one needs the names in the folder
+    for pattern in (closed / "*.mp4", closed / "another lesson.mp4"):   # each one needs the names in the folder
         denied = []
         assert C.resolve_unicode_paths(pattern, denied=denied) == [] and C.resolve_unicode_paths(pattern) == []
         assert [(type(e), e.filename, e.strerror) for e in denied] == [
             (PermissionError, str(closed), "Operation not permitted")]
     denied = []
-    assert C.resolve_unicode_paths(closed / "aula.mp4", denied=denied) == [closed / "aula.mp4"]   # no listing needed
-    assert C.resolve_unicode_paths(tmp_path / "*" / "*.mp4", denied=denied) == [opened / "aula.mp4"]
+    assert C.resolve_unicode_paths(closed / "lesson.mp4", denied=denied) == [closed / "lesson.mp4"]  # no listing needed
+    assert C.resolve_unicode_paths(tmp_path / "*" / "*.mp4", denied=denied) == [opened / "lesson.mp4"]
     assert C.resolve_unicode_paths(tmp_path / "*" / "*.webm", denied=denied) == []
     assert C.resolve_unicode_paths(opened / "*.webm", denied=denied) == [] and denied == []   # empty for real
 
@@ -610,28 +618,28 @@ def test_as_posix():
     assert C.as_posix("C:\\Users\\joana\\video-analysis\\runs\\x y") == "C:/Users/joana/video-analysis/runs/x y"
     assert C.as_posix(Path("C:/a") / "b c" / "d.json") == "C:/a/b c/d.json"
     assert C.as_posix("\\\\server\\share\\f.mp4") == "//server/share/f.mp4"
-    assert C.as_posix("C:/já/está") == "C:/já/está"
+    assert C.as_posix("C:/café/résumé") == "C:/café/résumé"           # accents untouched
 
 
 def test_path_id_is_the_place_not_its_spelling(tmp_path):
     """Two spellings of one folder, and a link to it, are the same place; a path that does not exist is
     compared by its text, without the case where the file system usually ignores it."""
-    folder = tmp_path / "pasta"
+    folder = tmp_path / "folder"
     folder.mkdir()
-    assert C.path_id(folder) == C.path_id(str(folder) + os.sep) == C.path_id(tmp_path / "pasta" / ".." / "pasta")
+    assert C.path_id(folder) == C.path_id(str(folder) + os.sep) == C.path_id(tmp_path / "folder" / ".." / "folder")
     assert C.path_id(folder) != C.path_id(tmp_path) and isinstance(C.path_id(folder), tuple)
-    link = tmp_path / "atalho"
+    link = tmp_path / "shortcut"
     try:
         link.symlink_to(folder, target_is_directory=True)
     except (OSError, NotImplementedError):      # Windows without the right to create links
         pass
     else:
         assert C.path_id(link) == C.path_id(folder)
-    missing = tmp_path / "Não Existe"
+    missing = tmp_path / "Missing Résumé"                  # an accented capital: NFC vs NFD and case folding
     assert C.path_id(missing) == C.path_id(NFD(str(missing))) and isinstance(C.path_id(missing), str)
-    assert C.path_id(missing) != C.path_id(tmp_path / "Não Existe 2")
+    assert C.path_id(missing) != C.path_id(tmp_path / "Missing Résumé 2")
     folded = sys.platform in ("win32", "darwin")
-    assert (C.path_id(tmp_path / "NÃO EXISTE") == C.path_id(missing)) is folded
+    assert (C.path_id(tmp_path / "MISSING RÉSUMÉ") == C.path_id(missing)) is folded
 
 
 # --- workspace ---------------------------------------------------------------------------------
@@ -661,7 +669,7 @@ def test_workspace_home_default_is_in_the_user_home_of_the_system(tmp_path, monk
     """~ is HOME on macOS and Linux, where a USERPROFILE (WSL can export the one of Windows) does not move the
     central folder, and %USERPROFILE% on Windows, where a HOME (Git Bash sets one) does not."""
     user = isolate_home(monkeypatch, tmp_path / "user")
-    monkeypatch.setenv("HOME" if os.name == "nt" else "USERPROFILE", str(tmp_path / "outro"))
+    monkeypatch.setenv("HOME" if os.name == "nt" else "USERPROFILE", str(tmp_path / "other"))
     assert C.workspace_home() == user / "video-analysis"
 
 
@@ -680,9 +688,9 @@ def test_setup_console(monkeypatch):
     C.setup_console()
     C.setup_console()  # idempotent
     assert out.encoding == "utf-8" and err.encoding == "utf-8"
-    print("Gravação ’ 漢\nok")
+    print("Café ’ 漢\nok")                 # 漢 is not in cp1252, and é and ’ are other bytes there
     out.flush()
-    assert out.buffer.getvalue() == "Gravação ’ 漢\nok\n".encode("utf-8")
+    assert out.buffer.getvalue() == "Café ’ 漢\nok\n".encode("utf-8")
     C.setup_console(ascii_only=True)
     print("ç")
     out.flush()
@@ -723,8 +731,8 @@ def test_defaults_are_plain_json(name):
 
 
 def test_versions():
-    assert va.VERSION == "1.2.0"
-    assert va.SCHEMA_VERSION == 1
+    assert va.VERSION == "2.0.0"
+    assert va.SCHEMA_VERSION == 2
     assert va.VTT_VERSION == va.PARSER_VERSION
     for v in (va.ALGO_VERSION, va.PARSER_VERSION, va.RENDER_VERSION, va.WEBCAM_VERSION, va.TRANSCRIBE_VERSION):
         assert isinstance(v, str) and v

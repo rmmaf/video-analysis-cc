@@ -56,13 +56,13 @@ def test_canonical_json_and_h8():
 
 
 def test_video_fingerprint_and_key(tmp_path):
-    v = tmp_path / (NFD("Gravação de Reunião") + ".mp4")
+    v = tmp_path / (NFD("Café résumé") + ".mp4")                    # accents, decomposed on disk (macOS)
     v.write_bytes(b"12345")
     fp = K.video_fingerprint(v)
     assert len(fp) == 8 and fp == K.video_fingerprint(str(v))
     nfc = tmp_path / unicodedata.normalize("NFC", v.name)
     assert K.video_fingerprint(as_posix(v)) == fp                    # separators do not matter
-    assert K.video_key(v) == f"gravacao-de-reuniao-{fp}"
+    assert K.video_key(v) == f"cafe-resume-{fp}"
     st = os.stat(v)
     os.utime(v, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     assert K.video_fingerprint(v) != fp                              # edited -> new key
@@ -81,7 +81,7 @@ def test_stage_keys(tmp_path):
     k2 = K.stage_keys("v-12345678", vtt, {**params, "batches": {"max_frames": 10, "range": None}}, {"title": "A"})
     assert k2["cues"] == k["cues"] and k2["frames"] == k["frames"] and k2["batches"] != k["batches"]
     k3 = K.stage_keys("v-12345678", vtt, {**params, "batches": {"max_frames": 20, "range": [60.0, 120.0]}}, {"title": "A"})
-    assert k3["batches"] != k["batches"]                              # trecho gets its own folder
+    assert k3["batches"] != k["batches"]                              # a range gets its own folder
     k4 = K.stage_keys("v-12345678", vtt, {**params, "frames": {"t_lo": 12}}, {"title": "A"})
     assert k4["frames"] != k["frames"] and k4["batches"] != k["batches"] and k4["cues"] == k["cues"]
     k5 = K.stage_keys("v-12345678", vtt, {**params, "frames": {"t_lo": 16, "sequential": True}}, {"title": "A"})
@@ -148,7 +148,7 @@ def test_stage_valid_cues_and_batches(tmp_path):
     st["status"] = "running"
     (c / "stage.json").write_text(json.dumps(st), encoding="utf-8")
     assert not K.stage_valid(c, "cues", "k")
-    (c / "stage.json").write_text("{corrompido", encoding="utf-8")
+    (c / "stage.json").write_text("{corrupt", encoding="utf-8")
     assert K.read_stage(c) is None and not K.stage_valid(c, "cues", "k")
 
 
@@ -159,7 +159,7 @@ def test_rmtree_robust_readonly(tmp_path):
     f.write_bytes(b"1")
     os.chmod(f, stat.S_IREAD)
     assert K.rmtree_robust(tmp_path / "x") and not (tmp_path / "x").exists()
-    assert K.rmtree_robust(tmp_path / "nada")
+    assert K.rmtree_robust(tmp_path / "nothing")
 
 
 def test_touch_last_used_and_dir_size(tmp_path):
@@ -194,7 +194,7 @@ def test_stage_fn_overrides_shim_and_real(monkeypatch, tmp_path):
     monkeypatch.delenv(K.SHIM_ENV)
     assert K.stage_fn("effective_batch_params").__module__ == "va.batching"   # the real module, lazily imported
     with pytest.raises(KeyError):
-        K.stage_fn("nao_existe")
+        K.stage_fn("no_such_stage")
 
 
 # --- lock -----------------------------------------------------------------------------------------------
@@ -238,7 +238,7 @@ def test_lock_second_gets_it_after_release(tmp_path):
 
 def test_lock_stale_is_broken_live_is_not(tmp_path):
     p = tmp_path / ".lock"
-    p.write_text(json.dumps({"token": "x", "pid": 999999, "host": "h", "created": "antes"}), encoding="utf-8")
+    p.write_text(json.dumps({"token": "x", "pid": 999999, "host": "h", "created": "before"}), encoding="utf-8")
     old = time.time() - 3600
     os.utime(p, (old, old))
     lk = K.VideoLock(p, stale_s=600, wait_s=1, poll_s=0.05).acquire()
@@ -265,7 +265,7 @@ def test_lock_heartbeat_refreshes_mtime(tmp_path):
 def test_lock_release_keeps_foreign_lock(tmp_path):
     p = tmp_path / ".lock"
     lk = K.VideoLock(p).acquire()
-    p.write_text(json.dumps({"token": "outro"}), encoding="utf-8")
+    p.write_text(json.dumps({"token": "other"}), encoding="utf-8")
     lk.release()
     assert p.exists()
 
@@ -291,8 +291,8 @@ def test_lock_of_an_ended_process_is_taken_at_once(tmp_path):
     """A prepare.py killed hard (the task manager, SIGKILL, TerminateProcess on Windows, where no handler runs)
     leaves its lock with a fresh heartbeat: the next one used to wait about 10 minutes for it to go stale."""
     p = tmp_path / ".lock"
-    dead = {"token": "morto", "pid": _ended_pid(), "host": socket.gethostname(), "started": "1",
-            "pidns": K._pid_namespace(), "created": "agora"}
+    dead = {"token": "dead", "pid": _ended_pid(), "host": socket.gethostname(), "started": "1",
+            "pidns": K._pid_namespace(), "created": "now"}
     p.write_text(json.dumps(dead), encoding="utf-8")
     msgs = []
     t0 = time.monotonic()
@@ -310,7 +310,7 @@ def test_lock_of_an_ended_process_is_taken_at_once(tmp_path):
     ({}, (True, None), False),                                       # alive, start unknown (macOS): wait
     ({"started": None}, (True, "999"), False),                       # a lock without its start: wait
     ({}, (None, None), False),                                       # cannot tell
-    ({"host": "outra-maquina"}, None, False),                        # another machine sharing the folder
+    ({"host": "other-machine"}, None, False),                        # another machine sharing the folder
     ({"pidns": "pid:[1]"}, None, False),                             # another container (Linux)
     ({"pid": True}, None, False),
     ({"pid": -5}, None, False),
@@ -323,7 +323,7 @@ def test_owner_gone(monkeypatch, change, state, gone):
            **change}
     assert K.owner_gone(json.dumps(doc)) is gone
     assert calls == ([] if state is None else [4242])               # another machine's pid is never looked up
-    assert K.owner_gone(None) is False and K.owner_gone("{corrompido") is False and K.owner_gone("[]") is False
+    assert K.owner_gone(None) is False and K.owner_gone("{corrupt") is False and K.owner_gone("[]") is False
 
 
 class FakeKernel32:
@@ -379,7 +379,7 @@ def test_heartbeat_does_not_renew_a_lock_taken_meanwhile(tmp_path):
     lk = K.VideoLock(p, heartbeat_s=3600).acquire()
     lk.check()                                                      # still ours: no error
     old = time.time() - 3600
-    p.write_text(json.dumps({"token": "outro", "pid": 1, "host": "outra-maquina"}), encoding="utf-8")
+    p.write_text(json.dumps({"token": "other", "pid": 1, "host": "other-machine"}), encoding="utf-8")
     os.utime(p, (old, old))
     lk.heartbeat_s = 0.01
     beat = threading.Thread(target=lk._beat)                        # one heartbeat, now
@@ -389,9 +389,9 @@ def test_heartbeat_does_not_renew_a_lock_taken_meanwhile(tmp_path):
     assert abs(p.stat().st_mtime - old) < 1                         # not renewed
     with pytest.raises(K.LockLost) as exc:
         lk.check()
-    assert "taken by another process" in str(exc.value) and "outra-maquina" in str(exc.value)
+    assert "taken by another process" in str(exc.value) and "other-machine" in str(exc.value)
     lk.release()
-    assert json.loads(p.read_text(encoding="utf-8"))["token"] == "outro"   # the other one's lock stays
+    assert json.loads(p.read_text(encoding="utf-8"))["token"] == "other"   # the other one's lock stays
 
 
 # --- GC ----------------------------------------------------------------------------------------------
@@ -399,8 +399,8 @@ def test_heartbeat_does_not_renew_a_lock_taken_meanwhile(tmp_path):
 def test_gc_cache(tmp_path):
     cache_dir = tmp_path / "cache"
     now = time.time()
-    for name, age_days, locked in (("velho-11111111", 40, False), ("novo-22222222", 2, False),
-                                   ("velho-travado-33333333", 40, True), ("sem-last-used-44444444", None, False)):
+    for name, age_days, locked in (("old-11111111", 40, False), ("new-22222222", 2, False),
+                                   ("old-locked-33333333", 40, True), ("no-last-used-44444444", None, False)):
         d = cache_dir / name / "frames-k"
         d.mkdir(parents=True)
         (d / "F0001.jpg").write_bytes(b"x" * 1000)
@@ -411,11 +411,11 @@ def test_gc_cache(tmp_path):
         if locked:
             (d.parent / ".lock").write_text("{}", encoding="utf-8")
     res = K.gc_cache(cache_dir, 30, now=now)
-    assert [r["key"] for r in res["removed"]] == ["velho-11111111"]
+    assert [r["key"] for r in res["removed"]] == ["old-11111111"]
     assert res["freed_bytes"] >= 1000 and res["kept"] == 2
-    assert [s["key"] for s in res["skipped"]] == ["velho-travado-33333333"]
-    assert not (cache_dir / "velho-11111111").exists() and (cache_dir / "novo-22222222").exists()
-    assert K.gc_cache(tmp_path / "nao-existe", 30)["removed"] == []
+    assert [s["key"] for s in res["skipped"]] == ["old-locked-33333333"]
+    assert not (cache_dir / "old-11111111").exists() and (cache_dir / "new-22222222").exists()
+    assert K.gc_cache(tmp_path / "missing", 30)["removed"] == []
 
 
 def test_gc_cache_skips_a_video_being_transcribed(tmp_path):
@@ -423,7 +423,7 @@ def test_gc_cache_skips_a_video_being_transcribed(tmp_path):
     # has had no heartbeat for stale_s (its process died)
     cache_dir = tmp_path / "cache"
     now = time.time()
-    entry = cache_dir / "reuniao-55555555"
+    entry = cache_dir / "meeting-55555555"
     chunk = entry / "transcript-k" / "partial" / "chunk_000.json"
     chunk.parent.mkdir(parents=True)
     chunk.write_text("{}", encoding="utf-8")
@@ -453,17 +453,17 @@ def test_gc_cache_keeps_folders_that_are_not_the_skills(tmp_path):
     """VIDEO_ANALYSIS_HOME on a folder that already had a cache/ of the person's: --gc deleted any folder in
     it unused for DAYS, and with --gc 0 all of them. Only folders named like a video's key are the skill's."""
     cache_dir = tmp_path / "cache"
-    video = _old_entry(cache_dir, "aula-1a2b3c4d")
-    figures = cache_dir / "figuras-da-tese"
+    video = _old_entry(cache_dir, "lesson-1a2b3c4d")
+    figures = cache_dir / "thesis-figures"
     figures.mkdir()
     (figures / "fig1.png").write_bytes(b"png")
     old = time.time() - 45 * 86400
     os.utime(figures, (old, old))
-    others = [cache_dir / name for name in ("Fotos 2025", "aula-1A2B3C4E", "aula-1a2b3c4", "backup_12345678")]
+    others = [cache_dir / name for name in ("Photos 2025", "lesson-1A2B3C4E", "lesson-1a2b3c4", "backup_12345678")]
     for d in others:
         d.mkdir()
     res = K.gc_cache(cache_dir, 0)
-    assert [r["key"] for r in res["removed"]] == ["aula-1a2b3c4d"] and not video.exists()
+    assert [r["key"] for r in res["removed"]] == ["lesson-1a2b3c4d"] and not video.exists()
     assert res["foreign"] == sorted([figures.name] + [d.name for d in others], key=lambda n: n.casefold())
     assert (figures / "fig1.png").read_bytes() == b"png" and all(d.is_dir() for d in others)
     assert not [p for p in cache_dir.iterdir() if ".gc-" in p.name]
@@ -473,7 +473,7 @@ def test_gc_cache_holds_both_locks_while_it_deletes(tmp_path, monkeypatch):
     """A prepare.py that starts on the video while --gc measures and deletes its folder: --gc used to take no
     lock, so the prepare took one and validated its stages, and --gc then deleted the folder under it."""
     cache_dir = tmp_path / "cache"
-    entry = _old_entry(cache_dir, "aula-1a2b3c4d")
+    entry = _old_entry(cache_dir, "lesson-1a2b3c4d")
     seen = []
     real_size = K.dir_size
 
@@ -490,14 +490,14 @@ def test_gc_cache_holds_both_locks_while_it_deletes(tmp_path, monkeypatch):
 
 def test_gc_cache_skips_a_folder_in_use_and_rechecks_under_the_locks(tmp_path, monkeypatch):
     cache_dir = tmp_path / "cache"
-    busy, used = _old_entry(cache_dir, "aula-1a2b3c4d"), _old_entry(cache_dir, "prova-5e6f7a8b")
+    busy, used = _old_entry(cache_dir, "lesson-1a2b3c4d"), _old_entry(cache_dir, "exam-5e6f7a8b")
     with K.VideoLock(busy / ".lock"):                               # a live prepare.py of this machine
         res = K.gc_cache(cache_dir, 0)
         assert res["skipped"] == [{"key": busy.name, "reason": "in use (active lock)"}] and busy.is_dir()
         assert json.loads((busy / ".lock").read_text(encoding="utf-8"))["pid"] == os.getpid()
     assert [r["key"] for r in res["removed"]] == [used.name]
     # used just before --gc took the locks (a prepare.py that has finished meanwhile): kept
-    used = _old_entry(cache_dir, "prova-5e6f7a8b")
+    used = _old_entry(cache_dir, "exam-5e6f7a8b")
     real_acquire = K.VideoLock.acquire
 
     def acquire(self):
@@ -515,7 +515,7 @@ def test_gc_cache_leaves_whole_a_folder_it_cannot_move(tmp_path, monkeypatch):
     the folder stays whole and is reported, instead of half deleted. A move that an earlier --gc could not
     finish deleting is deleted by the next one."""
     cache_dir = tmp_path / "cache"
-    entry = _old_entry(cache_dir, "aula-1a2b3c4d")
+    entry = _old_entry(cache_dir, "lesson-1a2b3c4d")
     real_rename = os.rename
 
     def busy(src, dst):
@@ -528,7 +528,7 @@ def test_gc_cache_leaves_whole_a_folder_it_cannot_move(tmp_path, monkeypatch):
     assert (entry / "frames-k" / "F0001.jpg").is_file() and (entry / "last_used").is_file()
     assert not list(entry.glob(".*lock"))
     monkeypatch.setattr(os, "rename", real_rename)
-    grave = cache_dir / "prova-5e6f7a8b.gc-0a1b2c3d"
+    grave = cache_dir / "exam-5e6f7a8b.gc-0a1b2c3d"
     (grave / "frames-k").mkdir(parents=True)
     res = K.gc_cache(cache_dir, 0)
     assert [r["key"] for r in res["removed"]] == [entry.name] and res["foreign"] == [] and not grave.exists()
@@ -537,13 +537,13 @@ def test_gc_cache_leaves_whole_a_folder_it_cannot_move(tmp_path, monkeypatch):
 # --- worker ---------------------------------------------------------------------------------------------
 
 def _job(tmp_path, fakes, **over):
-    video = fake_video(tmp_path / "v" / "aula.mp4", n_frames=25)
-    vtt = fake_vtt(tmp_path / "v" / "aula.vtt")
+    video = fake_video(tmp_path / "v" / "lesson.mp4", n_frames=25)
+    vtt = fake_vtt(tmp_path / "v" / "lesson.vtt")
     params = {"cues": fakes["effective_cue_params"]({}), "frames": fakes["effective_frame_params"]({}),
               "batches": fakes["effective_batch_params"]({})}
     vkey = K.video_key(video)
-    meta = {"title": "aula", "video_path": as_posix(video), "vtt_path": as_posix(vtt)}
-    job = {"vid": "v1", "slug": "aula", "title": "aula", "video_path": str(video), "vtt_path": str(vtt),
+    meta = {"title": "lesson", "video_path": as_posix(video), "vtt_path": as_posix(vtt)}
+    job = {"vid": "v1", "slug": "lesson", "title": "lesson", "video_path": str(video), "vtt_path": str(vtt),
            "video_key": vkey, "video_dir": str(tmp_path / "cache" / vkey), "keys": K.stage_keys(vkey, vtt, params, meta),
            "params": params, "info": None, "force": [], "meta": meta, "quiet": True,
            "log_path": str(tmp_path / "log.txt"), "progress_path": str(tmp_path / "progress.json")}
@@ -592,9 +592,9 @@ def test_prepare_video_force_and_invalid_upstream(tmp_path, fakes):
     assert r["cache_hit"] == {"cues": False, "frames": True, "batches": False} and _calls(tmp_path) == ["cues", "batches"]
     leftover = Path(job["video_dir"]) / "frames-deadbeef"
     leftover.mkdir()
-    (leftover / "lixo.jpg").write_bytes(b"x")
+    (leftover / "junk.jpg").write_bytes(b"x")
     K.prepare_video({**job, "keys": {**job["keys"], "frames": "deadbeef"}})
-    assert not (leftover / "lixo.jpg").exists() and (leftover / "stage.json").exists()
+    assert not (leftover / "junk.jpg").exists() and (leftover / "stage.json").exists()
 
 
 def test_prepare_video_failures(tmp_path, fakes):
@@ -638,7 +638,7 @@ def test_prepare_video_whose_lock_was_taken_does_not_publish(tmp_path, fakes, mo
 
     def taken_meanwhile(src, info, params, out_dir, progress=None):
         res = real(src, info, params, out_dir, progress)
-        lock.write_text(json.dumps({"token": "outro", "pid": 4242, "host": "outra-maquina"}), encoding="utf-8")
+        lock.write_text(json.dumps({"token": "other", "pid": 4242, "host": "other-machine"}), encoding="utf-8")
         return res
     monkeypatch.setitem(K.STAGE_OVERRIDES, "run_frames_stage", taken_meanwhile)
     r = K.prepare_video(job)
@@ -648,7 +648,7 @@ def test_prepare_video_whose_lock_was_taken_does_not_publish(tmp_path, fakes, mo
     assert (vdir / f"cues-{job['keys']['cues']}" / "stage.json").is_file()          # published before: kept
     assert not (vdir / f"frames-{job['keys']['frames']}" / "stage.json").exists()
     assert not (vdir / f"batches-{job['keys']['batches']}").exists()
-    assert json.loads(lock.read_text(encoding="utf-8"))["token"] == "outro"         # the other one's, left alone
+    assert json.loads(lock.read_text(encoding="utf-8"))["token"] == "other"         # the other one's, left alone
 
 
 def test_prepare_video_stage_unavailable(tmp_path, fakes, monkeypatch):
@@ -713,8 +713,8 @@ def test_cached_probe(tmp_path, fakes):
     doc = K.cached_probe(vdir, job["video_path"])
     assert doc == read_json(vdir / "probe.json") and doc["duration_s"] == 300.0
     assert K.cached_probe(vdir, job["video_path"].upper()) == doc      # compared with NFC.casefold (Windows)
-    assert K.cached_probe(vdir, tmp_path / "outro.mp4") is None         # probe.json of another file
-    for bad in ('{"path": "x"}', "[1, 2]", "{nao json", json.dumps({**doc, "duration_s": 0})):
+    assert K.cached_probe(vdir, tmp_path / "other.mp4") is None         # probe.json of another file
+    for bad in ('{"path": "x"}', "[1, 2]", "{not json", json.dumps({**doc, "duration_s": 0})):
         (vdir / "probe.json").write_text(bad, encoding="utf-8")
         assert K.cached_probe(vdir, job["video_path"]) is None
 

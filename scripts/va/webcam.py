@@ -15,7 +15,7 @@ Layout (``<home>/cache/<video_key>/``)::
   ``"full"`` after the full scan (one sample every 2 s, timed by the frame's timestamp). A probe that
   did not cover the video (``probe.complete`` false) is never kept as "no webcam": webcam_mask.py goes
   on to the full scan, and a probe-only file without ``complete`` is refused here and in the cache.
-  ``webcam_mask.log`` keeps the script's report, in Portuguese.
+  ``webcam_mask.log`` keeps the script's report.
 - ``stage.json`` is written last: a folder without it is incomplete and is made again.
 - Modes (request ``webcam_timeline``): ``auto`` takes any complete timeline and, without one, runs
   the probe first; ``on`` needs a full scan (it replaces a probe-only timeline); ``off`` does not run

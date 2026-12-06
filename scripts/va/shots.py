@@ -1,5 +1,5 @@
 """Speaker shots: a few screenshots spread over a video, for the agent that counts who speaks when the person
-does not know (SKILL.md, step 4: the form's "Não sei"; the agent's prompt is reference/speaker-count.md).
+does not know (SKILL.md, step 4: the form's "Not sure"; the agent's prompt is reference/speaker-count.md).
 
 ``prepare.py --speaker-shots`` calls ``make_shots`` for each video: ffmpeg seeks each instant with the frame
 engine's own repair command (``ffmpeg_io.seek_jpeg_cmd``: one accurate seek, one JPEG), at the size the analyst

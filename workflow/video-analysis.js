@@ -5,19 +5,20 @@ export const meta = {
   phases: [
     { title: 'Plan', detail: 'curator reads the objective and the transcript; writes the ledger and the prompt of batch 1', model: 'opus' },
     { title: 'Batches', detail: 'per video, in sequence: analyst (sonnet) of each batch; with curation batches, curator (opus) of the next batch' },
-    { title: 'Report', detail: 'relatorio.md of each video', model: 'opus' },
-    { title: 'Synthesis', detail: 'combined relatorio.md when there are 2+ videos', model: 'opus' },
+    { title: 'Report', detail: 'final.md of each video', model: 'opus' },
+    { title: 'Synthesis', detail: 'combined final.md when there are 2+ videos', model: 'opus' },
   ],
 }
 
-// Workflow of the video-analysis skill. Input: workflow_args v1 printed by scripts/prepare.py (reference/contracts.md).
+// Workflow of the video-analysis skill. Input: workflow_args v2 printed by scripts/prepare.py (reference/contracts.md).
 // Every exchange between agents goes through files; the agents return minimal objects validated by schema.
 // The prompt texts are mirrored in reference/without-workflow.md: change both together (tests/harness.mjs --dump-templates).
 
 const LV = ['low', 'medium', 'high', 'xhigh', 'max']
 const CUR = ['plan', 'batches']
-// Final report (per video and combined). Never report.md, summary.md or findings.md: Claude Code blocks subagents from writing those names.
-const FINAL_MD = 'relatorio.md'
+// Final report (per video and combined). Never report.md, summary.md, findings.md or analysis.md, nor a name ending
+// in one of those: Claude Code blocks subagents from writing those names.
+const FINAL_MD = 'final.md'
 let RAW = args
 if (typeof RAW === 'string') { try { RAW = JSON.parse(RAW) } catch (e) { RAW = null } }
 {
@@ -28,7 +29,7 @@ if (typeof RAW === 'string') { try { RAW = JSON.parse(RAW) } catch (e) { RAW = n
   const bool = x => typeof x === 'boolean'
   if (!RAW || typeof RAW !== 'object' || Array.isArray(RAW)) bad.push('args')
   else {
-    if (RAW.schema_version !== 1) bad.push('schema_version')
+    if (RAW.schema_version !== 2) bad.push('schema_version')
     for (const k of ['run_id', 'run_dir', 'objective_path', 'roles_dir', 'language']) if (!str(RAW[k])) bad.push(k)
     if (!opt(RAW.roles_mode, x => x === 'agents' || x === 'inline')) bad.push('roles_mode')
     if (!opt(RAW.combined_exists, bool)) bad.push('combined_exists')
@@ -46,8 +47,8 @@ if (typeof RAW === 'string') { try { RAW = JSON.parse(RAW) } catch (e) { RAW = n
       RAW.videos.forEach((v, i) => {
         const at = `videos[${i}]`
         if (!v || typeof v !== 'object' || Array.isArray(v)) { bad.push(at); return }
-        for (const k of ['slug', 'title', 'batches_dir', 'out_dir']) if (!str(v[k])) bad.push(`${at}.${k}${k === 'batches_dir' && v.cache_dir ? ' (cache_dir is the old name)' : ''}`)
-        if (!Array.isArray(v.batch_images) || !v.batch_images.length || !v.batch_images.every(posInt)) bad.push(`${at}.batch_images${v.batch_frames ? ' (batch_frames is the old name)' : ''}`)
+        for (const k of ['slug', 'title', 'batches_dir', 'out_dir']) if (!str(v[k])) bad.push(`${at}.${k}`)
+        if (!Array.isArray(v.batch_images) || !v.batch_images.length || !v.batch_images.every(posInt)) bad.push(`${at}.batch_images`)
         if (!opt(v.start_batch, posInt)) bad.push(`${at}.start_batch`)
         for (const k of ['ledger_exists', 'start_prompt_exists', 'final_exists']) if (!opt(v[k], bool)) bad.push(`${at}.${k}`)
         for (const k of ['todo_batches', 'earlier_partial']) if (!opt(v[k], x => Array.isArray(x) && x.every((n, j) => posInt(n) && (!j || n > x[j - 1])))) bad.push(`${at}.${k}`)
@@ -174,7 +175,7 @@ function nextPrompt(v, P, n, last, pending, resumed) {
     L.push('Reports to integrate:')
     for (const p of pending) L.push(`- batch ${pad(p.n)}: ${stateText(p)} → ${P.report(p.n)}${p.state === 'failed' ? ` (speech of the segment: ${P.timeline(p.n)})` : ''}`)
   }
-  if (n > 1 && (resumed || !pending.length)) L.push(`Check "Integrado até" in the ledger and integrate the existing reports in ${P.reports} up to batch ${pad(n - 1)}.`)
+  if (n > 1 && (resumed || !pending.length)) L.push(`Check "Integrated through batch" in the ledger and integrate the existing reports in ${P.reports} up to batch ${pad(n - 1)}.`)
   L.push(`Next batch: timeline ${P.timeline(n)} · contact sheet ${P.contact(n)} · ${v.batch_images[n - 1]} images`,
     `Write: the updated ledger to ${P.ledger}; then the prompt to ${P.prompt(n)}.`)
   return L.join('\n')
@@ -217,7 +218,7 @@ const finalPrompt = (v, P, B, last, res, pending, todo) => [
   `Video: ${v.slug} · batches analysed: ${res.planned} of ${B}${res.planned < B ? ' (partial coverage: say so in the report)' : ''}`,
   `Objective: ${A.objective_path}`, `Ledger: ${P.ledger}`,
   `Batch reports: ${P.reports}/batch_001.md … batch_${pad(last)}.md`,
-  `Not yet integrated into the ledger (in this run): ${pending.length ? pending.map(p => `${pad(p.n)} (${p.state})`).join(', ') : 'none'}; also check "Integrado até".`,
+  `Not yet integrated into the ledger (in this run): ${pending.length ? pending.map(p => `${pad(p.n)} (${p.state})`).join(', ') : 'none'}; also check "Integrated through batch".`,
   `Partial: ${batchList(res.partial, res.earlier)} · Failed: ${batchList(res.failed)}`,
   seenText(res, todo.filter(n => n <= res.planned)),
   `Transcript (for spot checks): ${P.transcript}`, `Language: ${A.language}`,
@@ -336,7 +337,7 @@ const remaining = v => (v.final_exists ? 0 : todoOf(v).length)
 // First attempts only: the same count as estimate_agents in scripts/va/runs.py (a test compares them)
 const planned = A.videos.reduce((s, v) => s + (v.final_exists ? 0 : NEXT ? 2 * remaining(v) + 1 : remaining(v) + (v.ledger_exists ? 1 : 2)), 0) + (A.videos.length > 1 ? 1 : 0)
 log(`run ${A.run_id}: ${A.videos.length} video(s), ~${planned} agents, roles ${MODE}, curation ${NEXT ? 'per batch' : 'only in the plan'}, up to ${PAR} video(s) in parallel`)
-if (planned > 800) throw new Error(`run too large (~${planned} agents; Workflow cap 1000): split into smaller runs or use max_batches/trecho`)
+if (planned > 800) throw new Error(`run too large (~${planned} agents; Workflow cap 1000): split into smaller runs or use max_batches/range`)
 
 const queue = A.videos.map((v, i) => ({ v, i }))
 const results = new Array(A.videos.length)

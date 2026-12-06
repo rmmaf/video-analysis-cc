@@ -3,27 +3,27 @@ contract items 1-4; design-agentic DL-2, DL-5, DL-6, DL-11, DL-12).
 
 - ``parse_request``: sections ``# videos`` (one path per line), ``# options`` (``key: value``; the value
   is the rest of the line after the first ":") and ``# objective`` (literal text). Headings are matched
-  without accents or case; the Portuguese names of before the rename (``# objetivo``, ``# opcoes``, also
-  "# Opções") still work. An objective written last runs to the end of the file, headings included.
+  without accents or case. An objective written last runs to the end of the file, headings included.
 - ``normalize_options``: validates the option values (request or CLI) into typed values, under the
   keys of ``OPTION_KEYS`` (the request's keys and the command-line options: --max-batches ->
-  max_batches). The Portuguese keys of before the rename (``OPTION_NAMES``) still work.
+  max_batches).
   ``ignore_timeline`` reads JSON files (``parse_timelines``); ``timeline_spans`` gives each video
   the spans of the files made for it. ``webcam_timeline`` is ``auto``, ``on`` or ``off`` (the
   timeline prepare.py makes with DeepFace: va/webcam.py).
 - ``new_run``: ``runs/<YYYYMMDD-HHMMSS>-<slug24>`` (``-2``... on a collision in the same second).
-- ``resume_video``: DL-11. No ledger -> prompts/ and reports/ go to ``_descartado/<stamp>/`` and the
+- ``check_run_schema``: only a run of this version (run.json ``"schema": "va.run/2"``) is resumed; any
+  other stops the resume with ``run_too_old`` before anything is touched.
+- ``resume_video``: DL-11. No ledger -> prompts/ and reports/ go to ``_discarded/<stamp>/`` and the
   video starts at batch 1; with one, only the batches without a report are analysed again
   (``todo_batches``; a report ends with the analyst's coverage line, ``report_coverage``, which also
   gives the batches an earlier run saw only in part, ``earlier_partial``);
-  ``relatorio.md`` becomes ``relatorio.anterior.md`` when work remains. The
-  final report is never ``report.md`` (Claude Code blocks subagents from writing report.md, summary.md
-  and findings.md); a legacy ``report.md`` of an older run still counts as the final (``_settle_final``).
+  ``final.md`` becomes ``final.previous.md`` when work remains. The final report is never ``report.md``
+  (Claude Code blocks subagents from writing report.md, summary.md and findings.md).
   ``plan_video`` and ``plan_combined`` give the same state without touching anything, with the moves that
   ``apply_moves`` makes later: prepare.py --resume moves nothing before all its checks passed.
 - ``objective_markdown``: the run's objective.md; ``objective_options`` puts new values of the options a
   resume changes in it, and nothing else.
-- ``build_workflow_args``: the v1 object the Workflow script validates.
+- ``build_workflow_args``: the v2 object the Workflow script validates (``SCHEMA_VERSION``).
 - ``new_request_path``: one request file per call, ``requests/request-<UTC stamp>-<6 hex>.md``, so two
   sessions never write the same file. ``load_request`` reads it once and ``settle_request`` ends it:
   the run's copy (``<run_dir>/request.md``) is written from the bytes that were read, and the file itself
@@ -31,11 +31,8 @@ contract items 1-4; design-agentic DL-2, DL-5, DL-6, DL-11, DL-12).
   ``<home>/requests`` and still holds those bytes. ``prune_requests`` deletes the generated ones older
   than 7 days.
 - ``consume_request``: the move of before ``settle_request`` (success -> ``<run_dir>/request.md``;
-  failure -> ``request.error.md``, or ``pedido.erro.md`` for a request still named ``pedido.md``), kept
-  for scripts that import it.
+  failure -> ``<stem>.error.md``), kept for scripts that import it.
 - ``check_run_names``: the fields of run.json that a resume turns into paths are plain names.
-- ``parse_pedido``, ``read_pedido`` and ``consume_pedido``: the names of before the rename, kept with
-  the same parameters for scripts that import them.
 """
 from __future__ import annotations
 
@@ -49,32 +46,31 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from . import EFFORT_LEVELS, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS, WORKSPACE_DIRS
+from . import CURATION_MODES, EFFORT_LEVELS, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS, WORKSPACE_DIRS
 from .common import (as_posix, atomic_write_bytes, fmt_hms, is_appledouble, ms_to_s, one_line, parse_time_ms, path_id,
                      read_json, resolve_unicode_paths, slugify)
 
 __all__ = [
-    "FINAL_MD", "LEGACY_FINAL_MD", "OPTION_KEYS", "OPTION_NAMES", "REQUEST_MD", "RunError", "build_workflow_args",
+    "BACKUP_MD", "FINAL_MD", "OPTION_KEYS", "REQUEST_MD", "RUN_SCHEMA", "RunError", "build_workflow_args",
     "consume_request", "copy_roles", "estimate_agents", "find_run", "new_run", "normalize_options",
     "objective_markdown", "objective_options", "parse_range", "parse_request", "read_request", "resume_combined",
-    "resume_video", "plan_combined", "plan_video", "apply_moves", "report_coverage", "coverage_warning",
+    "resume_video", "plan_combined", "plan_video", "apply_moves", "report_coverage",
     "run_slug",
     "scaffold_video",
-    "REQUEST_MAX_AGE_DAYS", "check_run_names", "in_requests", "is_generated_request", "is_run_id", "load_request",
-    "new_request_path", "prune_requests", "settle_request",
-    "unique_slugs", "workflow_options", "parse_regions", "parse_timelines", "parse_trecho", "parse_speakers",
+    "REQUEST_MAX_AGE_DAYS", "check_run_names", "check_run_schema", "in_requests", "is_generated_request", "is_run_id",
+    "load_request", "new_request_path", "prune_requests", "settle_request",
+    "unique_slugs", "workflow_options", "parse_regions", "parse_timelines", "parse_speakers",
     "timeline_spans", "fold",
-    "consume_pedido", "parse_pedido", "read_pedido",
 ]
 
 MAX_SLUG = 40
 RUN_SLUG = 24
-FINAL_MD = "relatorio.md"             # final report, per video (<out_dir>/) and combined (<run_dir>/)
-BACKUP_MD = "relatorio.anterior.md"   # the previous final, kept when a resume has work left
-LEGACY_FINAL_MD = "report.md"         # the name before the rename (the harness blocks subagents from writing it)
-LEGACY_BACKUP_MD = "report.anterior.md"
-REQUEST_MD = "request.md"             # the request's copy in the run folder (pedido.md before the rename)
-LEGACY_REQUEST_STEM = "pedido"        # a request still named pedido.md fails into pedido.erro.md, as before
+# final report, per video (<out_dir>/) and combined (<run_dir>/); never report.md, summary.md, findings.md or
+# analysis.md, nor a name ending in one of them (Claude Code blocks subagents from writing those)
+FINAL_MD = "final.md"
+BACKUP_MD = "final.previous.md"       # the previous final, kept when a resume has work left
+REQUEST_MD = "request.md"             # the request's copy in the run folder
+RUN_SCHEMA = "va.run/2"               # run.json "schema": the only one a resume takes (check_run_schema)
 
 
 class RunError(ValueError):
@@ -86,7 +82,7 @@ class RunError(ValueError):
 
 
 def fold(text: str) -> str:
-    """Accent- and case-insensitive key: "Opções" -> "opcoes", "--Max-Batches" -> "max_batches"."""
+    """Accent- and case-insensitive key: "Café" -> "cafe", "--Max-Batches" -> "max_batches"."""
     s = unicodedata.normalize("NFKD", str(text))
     s = "".join(ch for ch in s if not unicodedata.combining(ch)).casefold().strip()
     s = s.lstrip("-").strip()
@@ -95,9 +91,9 @@ def fold(text: str) -> str:
 
 # --- request.md -------------------------------------------------------------------------------------
 
-# folded heading -> section; "objetivo" and "opcoes" are the names of before the rename
-_SECTIONS = {"videos": "videos", "video": "videos", "objective": "objective", "objetivo": "objective",
-             "options": "options", "option": "options", "opcoes": "options", "opcao": "options"}
+# folded heading -> section
+_SECTIONS = {"videos": "videos", "video": "videos", "objective": "objective", "options": "options",
+             "option": "options"}
 _HEADING_RE = re.compile(r"^#[ \t]+(\S.*?)[ \t#]*$")
 _BULLET_RE = re.compile(r"^(?:[-*+][ \t]+)")
 # the end of an error that a line of the objective may have caused, in a request with the objective before '# options'
@@ -124,13 +120,13 @@ def parse_request(text: str) -> dict:
 
     The objective is the user's text. When its section is the last one, as the skill writes the request
     (``# videos``, ``# options``, ``# objective``), it runs to the end of the file and no line in it is
-    read as a heading: a ``# Opções`` or ``# Objetivo`` of the user's stays in the objective. "Last": no
+    read as a heading: a ``# Options`` or ``# Objective`` of the user's stays in the objective. "Last": no
     heading after it opens a section that did not come before it. Otherwise (the order of before,
     ``# objective`` then ``# options``) headings are read everywhere, as before, and an error that a line
     of the objective may have caused says to write the objective last.
 
     Raises RunError ``invalid_request`` (missing/duplicated section, text before the first
-    section, option line without ":"), ``missing_objective`` (empty objective) or
+    section, a heading of an unknown section inside '# videos' or '# options', option line without ":"), ``missing_objective`` (empty objective) or
     ``invalid_option`` (unknown or repeated option).
     """
     text = text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
@@ -158,6 +154,11 @@ def parse_request(text: str) -> dict:
         elif current is None:
             if line.strip():
                 raise RunError("invalid_request", f"text before the first section ('# videos'): {line.strip()[:80]!r}")
+        elif current != "objective" and _HEADING_RE.match(line):
+            # a heading the request does not have, in '# videos' or '# options': refused, not read as a path
+            # or an option (an objective's own headings stay in the objective)
+            raise RunError("invalid_request", f"unknown section {line.strip()[:80]!r} in the request: the sections "
+                           "are '# videos', '# options' and '# objective'")
         else:
             blocks[current].append(line)
     if "videos" not in blocks:
@@ -232,43 +233,24 @@ def read_request(path: str | os.PathLike) -> dict:
 OPTION_KEYS = ("roles", "max_batches", "parallel", "analyst_effort", "curator_effort", "curation", "language",
                "range", "speakers", "sensitivity", "ignore_region", "ignore_timeline", "webcam_timeline",
                "num_speakers", "whisper_model", "audio_language")
-# the Portuguese keys (of before the rename; also the old command-line options: --max-lotes) -> the keys
-OPTION_NAMES = {"papeis": "roles", "max_lotes": "max_batches", "paralelo": "parallel",
-                "esforco_analista": "analyst_effort", "esforco_curador": "curator_effort", "curadoria": "curation",
-                "idioma": "language", "trecho": "range", "falantes": "speakers", "sensibilidade": "sensitivity",
-                "ignorar_regiao": "ignore_region", "ignorar_linha_do_tempo": "ignore_timeline",
-                "linha_do_tempo_webcam": "webcam_timeline", "num_falantes": "num_speakers",
-                "modelo_whisper": "whisper_model", "idioma_audio": "audio_language"}
-_OPTION_ALIASES = {
-    **OPTION_NAMES,
-    "papel": "roles", "roles_mode": "roles", "modo": "roles",
-    "lotes": "max_batches", "maximo_de_lotes": "max_batches",
-    "max_parallel_videos": "parallel",
-    "esforco_do_analista": "analyst_effort", "esforco_do_curador": "curator_effort",
-    "lingua": "language", "speaker_names": "speakers",
-    "ignore_regions": "ignore_region", "ignorar_regioes": "ignore_region",
-    "numero_de_falantes": "num_speakers", "quantidade_de_falantes": "num_speakers", "speaker_count": "num_speakers",
-    "n_speakers": "num_speakers", "speakers_count": "num_speakers",
-    "modelo_do_whisper": "whisper_model", "model": "whisper_model",
-    "idioma_da_fala": "audio_language", "idioma_do_audio": "audio_language", "speech_language": "audio_language",
+# other English spellings of a key (the names of workflow_args and run.json among them) -> the key
+_KEY_ALIASES = {
+    "roles_mode": "roles", "max_parallel_videos": "parallel", "speaker_names": "speakers",
+    "ignore_regions": "ignore_region", "speaker_count": "num_speakers", "n_speakers": "num_speakers",
+    "speakers_count": "num_speakers", "model": "whisper_model", "speech_language": "audio_language",
 }
 
 
 def option_key(key: str) -> str:
     k = fold(key)
-    k = _OPTION_ALIASES.get(k, k)
+    k = _KEY_ALIASES.get(k, k)
     if k not in OPTION_KEYS:
-        raise RunError("invalid_option", f"unknown option {key.strip()!r}; accepted: {', '.join(OPTION_KEYS)} "
-                                         f"(or the Portuguese {', '.join(OPTION_NAMES)})")
+        raise RunError("invalid_option", f"unknown option {key.strip()!r}; accepted: {', '.join(OPTION_KEYS)}")
     return k
 
 
-_EFFORT_PT = {"baixo": "low", "baixa": "low", "medio": "medium", "media": "medium", "alto": "high", "alta": "high"}
-_CURATION = {"plano": "plan", "plan": "plan", "inicial": "plan",
-             "lotes": "batches", "lote": "batches", "por_lote": "batches", "batches": "batches"}
-_SENS = {"low": "low", "baixa": "low", "baixo": "low", "normal": "normal", "media": "normal", "medio": "normal",
-         "high": "high", "alta": "high", "alto": "high"}
-_IDIOMA_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+_SENSITIVITIES = ("low", "normal", "high")
+_LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 
 
 def _bad(key: str, value: Any, why: str) -> RunError:
@@ -286,9 +268,9 @@ def _int(key: str, value: Any, lo: int, hi: int | None) -> int:
 
 
 def parse_range(value: Any) -> list[float]:
-    """"hh:mm:ss-hh:mm:ss" (also with "–", " to ", " a " or " até ") -> [start, end] in seconds."""
+    """"hh:mm:ss-hh:mm:ss" (also with "–" or " to ") -> [start, end] in seconds."""
     s = str(value).strip().replace("–", "-").replace("—", "-")
-    s = re.sub(r"\s+(?:to|a|ate|até)\s+", "-", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+to\s+", "-", s, flags=re.IGNORECASE)
     parts = [p.strip() for p in s.split("-")]
     if len(parts) != 2 or not all(parts):
         raise _bad("range", value, "use hh:mm:ss-hh:mm:ss")
@@ -300,8 +282,6 @@ def parse_range(value: Any) -> list[float]:
         raise _bad("range", value, "the end must be after the start")
     return [ms_to_s(t0), ms_to_s(t1)]
 
-
-parse_trecho = parse_range  # the name of before the rename, kept for scripts that import it
 
 
 def parse_speakers(value: Any) -> dict:
@@ -422,38 +402,37 @@ def normalize_options(raw: dict) -> dict:
             raise _bad(key, value, "empty value")
         if key == "roles":
             f = fold(value)
-            mode = {"agents": "agents", "agentes": "agents", "agent": "agents", "inline": "inline"}.get(f)
+            mode = {"agents": "agents", "agent": "agents", "inline": "inline"}.get(f)
             if not mode:
                 raise _bad(key, value, "use agents or inline")
             opts[key] = mode
         elif key == "max_batches":
             f = fold(value)
-            opts[key] = None if f in ("todos", "all", "0") else _int(key, value, 0, None) or None
+            opts[key] = None if f in ("all", "0") else _int(key, value, 0, None) or None
         elif key == "parallel":
             opts[key] = _int(key, value, 1, WORKFLOW_DEFAULTS["max_parallel_videos_cap"])
         elif key in ("analyst_effort", "curator_effort"):
-            f = fold(value)
-            level = _EFFORT_PT.get(f, f)
+            level = fold(value)
             if level not in EFFORT_LEVELS:
                 raise _bad(key, value, "use " + ", ".join(EFFORT_LEVELS))
             opts[key] = level
         elif key == "curation":
-            mode = _CURATION.get(fold(value))
-            if not mode:
-                raise _bad(key, value, "use plan or batches (or plano, lotes)")
+            mode = fold(value)
+            if mode not in CURATION_MODES:
+                raise _bad(key, value, "use " + " or ".join(CURATION_MODES))
             opts[key] = mode
         elif key == "language":
             s = str(value).strip().replace("_", "-")
-            if not _IDIOMA_RE.match(s):
-                raise _bad(key, value, "use a code such as pt-BR, en or es")
+            if not _LANGUAGE_RE.match(s):
+                raise _bad(key, value, "use a code such as en, pt-BR or es")
             opts[key] = s
         elif key == "range":
             opts[key] = parse_range(value)
         elif key == "speakers":
             opts[key] = parse_speakers(value)
         elif key == "sensitivity":
-            level = _SENS.get(fold(value))
-            if not level:
+            level = fold(value)
+            if level not in _SENSITIVITIES:
                 raise _bad(key, value, "use low, normal or high")
             opts[key] = level
         elif key == "ignore_region":
@@ -541,14 +520,14 @@ def scaffold_video(out_dir: str | os.PathLike) -> Path:
     return out
 
 
-# a line that Markdown, or a reader, takes for a top-level heading: "# Opções", or a setext "===" underline
+# a line that Markdown, or a reader, takes for a top-level heading: "# Options", or a setext "===" underline
 _H1_LIKE_RE = re.compile(r"^ {0,3}(?:#(?:[ \t]|$)|=+[ \t]*$)")
-_OPTIONS_H, _VIDEOS_H = "# Opções", "# Vídeos"
+_OBJECTIVE_H, _OPTIONS_H, _VIDEOS_H = "# Objective (verbatim)", "# Options", "# Videos"
 
 
 def objective_markdown(objective: str, options: list[str], videos: list[str]) -> str:
-    """objective.md (DL-5): ``# Objetivo (literal)`` exactly as given, ``# Opções``, ``# Vídeos``. An
-    objective with a line that looks like a heading of this file (``# Opções``, ``# Objetivo``...) goes
+    """objective.md (DL-5): ``# Objective (verbatim)`` exactly as given, ``# Options``, ``# Videos``. An
+    objective with a line that looks like a heading of this file (``# Options``, ``# Objective``...) goes
     inside a ``~~~`` fence, longer than any run of "~" in it, so that nobody reads that line as a section.
     An option or a video is one item on one line (``one_line``): they carry titles, file names and paths,
     and a line break in one of those would start a line that passes for a section or an item."""
@@ -559,17 +538,17 @@ def objective_markdown(objective: str, options: list[str], videos: list[str]) ->
     if any(_H1_LIKE_RE.match(line) for line in body.split("\n")):
         fence = "~" * max(3, 1 + max((len(run) for run in re.findall(r"~+", body)), default=0))
         body = f"{fence}\n{body}\n{fence}"
-    opt = "\n".join(f"- {one_line(o)}" for o in options) or "- (padrões)"
+    opt = "\n".join(f"- {one_line(o)}" for o in options) or "- (defaults)"
     vids = "\n".join(f"- {one_line(v)}" for v in videos)
-    return f"# Objetivo (literal)\n\n{body}\n\n{_OPTIONS_H}\n\n{opt}\n\n{_VIDEOS_H}\n\n{vids}\n"
+    return f"{_OBJECTIVE_H}\n\n{body}\n\n{_OPTIONS_H}\n\n{opt}\n\n{_VIDEOS_H}\n\n{vids}\n"
 
 
 def objective_options(text: str, lines: list[str]) -> str | None:
     """objective.md (``text``) with the option ``lines`` (``key: value``, as ``objective_markdown`` takes them)
-    in place of the lines of the same keys in its ``# Opções``; a key it lacks (a run older than the option)
-    is added after the last of the keys given that it has, or first. Everything else stays as it is: the
-    objective, the other options, the videos. The section is the last ``# Opções`` before the last
-    ``# Vídeos``, the two headings an objective's own lines can never be (theirs come before; options and
+    in place of the lines of the same keys in its ``# Options``; a key it lacks is added after the last of the
+    keys given that it has, or first. Everything else stays as it is: the
+    objective, the other options, the videos. The section is the last ``# Options`` before the last
+    ``# Videos``, the two headings an objective's own lines can never be (theirs come before; options and
     videos are "- " lines). None when ``text`` has no such section (a file edited by hand). A file whose
     line breaks are all "\r\n" (saved again by an editor on Windows) is read the same way, and keeps them."""
     crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
@@ -688,7 +667,7 @@ def settle_request(request: str | os.PathLike, data: bytes, sha256: str, run_dir
     counted as consumed. The run's copy, ``<run_dir>/request.md``, is written from ``data`` on success and,
     with ``copy_to_run``, on a failure that left a usable run. The file itself is touched only when it is
     ``owned`` (``in_requests``) and still has that hash: deleted on success, renamed to ``<stem>.error<ext>``
-    next to it on failure (``pedido.erro.md`` for one still named ``pedido.md``), replacing an older one.
+    next to it on failure, replacing an older one.
     Returns a warning when the file was left where it is against that rule (it changed after it was read,
     or the system refused), else None."""
     src = Path(request)
@@ -704,8 +683,7 @@ def settle_request(request: str | os.PathLike, data: bytes, sha256: str, run_dir
         if ok:
             src.unlink()
         else:
-            tag = ".erro" if src.stem.casefold() == LEGACY_REQUEST_STEM else ".error"
-            _move(src, src.with_name(f"{src.stem}{tag}{src.suffix or '.md'}"))
+            _move(src, src.with_name(f"{src.stem}.error{src.suffix or '.md'}"))
     except FileNotFoundError:
         return None   # gone already: nothing left to settle
     except OSError as exc:
@@ -716,9 +694,8 @@ def settle_request(request: str | os.PathLike, data: bytes, sha256: str, run_dir
 def consume_request(request: str | os.PathLike, run_dir: str | os.PathLike | None, ok: bool,
                     copy_to_run: bool = False) -> Path | None:
     """Success: move the request to ``<run_dir>/request.md``. Failure: rename it to
-    ``<stem>.error<ext>`` next to it (``pedido.erro.md`` for a request still named ``pedido.md``),
-    replacing an older one; with ``copy_to_run`` a copy also goes to the run folder (a video failed
-    but the others form a usable run)."""
+    ``<stem>.error<ext>`` next to it, replacing an older one; with ``copy_to_run`` a copy also goes to the
+    run folder (a video failed but the others form a usable run)."""
     src = Path(request)
     if not src.is_file():
         return None
@@ -731,26 +708,14 @@ def consume_request(request: str | os.PathLike, run_dir: str | os.PathLike | Non
             shutil.copyfile(src, Path(run_dir) / REQUEST_MD)
         except OSError:
             pass
-    tag = ".erro" if src.stem.casefold() == LEGACY_REQUEST_STEM else ".error"
-    dst = src.with_name(f"{src.stem}{tag}{src.suffix or '.md'}")
+    dst = src.with_name(f"{src.stem}.error{src.suffix or '.md'}")
     _move(src, dst)
     return dst
 
 
-# the names of before the rename, kept with the same parameters for scripts that import them
-parse_pedido = parse_request
-read_pedido = read_request
-
-
-def consume_pedido(pedido: str | os.PathLike, run_dir: str | os.PathLike | None, ok: bool,
-                   copy_to_run: bool = False) -> Path | None:
-    """``consume_request`` under its old name, with the old parameter ``pedido``."""
-    return consume_request(pedido, run_dir, ok, copy_to_run)
-
-
 # --- resume (DL-11) -----------------------------------------------------------------------------------
 
-_LATEST = {"ultimo", "ultima", "latest", "last", "recente", "mais_recente"}
+_LATEST = {"latest", "last"}
 _RUN_ID_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9][a-z0-9-]*")   # new_run: <YYYYMMDD-HHMMSS>-<slug>, never a path
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")          # one plain file name: no separator, no ".."
 
@@ -760,6 +725,19 @@ def is_run_id(ref: str) -> bool:
     return bool(_RUN_ID_RE.fullmatch(str(ref)))
 
 
+def check_run_schema(doc: Any, run_id: str) -> None:
+    """Only a run of this version is resumed: one whose run.json has ``"schema": RUN_SCHEMA``. Any other (a run
+    made before 2.0, which wrote ``va.run/1``) raises RunError ``run_too_old`` (exit 2), which prepare.py checks
+    before it touches anything: a new analysis of the same videos reuses their frames and transcription."""
+    schema = doc.get("schema") if isinstance(doc, dict) else None
+    if schema == RUN_SCHEMA:
+        return
+    shown = one_line(schema)[:40] if isinstance(schema, str) and schema.strip() else "no schema"
+    raise RunError("run_too_old", f"run {run_id} was made by an earlier version of the skill ({shown}) and cannot be "
+                                  "resumed; start a new analysis of the same videos: the frames and the transcription "
+                                  "are reused from the cache.")
+
+
 def check_run_names(videos: list, old_videos: list) -> None:
     """run.json is a file of the central folder, which anything allowed to write there can change, and a
     resume turns some of its fields into paths it deletes and writes: the video's cache folder
@@ -767,10 +745,8 @@ def check_run_names(videos: list, old_videos: list) -> None:
     (the last name of ``out_dir``). Each one must be a plain name, so that none leads out of the folder it
     belongs to. Raises ValueError (prepare.py: ``inconsistent_run``)."""
     for v, ov in zip(videos, old_videos):
-        names = {"video_key": v["video_key"], "out_dir": Path(str(ov["out_dir"])).name,
+        names = {"vid": v["vid"], "video_key": v["video_key"], "out_dir": Path(str(ov["out_dir"])).name,
                  **{f"keys.{stage}": key for stage, key in dict(v["keys"]).items()}}
-        if v.get("vid") is not None:
-            names["vid"] = v["vid"]
         for field, name in names.items():
             if not (isinstance(name, str) and _NAME_RE.fullmatch(name)):
                 raise ValueError(f"{field} is not a plain name: {name!r}")
@@ -785,7 +761,7 @@ def _run_ok(d: Path) -> bool:
 
 
 def find_run(home: str | os.PathLike, ref: str) -> Path:
-    """``latest`` (most recent run with a run.json; also ``ultimo``), a run_id (or a unique prefix of one) or a run
+    """``latest`` (most recent run with a run.json; also ``last``), a run_id (or a unique prefix of one) or a run
     folder path. Raises RunError ``run_not_found``."""
     runs = Path(home) / "runs"
     r = str(ref or "").strip().strip('"').strip("'")
@@ -814,12 +790,12 @@ def find_run(home: str | os.PathLike, ref: str) -> Path:
 
 
 def _discard(out_dir: Path, stamp: str) -> list[tuple[Path, Path]]:
-    """The moves of non-empty prompts/ and reports/ to _descartado/<stamp>/ (no ledger: start over)."""
+    """The moves of non-empty prompts/ and reports/ to _discarded/<stamp>/ (no ledger: start over)."""
     moves = []
     for name in ("prompts", "reports"):
         src = out_dir / name
         if src.is_dir() and any(src.iterdir()):
-            dst_root = out_dir / "_descartado" / stamp
+            dst_root = out_dir / "_discarded" / stamp
             dst = dst_root / name
             n = 2
             while dst.exists():
@@ -833,26 +809,16 @@ def _settle_final(folder: Path, remains: bool, label: str = "") -> tuple[bool, l
     """Is the final report of ``folder`` (a video's out_dir, or the run root for the combined one)
     done, once the moves it returns are made? Returns (exists, actions, moves).
 
-    With work left (``remains``) the final goes to ``relatorio.anterior.md`` and the answer is
-    False. A legacy ``report.md`` counts as the final too: with work left it is backed up the same
-    way (as ``report.anterior.md`` when a ``relatorio.md`` was there as well); with nothing left it
-    goes to ``relatorio.md``, the path the Workflow derives for a skipped video and the CROSS."""
-    new, old = folder / FINAL_MD, folder / LEGACY_FINAL_MD
+    With work left (``remains``) the final goes to ``final.previous.md`` and the answer is False; with
+    nothing left it is done when ``final.md`` exists, the path the Workflow derives for a skipped video and
+    the CROSS."""
+    final = folder / FINAL_MD
+    if not remains:
+        return final.is_file(), [], []
+    if not final.is_file():
+        return False, [], []
     tag = f" {label}" if label else ""
-    actions: list[str] = []
-    moves: list[tuple[Path, Path]] = []
-    if remains:
-        backup = BACKUP_MD
-        for src in (new, old):
-            if src.is_file():
-                moves.append((src, folder / backup))
-                actions.append(f"{src.name}{tag} -> {backup}")
-                backup = LEGACY_BACKUP_MD
-        return False, actions, moves
-    if not new.is_file() and old.is_file():
-        moves.append((old, new))
-        actions.append(f"{LEGACY_FINAL_MD}{tag} -> {FINAL_MD} (new name of the final report)")
-    return bool(moves) or new.is_file(), actions, moves
+    return False, [f"{FINAL_MD}{tag} -> {BACKUP_MD}"], [(final, folder / BACKUP_MD)]
 
 
 def apply_moves(moves: list[tuple[Path, Path]]) -> None:
@@ -882,41 +848,21 @@ def report_coverage(path: str | os.PathLike) -> str | None:
     return m.group(1).lower() if m else ""
 
 
-def _spans(batches: list[int]) -> str:
-    """[1, 2, 3, 5] -> "1-3, 5"."""
-    out: list[list[int]] = []
-    for n in batches:
-        if out and n == out[-1][1] + 1:
-            out[-1][1] = n
-        else:
-            out.append([n, n])
-    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
-
-
-def coverage_warning(batches: list[int]) -> str:
-    """The warning of a resume whose earlier reports have no coverage line (a run made before it)."""
-    return (f"coverage of batches {_spans(batches)} unknown: their reports were written before the coverage line "
-            "existed, so whether they saw every image is not known")
-
-
-def plan_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str,
-               legacy: bool = False) -> dict:
+def plan_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str) -> dict:
     """``resume_video`` without touching anything: the state the video will have once the moves under
     ``"moves"`` (``[(src, dst)]``, for ``apply_moves``) are made and its folder is scaffolded, which the
     caller does only after its own checks passed.
 
     With a ledger, a batch has a report when ``reports/batch_NNN.md`` is not empty and ends with the
-    analyst's coverage line (``report_coverage``); in a run made before that line (``legacy``: run.json
-    without ``coverage_line``), when it is not empty. ``todo_batches`` lists the others, up to ``last``: the
+    analyst's coverage line (``report_coverage``). ``todo_batches`` lists the others, up to ``last``: the
     batches the Workflow analyses, and only those. ``earlier_partial`` lists the batches whose report says
-    ``Coverage: partial``; ``unknown_coverage``, those of a legacy run without the line."""
+    ``Coverage: partial``."""
     out = Path(out_dir)
     last = min(n_batches, max_batches) if max_batches else n_batches
     actions: list[str] = []
     ledger = (out / "ledger.md").is_file()
     todo: list[int] = []
     partial: list[int] = []
-    unknown: list[int] = []
     if not ledger:
         moves = _discard(out, stamp)
         actions += [f"no ledger: moved to {as_posix(dst)}" for _, dst in moves]
@@ -927,8 +873,6 @@ def plan_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | No
             coverage = report_coverage(out / "reports" / f"batch_{n:03d}.md")
             if coverage == "partial":
                 partial.append(n)
-            elif coverage == "" and legacy:
-                unknown.append(n)
             elif coverage != "full":
                 todo.append(n)
                 if coverage == "":
@@ -937,26 +881,25 @@ def plan_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | No
     remains = bool(todo)
     final_exists, settled, final_moves = _settle_final(out, remains)
     actions += settled
-    # without a ledger, a prompts/ with files goes to _descartado/: no prompt is left
+    # without a ledger, a prompts/ with files goes to _discarded/: no prompt is left
     prompt = remains and ledger and (out / "prompts" / f"batch_{start:03d}.md").is_file()
     return {"start_batch": start, "last": last, "ledger_exists": ledger, "start_prompt_exists": bool(prompt),
             "final_exists": final_exists, "remaining": 0 if final_exists else len(todo),
-            "todo_batches": todo, "earlier_partial": partial, "unknown_coverage": unknown,
+            "todo_batches": todo, "earlier_partial": partial,
             "actions": actions, "moves": moves + final_moves}
 
 
-def resume_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str,
-                 legacy: bool = False) -> dict:
+def resume_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str) -> dict:
     """Resume state of one video (DL-11), applying the file moves it implies (``plan_video``, then
     ``apply_moves`` and ``scaffold_video``).
 
     Returns ``{"start_batch", "last", "ledger_exists", "start_prompt_exists", "final_exists",
-    "remaining", "todo_batches", "earlier_partial", "unknown_coverage", "actions"}``: ``todo_batches`` are
+    "remaining", "todo_batches", "earlier_partial", "actions"}``: ``todo_batches`` are
     the batches up to ``last`` without a report (``plan_video``), ``start_batch`` the first of them
     (``last + 1`` when none is missing) and ``remaining`` how many; ``final_exists`` only when
-    ``relatorio.md`` (or a legacy ``report.md``, renamed to it) exists and no batch remains.
+    ``final.md`` exists and no batch remains.
     """
-    st = plan_video(out_dir, n_batches, max_batches, stamp, legacy)
+    st = plan_video(out_dir, n_batches, max_batches, stamp)
     apply_moves(st.pop("moves"))
     scaffold_video(out_dir)
     return st
@@ -969,9 +912,9 @@ def plan_combined(run_dir: str | os.PathLike, states: list[dict]) -> tuple[bool,
 
 
 def resume_combined(run_dir: str | os.PathLike, states: list[dict]) -> tuple[bool, list[str]]:
-    """The run-root relatorio.md (combined): moved to relatorio.anterior.md when there are 2+ videos
-    and any of them will run; otherwise, if it exists, the CROSS is skipped. A legacy report.md counts
-    as it (``_settle_final``). Returns (combined_exists, actions)."""
+    """The run-root final.md (combined): moved to final.previous.md when there are 2+ videos
+    and any of them will run; otherwise, if it exists, the CROSS is skipped. Returns (combined_exists,
+    actions)."""
     exists, actions, moves = plan_combined(run_dir, states)
     apply_moves(moves)
     return exists, actions
@@ -993,7 +936,7 @@ def estimate_agents(states: list[dict], curation: str = WORKFLOW_DEFAULTS["curat
 
 def build_workflow_args(*, run_id: str, run_dir: str | os.PathLike, roles_dir: str | os.PathLike, roles_mode: str,
                         language: str, options: dict, combined_exists: bool, videos: list[dict]) -> dict:
-    """workflow_args v1 (plan, unified contract item 1); every path absolute with "/".
+    """workflow_args v2 (plan, unified contract item 1; ``SCHEMA_VERSION``); every path absolute with "/".
 
     ``videos`` items: slug, title, duration_s, n_frames, batches_dir, out_dir, batch_images and
     the resume fields (start_batch, ledger_exists, start_prompt_exists, final_exists, todo_batches,

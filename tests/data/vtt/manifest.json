@@ -9,21 +9,21 @@
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "WhisperX: SPEAKER_01:/SPEAKER_00: prefixes (SPEAKER_01 speaks first), a sentence split across the two speakers (cues 8/9), LF, no BOM"
+   "features": "WhisperX: SPEAKER_01:/SPEAKER_00: prefixes (SPEAKER_01 speaks first), a sentence split across the two speakers (cues 8/9), LF, no BOM; Portuguese on purpose (language detected from the text; the UTF-8 original of cp1252_accented.vtt)"
   },
   {
-   "file": "whisperx_falante_long_cue.vtt",
+   "file": "whisperx_speaker_long_cue.vtt",
    "timing_lines": 10,
-   "bytes": 1177,
+   "bytes": 1126,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "WhisperX with one FALANTE_? cue (cue 4) among 3 numbered speakers; cue 7: 24.82 s / 365 chars without punctuation; times in odd milliseconds (03:26.455)"
+   "features": "WhisperX with one SPEAKER_? cue (cue 4) among 3 numbered speakers; cue 7: 24.82 s / 365 chars without punctuation; times in odd milliseconds (03:26.455)"
   },
   {
    "file": "teams_voices_ids.vtt",
    "timing_lines": 14,
-   "bytes": 1921,
+   "bytes": 1860,
    "newline": "CRLF",
    "bom": false,
    "encoding": "utf-8",
@@ -32,16 +32,16 @@
   {
    "file": "teams_like_entities.vtt",
    "timing_lines": 8,
-   "bytes": 821,
+   "bytes": 771,
    "newline": "CRLF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "Teams-like: CRLF, <v Name> without cue ids, pure ASCII with every accent as a decimal character reference (&#233; &#231;&#245; &#201; and &#39; for the apostrophe), 2 overlaps between the speakers (cues 1/2, 5/6)"
+   "features": "Teams-like: CRLF, <v Name> without cue ids, pure ASCII with every accent as a decimal character reference (&#233; &#231; &#201; and &#39; for the apostrophe), 2 overlaps between the speakers (cues 1/2, 5/6)"
   },
   {
    "file": "plain_no_speakers.vtt",
    "timing_lines": 10,
-   "bytes": 658,
+   "bytes": 659,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
@@ -50,7 +50,7 @@
   {
    "file": "nohours_plain.vtt",
    "timing_lines": 8,
-   "bytes": 521,
+   "bytes": 510,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
@@ -59,7 +59,7 @@
   {
    "file": "hourswitch.vtt",
    "timing_lines": 8,
-   "bytes": 443,
+   "bytes": 426,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
@@ -68,7 +68,7 @@
   {
    "file": "stutter_dupes.vtt",
    "timing_lines": 16,
-   "bytes": 1163,
+   "bytes": 1170,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
@@ -77,16 +77,16 @@
   {
    "file": "long_single_cue.vtt",
    "timing_lines": 3,
-   "bytes": 1256,
+   "bytes": 1234,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "cue 2: 88.32 s / 1,057 chars in one line; sentences from 28 to 262 chars, ending in . ! ? and …"
+   "features": "cue 2: 88.32 s / 1,057 chars in one line; sentences from 32 to 254 chars, ending in . ! ? and …"
   },
   {
    "file": "long_nonmonotonic.vtt",
    "timing_lines": 8,
-   "bytes": 1039,
+   "bytes": 1019,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
@@ -95,7 +95,7 @@
   {
    "file": "rolling_fast.vtt",
    "timing_lines": 11,
-   "bytes": 755,
+   "bytes": 772,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
@@ -104,11 +104,11 @@
   {
    "file": "edge_cases.vtt",
    "timing_lines": 21,
-   "bytes": 1636,
+   "bytes": 1593,
    "newline": "mixed",
    "bom": true,
    "encoding": "utf-8",
-   "features": "BOM, header text + Language/Kind lines, NOTE (top and between cues)/STYLE/REGION blocks, numeric and text cue ids, Teams-like id (/18-1), cue settings, <c.x>/<i>/<b>/<v.class Name>/karaoke/ruby tags, &amp; &lt; &gt; &nbsp; &lrm; &#8203;, zero-length cue, end < start, missing blank line, comma decimal and 1-digit fraction, MM:SS timing, timing without spaces around -->, SPEAKER_02:/FALANTE_?:/'A pergunta é:' (not a speaker), two voices in one cue, tag-only cue, whitespace-only payload, seconds >= 60, a CRLF block and two CR-only blocks at the end"
+   "features": "BOM, header text + Language/Kind lines, NOTE (top and between cues)/STYLE/REGION blocks, numeric and text cue ids, Teams-like id (/18-1), cue settings, <c.x>/<i>/<b>/<v.class Name>/karaoke/ruby tags, &amp; &lt; &gt; &nbsp; &lrm; &#8203;, zero-length cue, end < start, missing blank line, comma decimal and 1-digit fraction, MM:SS timing, timing without spaces around -->, SPEAKER_02:/SPEAKER_?:/'The question is:' (not a speaker), two voices in one cue, tag-only cue, whitespace-only payload, seconds >= 60, a CRLF block and two CR-only blocks at the end"
   },
   {
    "file": "cp1252_accented.vtt",
@@ -117,7 +117,7 @@
    "newline": "LF",
    "bom": false,
    "encoding": "cp1252",
-   "features": "not valid UTF-8 (fails utf-8-sig decoding); decoded as cp1252 it equals the header and the first 6 cues of whisperx_two_speakers.vtt; the ellipsis is byte 0x85 (a control character in latin-1)"
+   "features": "not valid UTF-8 (fails utf-8-sig decoding); decoded as cp1252 it equals the header and the first 6 cues of whisperx_two_speakers.vtt; the ellipsis is byte 0x85 (a control character in latin-1); Portuguese on purpose (accented text in cp1252)"
   }
  ]
 }

@@ -1,34 +1,34 @@
 WEBVTT
 
 00:00:00.000 --> 00:00:01.400
-A agenda
+The agenda
 
 00:00:01.400 --> 00:00:02.600
-A agenda da turma
+The agenda for the class
 
 00:00:02.600 --> 00:00:04.900
-A agenda da turma fica nesta aba
+The agenda for the class is on this tab
 
 00:00:05.200 --> 00:00:07.900
-e cada linha é um horário de aula
+and each row is a class time slot
 
 00:00:08.200 --> 00:00:10.600
-as cores mostram quem é o professor
+the colors show who the teacher is
 
 00:00:11.000 --> 00:00:13.400
-verde para a manhã e azul para a tarde
+green for the morning and blue for the afternoon
 
 00:00:20.400 --> 00:00:21.050
-quando alguém troca de horário é só arrastar a célula para o dia novo que a planilha avisa todo mundo por mensagem
+when someone changes their time slot you just drag the cell to the new day and the sheet tells everyone by message
 
 00:00:21.700 --> 00:00:21.720
-Certo.
+Right.
 
 00:00:23.000 --> 00:00:23.700
-e se o dia novo já estiver ocupado a célula fica vermelha
+and if the new day is already occupied the cell turns red
 
 00:00:27.200 --> 00:00:29.600
-aí é preciso escolher outro horário
+then you have to pick another time slot
 
 00:00:29.900 --> 00:00:31.300
-é isso
+that's it

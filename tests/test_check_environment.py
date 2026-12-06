@@ -1,7 +1,6 @@
 """check_environment.py (skill root): [OK]/[MISSING]/[WARN], --json, exit 0/1, --install-agents (roles
-and the saved workflow) and --apply-permissions; the old names (verificar_ambiente.py, --install-agents,
---apply-permissions) still work; --skill, the restricted mode that SKILL.md pre-approves, and the central
-folders that no mode accepts. Always against a temporary Claude home (--claude-home /
+and the saved workflow) and --apply-permissions; --skill, the restricted mode that SKILL.md pre-approves, and
+the central folders that no mode accepts. Always against a temporary Claude home (--claude-home /
 VA_CLAUDE_HOME) and a temporary user folder (conftest's isolate_home): the real Claude Code folder is never
 touched (checked below)."""
 import functools
@@ -172,7 +171,8 @@ def test_not_ready_without_permissions(sandbox, tools_ok, capsys):
     assert any(l.startswith("[OK]      python ") for l in lines)
     assert any(l.startswith("[OK]      central-folder ") for l in lines) and (home / "runs").is_dir()
     perm = line_of(out, "permissions")
-    assert perm.startswith("[MISSING]") and "-> setup.md, step 5 (permissions)" in perm and "--apply-permissions" in perm
+    assert perm.startswith("[MISSING]") and "-> setup.md, step 5 (permissions)" in perm
+    assert "--apply-permissions" in perm
     ag = line_of(out, "agents")
     assert ag.startswith("[WARN]") and "-> setup.md, step 4 (agents)" in ag
     wf = line_of(out, "workflow")
@@ -217,7 +217,7 @@ def test_outdated_workflow_is_warn_until_reinstalled(sandbox, tools_ok, capsys):
     user, chome, home = sandbox
     installed = chome / "workflows" / "video-analysis.js"
     installed.parent.mkdir()
-    installed.write_text("export const meta = {name: 'video-analysis'}  // versão antiga", encoding="utf-8")
+    installed.write_text("export const meta = {name: 'video-analysis'}  // old version", encoding="utf-8")
     code, out = run(capsys, "--json")
     wf = item_of(json.loads(out), "workflow")
     assert wf["id"] == "workflow" and wf["state"] == "warn" and wf["copy"] == "different"
@@ -240,11 +240,11 @@ def test_workflow_copy_failure_is_missing(sandbox, tools_ok, monkeypatch, capsys
     user, chome, home = sandbox
 
     def refuse(skill_dir, chome=None):
-        raise PermissionError("acesso negado")
+        raise PermissionError("access denied")
     monkeypatch.setattr(environment, "install_workflow", refuse)
     code, out = run(capsys, "--install-agents")
     action = line_of(out, "install-workflow")
-    assert code == 1 and action.startswith("[MISSING]") and "could not copy the workflow" in action and "acesso negado" in action
+    assert code == 1 and action.startswith("[MISSING]") and "could not copy the workflow" in action and "access denied" in action
     assert "-> setup.md, step 4 (agents)" in action and line_of(out, "install-agents").startswith("[OK]")
     assert line_of(out, "workflow").startswith("[WARN]")
     assert out.splitlines()[-1] == "2 item(s) missing: run /video-analysis setup."   # the action and permissions
@@ -263,7 +263,7 @@ INSTALL_HINTS = {
 @pytest.mark.parametrize("platform", list(INSTALL_HINTS))
 def test_missing_tools_fail_the_check(sandbox, monkeypatch, capsys, platform):
     monkeypatch.setattr(environment, "tool_status", lambda name, timeout=15.0: {
-        "id": name, "ok": False, "old": False, "version": None, "path": None, "detail": f"{name} não está no PATH"})
+        "id": name, "ok": False, "old": False, "version": None, "path": None, "detail": f"{name} is not on PATH"})
     monkeypatch.setattr(environment, "module_status", lambda key: {
         "id": key, "ok": key == "numpy", "old": False, "version": None, "detail": f"{key}?"})
     # the commands of ``platform``, whatever system runs the test
@@ -319,9 +319,9 @@ def test_paths_only_resolves_the_folders(sandbox, capsys, monkeypatch, tmp_path)
     assert code == 0 and paths_of(out, home) == {"home": home.as_posix(), "claude_home": chome.as_posix()}
     assert not home.exists()
     monkeypatch.delenv("VIDEO_ANALYSIS_HOME")
-    code, out = run(capsys, "--paths", "--claude-home", tmp_path / "outro")
+    code, out = run(capsys, "--paths", "--claude-home", tmp_path / "other")
     assert paths_of(out, user / "video-analysis") == {"home": (user / "video-analysis").as_posix(),
-                                                      "claude_home": (tmp_path / "outro").as_posix()}
+                                                      "claude_home": (tmp_path / "other").as_posix()}
     with pytest.raises(SystemExit) as exc:
         run(capsys, "--paths", "--install-agents")
     assert exc.value.code == 2
@@ -329,17 +329,17 @@ def test_paths_only_resolves_the_folders(sandbox, capsys, monkeypatch, tmp_path)
 
 def test_bad_settings_json_is_not_overwritten(sandbox, tools_ok, capsys):
     user, chome, home = sandbox
-    (chome / "settings.json").write_text("{quebrado", encoding="utf-8")
+    (chome / "settings.json").write_text("{broken", encoding="utf-8")
     code, out = run(capsys, "--apply-permissions")
     assert code == 1 and "nothing was written" in out
-    assert (chome / "settings.json").read_text(encoding="utf-8") == "{quebrado"
+    assert (chome / "settings.json").read_text(encoding="utf-8") == "{broken"
 
 
 def test_apply_permissions_outside_the_home(sandbox, tools_ok, capsys, monkeypatch, tmp_path):
     """A central folder on another disk (VIDEO_ANALYSIS_HOME). On macOS and Linux no rule was written for it
     and the action still said [OK], so the setup could never end."""
     user, chome, home = sandbox
-    outside = tmp_path / "disco" / "video-analysis"
+    outside = tmp_path / "disk" / "video-analysis"
     monkeypatch.setenv("VIDEO_ANALYSIS_HOME", str(outside))
     code, out = run(capsys, "--apply-permissions", "--install-agents")
     assert code == 0 and out.splitlines()[-1] == "Ready.", out
@@ -376,7 +376,7 @@ def test_apply_permissions_without_a_rule_is_missing(sandbox, tools_ok, capsys, 
 
 
 def test_claude_home_flag_wins_over_env(sandbox, tools_ok, capsys, tmp_path):
-    other = tmp_path / "outro-claude"
+    other = tmp_path / "other-claude"
     code, out = run(capsys, "--claude-home", other, "--install-agents", "--json")
     data = json.loads(out)
     assert data["claude_home"] == other.as_posix() and (other / "agents").is_dir()
@@ -396,8 +396,8 @@ def test_claude_config_dir_moves_the_claude_home(sandbox, tools_ok, capsys, monk
     monkeypatch.delenv("VA_CLAUDE_HOME")
     code, out = run(capsys, "--paths")
     assert paths_of(out, home) == {"home": home.as_posix(), "claude_home": config.as_posix()}
-    code, out = run(capsys, "--paths", "--claude-home", tmp_path / "outro")
-    assert json.loads(out)["claude_home"] == (tmp_path / "outro").as_posix()
+    code, out = run(capsys, "--paths", "--claude-home", tmp_path / "other")
+    assert json.loads(out)["claude_home"] == (tmp_path / "other").as_posix()
     code, out = run(capsys, "--install-agents", "--apply-permissions")
     assert code == 0 and out.splitlines()[-1] == "Ready.", out
     data = json.loads((config / "settings.json").read_text(encoding="utf-8"))
@@ -425,23 +425,6 @@ def test_subprocess_with_env_override(sandbox, tmp_path):
     assert data["ready"] is False and r.returncode == 1
     assert (chome / "settings.json").is_file() and (chome / "agents").is_dir()
     assert (chome / "workflows" / "video-analysis.js").read_bytes() == WORKFLOW_SRC.read_bytes()
-
-
-def test_old_names_still_work(sandbox, tools_ok, capsys):
-    """The names of before the rename: --instalar-agentes and --aplicar-permissoes, and
-    verificar_ambiente.py, which runs check_environment.py with the same arguments and exit code."""
-    user, chome, home = sandbox
-    code, out = run(capsys, "--instalar-agentes", "--aplicar-permissoes")
-    assert code == 0 and out.splitlines()[-1] == "Ready."
-    assert line_of(out, "install-agents").startswith("[OK]") and line_of(out, "apply-permissions").startswith("[OK]")
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    r = subprocess.run([sys.executable, "-B", str(SKILL / "verificar_ambiente.py"), "--json"], capture_output=True,
-                       env=env, timeout=120)
-    data = json.loads(r.stdout.decode("utf-8"))
-    assert list(data) == ["ready", "home", "claude_home", "actions", "items"]        # the new output, not the old one
-    assert data["claude_home"] == chome.as_posix() and [i["id"] for i in data["items"]][0] == "python"
-    assert {i["id"]: i["state"] for i in data["items"]}["agents"] == "ok"
-    assert r.returncode == (0 if data["ready"] else 1)
 
 
 def _deepface(user, **fields) -> dict:
@@ -595,9 +578,9 @@ def test_install_transcription_action(sandbox, tools_ok, capsys, monkeypatch):
 # Every option of the parser, by what the restricted mode does with it (--skill as the first argument: the only
 # commands SKILL.md pre-approves). A new option goes into one of the two sets, or the first test below fails.
 SKILL_ALLOWED = {"--json", "--paths"}
-SKILL_REFUSED = {"--install-agents", "--instalar-agentes", "--apply-permissions", "--aplicar-permissoes",
-                 "--install-transcription", "--install-deepface", "--home", "--claude-home", "-h", "--help",
-                 "--skill"}          # --skill itself: the first argument, and never again
+SKILL_REFUSED = {"--install-agents", "--apply-permissions", "--install-transcription", "--install-deepface", "--home",
+                 "--claude-home", "-h", "--help",
+                 "--skill"}                                           # --skill itself: the first argument, and never again
 
 
 def parser_options() -> dict:
@@ -705,7 +688,7 @@ def test_abuse_apply_permissions_with_the_home_in_ssh(sandbox, tools_ok, capsys,
     (ssh / "id_ed25519").write_text("not a real key\n", encoding="utf-8")
     before = tree_snapshot(tmp_path)
     for argv in (["--skill", "--apply-permissions", "--home", ssh], ["--skill", "--home", ssh, "--apply-permissions"],
-                 ["--skill", "--aplicar-permissoes", f"--home={ssh}"], ["--skill", "--json", "--apply-permissions"]):
+                 ["--skill", "--apply-permissions", f"--home={ssh}"], ["--skill", "--json", "--apply-permissions"]):
         assert "is refused" in refused(capsys, *argv)
     assert tree_snapshot(tmp_path) == before
     code, out = run(capsys, "--apply-permissions", "--home", ssh, "--json")
@@ -766,7 +749,7 @@ def test_abuse_installers_under_the_pre_approved_prefix(sandbox, tools_ok, no_ac
     and --install-agents with a --claude-home of the caller's choice ran without a question. With --skill each
     one is refused before anything runs (the guards at the top fail the test if an installer is reached)."""
     before = tree_snapshot(tmp_path)
-    for argv in (["--install-transcription"], ["--install-deepface"], ["--install-agents"], ["--instalar-agentes"],
+    for argv in (["--install-transcription"], ["--install-deepface"], ["--install-agents"],
                  ["--json", "--install-transcription"], ["--install-transcription", "--json"],
                  ["--install-agents", "--claude-home", tmp_path / "anywhere"],
                  ["--claude-home", tmp_path / "anywhere", "--install-agents"],
@@ -778,8 +761,7 @@ def test_abuse_installers_under_the_pre_approved_prefix(sandbox, tools_ok, no_ac
 
 
 def test_skill_mode_as_a_process(sandbox, tmp_path):
-    """The real command lines, as Claude Code runs them: exit code 2 and nothing written for a refusal, also
-    through the old script name."""
+    """The real command lines, as Claude Code runs them: exit code 2 and nothing written for a refusal."""
     user, chome, home = sandbox
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     before = tree_snapshot(tmp_path)
@@ -792,8 +774,7 @@ def test_skill_mode_as_a_process(sandbox, tmp_path):
     assert paths_of(r.stdout.decode("utf-8"), home) == {"home": home.as_posix(), "claude_home": chome.as_posix()}
     for script, argv in (("check_environment.py", ["--skill", "--apply-permissions"]),
                          ("check_environment.py", ["--skill", "--install-agents", "--claude-home", str(tmp_path / "x")]),
-                         ("check_environment.py", ["--paths", "--skill"]),
-                         ("verificar_ambiente.py", ["--skill", "--install-agents"])):
+                         ("check_environment.py", ["--paths", "--skill"])):
         r = cli(script, *argv)
         assert r.returncode == 2 and r.stdout == b"" and b"--skill" in r.stderr, (script, argv, r.stderr)
     assert tree_snapshot(tmp_path) == before

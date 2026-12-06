@@ -27,7 +27,7 @@ DECLARED_SKIPS: list[tuple[str, str, frozenset[str] | None]] = [
     # with --run-real: the recordings of this machine, which never go into git
     ("real recordings absent", r"tests/fixtures\.local\.json not found: .*", None),
     ("real recordings absent", r"fixture \w+(: .*| not found)", None),
-    ("real recordings absent", r"prazo_real_entregas not found", None),
+    ("real recordings absent", r"delivery_deadline not found", None),
     ("real recordings absent", r"no \.vtt in tests/local .*", None),
     # tests of another system
     ("another system", r"needs PowerShell on Windows", _UNIX),
@@ -38,7 +38,8 @@ DECLARED_SKIPS: list[tuple[str, str, frozenset[str] | None]] = [
     ("another system", r"Windows has no SIGTERM a program can catch.*", _WINDOWS),
     ("another system", r"Windows has no permission bits on folders: .*", _WINDOWS),
     ("another system", r"on Windows no file name can have a control character below U\+0020: .*", _WINDOWS),
-    ("another system", r"this file system does not tell Aula\.mp4 from aula\.mp4 \(Windows, macOS\): one file, one video",
+    ("another system",
+     r"this file system does not tell Lesson\.mp4 from lesson\.mp4 \(Windows, macOS\): one file, one video",
      frozenset({"win32", "darwin"})),
     # the suite run as root (never in the CI): the permission bits do not stop it
     ("privileges", r"run as root, which reads every folder whatever its permission bits", _UNIX),

@@ -93,13 +93,13 @@ def test_classify_failure_follows_the_cause():
 
 
 def test_clean_segments():
-    segs = [{"start": np.float32(1.25), "end": np.float64("nan"), "text": " Olá ",
-             "words": [{"word": "Olá", "start": np.float32(1.25), "end": 1.5, "score": np.float32(0.9)},
+    segs = [{"start": np.float32(1.25), "end": np.float64("nan"), "text": " Hello ",
+             "words": [{"word": "Hello", "start": np.float32(1.25), "end": 1.5, "score": np.float32(0.9)},
                        {"word": "2024", "start": None}, {"word": " "}], "chars": [1]},
             {"start": 3, "end": 4, "text": "  "}]
     out = TX.clean_segments(segs, offset_s=600.0)
-    assert out == [{"text": "Olá", "start": 601.25, "words": [{"word": "Olá", "start": 601.25, "end": 601.5, "score": 0.9},
-                                                              {"word": "2024"}]}]
+    assert out == [{"text": "Hello", "start": 601.25, "words": [{"word": "Hello", "start": 601.25, "end": 601.5, "score": 0.9},
+                                                                {"word": "2024"}]}]
     json.dumps(out, allow_nan=False)
 
 
@@ -115,7 +115,7 @@ def test_arguments(tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         TX.main(["v.mp4", "--work", "w", "--asr-out", "a.json", "--diar-out", "d.json"])   # no --diar-key
     assert exc.value.code == 2
-    assert TX.main([str(tmp_path / "nao existe.mp4"), "--work", str(tmp_path), "--asr-out", str(tmp_path / "a.json")]) == 2
+    assert TX.main([str(tmp_path / "does not exist.mp4"), "--work", str(tmp_path), "--asr-out", str(tmp_path / "a.json")]) == 2
     assert "video not found" in capsys.readouterr().err
 
 

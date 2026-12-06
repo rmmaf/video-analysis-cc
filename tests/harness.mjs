@@ -68,8 +68,9 @@ const FORBIDDEN = [
   [/\bnew\s+Function\b/, 'new Function'], [/\bset(?:Timeout|Interval|Immediate)\s*\(/, 'timers'], [/\bfetch\s*\(/, 'fetch('],
   [/\bconsole\./, 'console.'], [/\bbudget\.spent\b/, 'budget.spent (adds up the whole session, not the run)'],
 ]
-// Claude Code blocks subagents from writing files with these names ("Subagents should return findings as text…").
-const BLOCKED_NAMES = /(?:^|[\/\\\s`])(?:report|summary|findings)\.md\b/i
+// Claude Code blocks subagents from writing files with these names, or names ending in them ("Subagents should return
+// findings as text…").
+const BLOCKED_NAMES = /(?:report|summary|findings|analysis)\.md\b/i
 
 let COMPILED = null, COMPILE_ERROR = null
 try {
@@ -124,15 +125,15 @@ function classify(prompt) {
 function defaults(c, ctx) { // valid success response for each mode
   const out = c.video ? fix(c.video.out_dir) : '?'
   switch (c.kind) {
-    case 'INIT': return { status: 'ok', ledger_path: `${out}/ledger.md`, prompt_path: `${out}/prompts/batch_001.md`, video_type: 'screen', focus: 'foco do lote 1' }
+    case 'INIT': return { status: 'ok', ledger_path: `${out}/ledger.md`, prompt_path: `${out}/prompts/batch_001.md`, video_type: 'screen', focus: 'focus of batch 1' }
     case 'NEXT': {
       const integ = [...c.prompt.matchAll(/^- batch (\d{3}):/gm)].map(m => +m[1])
       return { status: 'ok', integrated_through: c.n - 1, coverage: integ.map(b => ({ batch: b, state: 'complete' })),
-        prompt_path: `${out}/prompts/batch_${pad(c.n)}.md`, focus: `foco do lote ${c.n}`, carried: 'contexto passado adiante' }
+        prompt_path: `${out}/prompts/batch_${pad(c.n)}.md`, focus: `focus of batch ${c.n}`, carried: 'context carried forward' }
     }
-    case 'A': return { status: 'ok', report_path: `${out}/reports/batch_${pad(c.n)}.md`, frames_seen: c.video.batch_images[c.n - 1], frames_missing: [], notable: `achado do lote ${c.n}` }
-    case 'FINAL': return { status: 'ok', report_path: `${out}/relatorio.md`, answered: 'yes', summary: `resumo de ${c.slug}` }
-    case 'CROSS': return { status: 'ok', report_path: `${fix(ctx.args.run_dir)}/relatorio.md`, answered: 'yes', summary: 'resumo combinado' }
+    case 'A': return { status: 'ok', report_path: `${out}/reports/batch_${pad(c.n)}.md`, frames_seen: c.video.batch_images[c.n - 1], frames_missing: [], notable: `finding of batch ${c.n}` }
+    case 'FINAL': return { status: 'ok', report_path: `${out}/final.md`, answered: 'yes', summary: `summary of ${c.slug}` }
+    case 'CROSS': return { status: 'ok', report_path: `${fix(ctx.args.run_dir)}/final.md`, answered: 'yes', summary: 'combined summary' }
   }
 }
 
@@ -202,7 +203,7 @@ function contract(ctx, t, { mode = 'inline', eff = {} } = {}) {
     t(!c.attempt || has(o.label, '· 2nd'), `${id}: retry without "· 2nd" in the label`)
     t(c.attempt < 2, `${id}: more than 2 attempts`)
     t(cur || !/MODE:/.test(c.prompt), `${id}: analyst prompt with a MODE line`)
-    t(!BLOCKED_NAMES.test(c.prompt), `${id}: prompt asks for report.md, summary.md or findings.md (the harness blocks subagents from writing them)`)
+    t(!BLOCKED_NAMES.test(c.prompt), `${id}: prompt asks for report.md, summary.md, findings.md or analysis.md (Claude Code blocks subagents from writing them)`)
     const roleFile = `${rolesDir}/video-analysis-${cur ? 'curator' : 'analyst'}.md`
     if (mode === 'agents') {
       t(o.agentType === (cur ? 'video-analysis-curator' : 'video-analysis-analyst'), `${id}: agentType ${o.agentType}`)
@@ -273,30 +274,30 @@ async function allScenarios() {
     const init = P(ctx, 'INIT')
     for (const s of [`\n\nMODE: INIT\nVideo: ${v.slug} · ${v.duration} · 3 batches\n`, `Objective (verbatim) and options: ${a.objective_path}\n`,
       `Summary of the video and the batches: ${bd}/summary.json\n`, `Transcript: ${bd}/transcript.md\n`, `Overview (if it exists): ${bd}/overview.jpg\n`,
-      `Batch 1: timeline ${bd}/batch_001.md · contact sheet ${bd}/sheet_001.jpg · ${im[0]} images\n`, 'Language of the reports: pt-BR\n',
+      `Batch 1: timeline ${bd}/batch_001.md · contact sheet ${bd}/sheet_001.jpg · ${im[0]} images\n`, 'Language of the reports: en\n',
       `Write: the ledger to ${od}/ledger.md; then the prompt of batch 1 to ${od}/prompts/batch_001.md.`]) t(has(init, s), `INIT missing: ${J(s)}`)
     t(!has(init, 'this run analyses only'), 'INIT with the limited-run notice in a complete run')
     const a1 = P(ctx, 'A1')
     for (const s of [`Batch 1/3 of video ${v.slug}.\n`, `Curator prompt: ${od}/prompts/batch_001.md (read it first and follow it).\n`,
-      `Timeline: ${bd}/batch_001.md\n`, `Report: write it to ${od}/reports/batch_001.md\n`, `Images in the batch: ${im[0]} · Language of the report: pt-BR`]) t(has(a1, s), `A1 missing: ${J(s)}`)
+      `Timeline: ${bd}/batch_001.md\n`, `Report: write it to ${od}/reports/batch_001.md\n`, `Images in the batch: ${im[0]} · Language of the report: en`]) t(has(a1, s), `A1 missing: ${J(s)}`)
     const n2 = P(ctx, 'N2')
     for (const s of [`MODE: NEXT\nVideo: ${v.slug} · prepare batch 2/3\n`, `Objective: ${a.objective_path}\nLedger: ${od}/ledger.md\n`, 'Reports to integrate:\n',
       `- batch 001: ok, ${im[0]}/${im[0]} images → ${od}/reports/batch_001.md\n`,
       `Next batch: timeline ${bd}/batch_002.md · contact sheet ${bd}/sheet_002.jpg · ${im[1]} images\n`,
       `Write: the updated ledger to ${od}/ledger.md; then the prompt to ${od}/prompts/batch_002.md.`]) t(has(n2, s), `N2 missing: ${J(s)}`)
-    t(!has(n2, 'Check "Integrado até"'), 'N2 asks for the resume check without a resume')
+    t(!has(n2, 'Check "Integrated through batch"'), 'N2 asks for the resume check without a resume')
     t(has(P(ctx, 'N3'), 'prepare batch 3/3 (last of this run)\n'), 'N3 without "(last of this run)"')
     const fin = P(ctx, 'FINAL')
     for (const s of [`MODE: FINAL\nVideo: ${v.slug} · batches analysed: 3 of 3\n`, `Batch reports: ${od}/reports/batch_001.md … batch_003.md\n`,
-      'Not yet integrated into the ledger (in this run): 003 (ok); also check "Integrado até".\n', 'Partial: none · Failed: none\n',
-      `Images seen: ${sum(im)} of ${sum(im)}\n`, `Transcript (for spot checks): ${bd}/transcript.md\nLanguage: pt-BR\n`,
-      `Write the final report to ${od}/relatorio.md.`]) t(has(fin, s), `FINAL missing: ${J(s)}`)
+      'Not yet integrated into the ledger (in this run): 003 (ok); also check "Integrated through batch".\n', 'Partial: none · Failed: none\n',
+      `Images seen: ${sum(im)} of ${sum(im)}\n`, `Transcript (for spot checks): ${bd}/transcript.md\nLanguage: en\n`,
+      `Write the final report to ${od}/final.md.`]) t(has(fin, s), `FINAL missing: ${J(s)}`)
     t(!has(fin, 'partial coverage'), 'FINAL with partial coverage in a complete run')
     const R = ctx.result || {}, rv = vres(ctx)
     t(rv.status === 'ok', `status ${rv.status}`)
     t(J(rv.batches) === J({ total: 3, planned: 3, from: 1, ok: 3, partial: [], failed: [] }), `batches ${J(rv.batches)}`)
     t(rv.frames === `${sum(im)}/${sum(im)}`, `frames ${rv.frames}`)
-    t(rv.report_path === `${od}/relatorio.md` && rv.summary === `resumo de ${v.slug}` && rv.answered === 'yes', 'report_path/summary/answered')
+    t(rv.report_path === `${od}/final.md` && rv.summary === `summary of ${v.slug}` && rv.answered === 'yes', 'report_path/summary/answered')
     t(J(rv.warnings) === '[]', `unexpected warnings ${J(rv.warnings)}`)
     t(R.agents === 7 && R.roles_mode === 'inline' && R.combined === null && !('output_tokens' in R), `agents ${R.agents}, roles_mode ${R.roles_mode}, combined ${J(R.combined)}, output_tokens ${R.output_tokens}`)
     t(ctx.logs.some(l => has(l, 'plan ready (screen)')), 'log without "plan ready"')
@@ -354,7 +355,7 @@ async function allScenarios() {
     contract(ctx, t)
     t(P(ctx, 'N2', 1) === P(ctx, 'N2') + AGAIN, 'the 2nd attempt of the NEXT is not the prompt + AGAIN note')
     const a2 = callsOf(ctx, 'A2')[0] || {}
-    t(a2.contingency && has(a2.prompt, `Batch 2/3 of video ${v.slug}. There is no curator prompt for this batch: follow the default contract of your role.\nObjective: ${a.objective_path}. Context: sections 4 and 5 of ${od}/ledger.md, if it exists.\nTimeline: ${bd}/batch_002.md\nReport: write it to ${od}/reports/batch_002.md\nImages in the batch: ${im[1]} · Language of the report: pt-BR`), 'contingency prompt of A2')
+    t(a2.contingency && has(a2.prompt, `Batch 2/3 of video ${v.slug}. There is no curator prompt for this batch: follow the default contract of your role.\nObjective: ${a.objective_path}. Context: sections 4 and 5 of ${od}/ledger.md, if it exists.\nTimeline: ${bd}/batch_002.md\nReport: write it to ${od}/reports/batch_002.md\nImages in the batch: ${im[1]} · Language of the report: en`), 'contingency prompt of A2')
     t(!has(a2.prompt, 'Curator prompt:'), 'contingency cites a curator prompt')
     const lines = P(ctx, 'N3').split('\n').filter(l => l.startsWith('- batch '))
     t(lines.length === 2, `N3 should list 2 pending: ${J(lines)}`)
@@ -402,14 +403,14 @@ async function allScenarios() {
     t(rv.status === 'partial' && J(rv.batches) === J({ total: 5, planned: 5, from: 1, ok: 3, partial: [], failed: [1, 3] }), `failures not in a row: return ${J(rv)}`)
     t((callsOf(ctx, 'A2')[0] || {}).contingency && (callsOf(ctx, 'A4')[0] || {}).contingency && !(callsOf(ctx, 'A5')[0] || {}).contingency, 'contingency only where the curation failed')
 
-    const failF = { status: 'failed', report_path: '', answered: 'no', summary: 'ledger ilegível' }
+    const failF = { status: 'failed', report_path: '', answered: 'no', summary: 'unreadable ledger' }
     ctx = await run(fixture('happy'), { respond: c => (c.kind === 'FINAL' ? failF : undefined) })
     rv = vres(ctx)
     t(order(ctx) === 'INIT,A1,N2,A2,N3,A3,FINAL,FINAL', `FINAL: order ${order(ctx)}`)
-    t(rv.status === 'failed' && (rv.warnings || []).includes('final report failed twice (ledger ilegível): run /video-analysis resume'), `FINAL: return ${J(rv)}`)
+    t(rv.status === 'failed' && (rv.warnings || []).includes('final report failed twice (unreadable ledger): run /video-analysis resume'), `FINAL: return ${J(rv)}`)
   })
 
-  await scenario('resume: ledger present and batch 3 without a prompt → 1st call is NEXT 3 with "Integrado até"; cases of §3.3', async t => {
+  await scenario('resume: ledger present and batch 3 without a prompt → 1st call is NEXT 3 with "Integrated through batch"; cases of §3.3', async t => {
     const a = fixture('resume'), v = a.videos[0], od = v.out_dir, im = v.batch_images
     let ctx = await run(a)
     t(!ctx.error, `error: ${errMsg(ctx)}`)
@@ -417,9 +418,9 @@ async function allScenarios() {
     contract(ctx, t)
     const n3 = (ctx.calls[0] || {}).prompt || ''
     t(has(n3, 'MODE: NEXT\n') && has(n3, 'prepare batch 3/4\n'), 'the 1st call is not NEXT 3')
-    t(has(n3, `Check "Integrado até" in the ledger and integrate the existing reports in ${od}/reports up to batch 002.\n`), 'NEXT 3 without "Integrado até"')
+    t(has(n3, `Check "Integrated through batch" in the ledger and integrate the existing reports in ${od}/reports up to batch 002.\n`), 'NEXT 3 without "Integrated through batch"')
     t(!has(n3, 'Reports to integrate:'), 'NEXT 3 lists pending batches that do not exist')
-    t(!has(P(ctx, 'N4'), 'Check "Integrado até"') && has(P(ctx, 'N4'), `- batch 003: ok, ${im[2]}/${im[2]} images → `), 'NEXT 4')
+    t(!has(P(ctx, 'N4'), 'Check "Integrated through batch"') && has(P(ctx, 'N4'), `- batch 003: ok, ${im[2]}/${im[2]} images → `), 'NEXT 4')
     let rv = vres(ctx)
     const seen = im[2] + im[3]
     t(rv.status === 'partial' && J(rv.batches) === J({ total: 5, planned: 4, from: 3, ok: 2, partial: [], failed: [] }) && rv.frames === `${seen}/${seen}`, `return ${J(rv)}`)
@@ -436,7 +437,7 @@ async function allScenarios() {
     const c2 = fixture('resume'); c2.videos[0].start_batch = 5
     ctx = await run(c2)
     t(order(ctx) === 'FINAL', `all analysed: order ${order(ctx)}`)
-    t(has(P(ctx, 'FINAL'), 'Not yet integrated into the ledger (in this run): none; also check "Integrado até".\n'), 'FINAL without "none"')
+    t(has(P(ctx, 'FINAL'), 'Not yet integrated into the ledger (in this run): none; also check "Integrated through batch".\n'), 'FINAL without "none"')
     t(has(P(ctx, 'FINAL'), 'Images seen: no new batch in this run; batches 001–004: previous run (see the ledger)\n'), 'FINAL without the images of the empty resume')
     rv = vres(ctx)
     t(rv.frames === null && rv.batches && rv.batches.from === 5 && rv.batches.planned === 4 && rv.status === 'partial', `all analysed: return ${J(rv)}`)
@@ -460,14 +461,14 @@ async function allScenarios() {
       t(has(p, `Batch ${n}/3 of video ${v.slug}. There is no curator prompt for this batch: follow the default contract of your role.\n`)
         && has(p, `Objective: ${a.objective_path}. Context: sections 4 and 5 of ${od}/ledger.md, if it exists.\n`), `A${n} without the contingency text`)
     }
-    t(has(P(ctx, 'FINAL'), 'Not yet integrated into the ledger (in this run): 001 (ok), 002 (ok), 003 (ok); also check "Integrado até".\n'), 'FINAL without the 3 pending batches')
+    t(has(P(ctx, 'FINAL'), 'Not yet integrated into the ledger (in this run): 001 (ok), 002 (ok), 003 (ok); also check "Integrated through batch".\n'), 'FINAL without the 3 pending batches')
     const R = ctx.result || {}, rv = vres(ctx)
     t(rv.status === 'ok' && J(rv.batches) === J({ total: 3, planned: 3, from: 1, ok: 3, partial: [], failed: [] }) && J(rv.warnings) === '[]', `return ${J(rv)}`)
     t(R.agents === 5, `agents ${R.agents}`)
     t(ctx.logs[0] === `run ${a.run_id}: 1 video(s), ~5 agents, roles inline, curation only in the plan, up to 3 video(s) in parallel`, `1st log: ${ctx.logs[0]}`)
     const b = fixture('happy'); b.options.curation = 'plan'
     t(order(await run(b)) === 'INIT,A1,A2,A3,FINAL', 'curation "plan" differs from the default')
-    const c = fixture('happy'); c.options.curation = 'lotes'
+    const c = fixture('happy'); c.options.curation = 'batch'
     const cc = await run(c)
     t(!!cc.error && has(errMsg(cc), 'options.curation') && !cc.calls.length, `invalid curation accepted: ${errMsg(cc)}`)
   })
@@ -479,7 +480,7 @@ async function allScenarios() {
     t(order(ctx) === 'A3,A4,FINAL', `order ${order(ctx)}`)
     contract(ctx, t)
     t(ctx.calls.slice(0, 2).every(c => c.contingency), 'A3/A4 not in contingency')
-    t(has(P(ctx, 'FINAL'), 'Not yet integrated into the ledger (in this run): 003 (ok), 004 (ok); also check "Integrado até".\n'), 'FINAL of the resume without the pending batches')
+    t(has(P(ctx, 'FINAL'), 'Not yet integrated into the ledger (in this run): 003 (ok), 004 (ok); also check "Integrated through batch".\n'), 'FINAL of the resume without the pending batches')
     t(has(ctx.logs[0], '~3 agents'), `estimate ${ctx.logs[0]}`)   // resume with a ledger: no INIT
     const b = fixture('resume'); delete b.options.curation; b.videos[0].start_prompt_exists = true
     ctx = await run(b)
@@ -491,7 +492,7 @@ async function allScenarios() {
     const ctx = await run(a)
     t(!ctx.error && ctx.calls.length === 0, `calls ${order(ctx)} ${errMsg(ctx)}`)
     const rv = vres(ctx)
-    t(rv.status === 'skipped' && rv.report_path === `${v.out_dir}/relatorio.md` && rv.frames === null, `return ${J(rv)}`)
+    t(rv.status === 'skipped' && rv.report_path === `${v.out_dir}/final.md` && rv.frames === null, `return ${J(rv)}`)
     t(J(rv.batches) === J({ total: 3, planned: 3, from: 1, ok: 0, partial: [], failed: [] }), `batches ${J(rv.batches)}`)
     t(ctx.result.agents === 0 && ctx.result.combined === null, 'agents/combined')
     t(ctx.logs.some(l => has(l, 'video skipped')), 'log without "skipped"')
@@ -510,10 +511,10 @@ async function allScenarios() {
     t(cross.length === 1 && ctx.calls[ctx.calls.length - 1].kind === 'CROSS', 'CROSS must run once, last')
     const cp = (cross[0] || {}).prompt || ''
     t(has(cp, `MODE: CROSS\nRun: ${a.run_id}\nObjective: ${a.objective_path}\nReports per video:\n`), 'header of the CROSS')
-    for (const v of a.videos) t(has(cp, `\n- ${v.slug}: ${v.out_dir}/relatorio.md (ok)\n`), `CROSS without ${v.slug}`)
-    t(has(cp, `Language: pt-BR\nWrite the combined report to ${a.run_dir}/relatorio.md.`), 'footer of the CROSS')
+    for (const v of a.videos) t(has(cp, `\n- ${v.slug}: ${v.out_dir}/final.md (ok)\n`), `CROSS without ${v.slug}`)
+    t(has(cp, `Language: es\nWrite the combined report to ${a.run_dir}/final.md.`), 'footer of the CROSS (a report language other than English)')
     const R = ctx.result || {}
-    t(J(R.combined) === J({ report_path: `${a.run_dir}/relatorio.md`, answered: 'yes', summary: 'resumo combinado' }), `combined ${J(R.combined)}`)
+    t(J(R.combined) === J({ report_path: `${a.run_dir}/final.md`, answered: 'yes', summary: 'combined summary' }), `combined ${J(R.combined)}`)
     t(R.agents === 16 && R.roles_mode === 'agents', `agents ${R.agents}`)
     contract(ctx, t, { mode: 'agents' })
     const long = a.videos[0].slug
@@ -533,16 +534,16 @@ async function allScenarios() {
     const sk = fixture('multi'); sk.videos = sk.videos.slice(0, 2); sk.videos[0].final_exists = true
     ctx = await run(sk)
     const cp = P(ctx, 'CROSS')
-    t(callsOf(ctx, 'CROSS').length === 1 && has(cp, `- ${sk.videos[0].slug}: ${sk.videos[0].out_dir}/relatorio.md (skipped)\n`) && has(cp, `- ${sk.videos[1].slug}: ${sk.videos[1].out_dir}/relatorio.md (ok)\n`), 'skipped video goes into the CROSS')
+    t(callsOf(ctx, 'CROSS').length === 1 && has(cp, `- ${sk.videos[0].slug}: ${sk.videos[0].out_dir}/final.md (skipped)\n`) && has(cp, `- ${sk.videos[1].slug}: ${sk.videos[1].out_dir}/final.md (ok)\n`), 'skipped video goes into the CROSS')
     t(has(ctx.logs[0], '~6 agents'), `estimate ${ctx.logs[0]}`)
 
     const ce = fixture('multi'); ce.combined_exists = true
     ctx = await run(ce)
     t(!ctx.calls.some(c => c.kind === 'CROSS') && ctx.result.combined === null, 'combined_exists should not run CROSS')
 
-    ctx = await run(fixture('multi'), { respond: c => (c.kind === 'CROSS' ? { status: 'failed', report_path: '', answered: 'no', summary: 'relatório de vídeo ilegível' } : undefined) })
+    ctx = await run(fixture('multi'), { respond: c => (c.kind === 'CROSS' ? { status: 'failed', report_path: '', answered: 'no', summary: 'unreadable video report' } : undefined) })
     t(callsOf(ctx, 'CROSS').length === 2 && P(ctx, 'CROSS', 1) === P(ctx, 'CROSS') + AGAIN, 'CROSS repeated with the AGAIN note')
-    t(J(ctx.result.combined) === J({ error: 'synthesis failed twice (relatório de vídeo ilegível)' }), `combined ${J(ctx.result.combined)}`)
+    t(J(ctx.result.combined) === J({ error: 'synthesis failed twice (unreadable video report)' }), `combined ${J(ctx.result.combined)}`)
   })
 
   await scenario('size guard: refuses above 800 agents', async t => {
@@ -612,20 +613,19 @@ async function allScenarios() {
 
   await scenario('validation of workflow_args: the error names the keys', async t => {
     const a = fixture('happy'), v = a.videos[0]
-    a.schema_version = 2; v.cache_dir = v.batches_dir; delete v.batches_dir; delete v.title
-    v.batch_frames = v.batch_images; delete v.batch_images; v.final_exists = 'nao'
+    a.schema_version = 1; delete v.batches_dir; delete v.title; delete v.batch_images; v.final_exists = 'no'   // the args of an earlier version
     let ctx = await run(a)
     t(ctx.error && ctx.calls.length === 0, 'should refuse without calling agents')
-    for (const k of ['schema_version', 'videos[0].batches_dir (cache_dir is the old name)', 'videos[0].title', 'videos[0].batch_images (batch_frames is the old name)', 'videos[0].final_exists', 'run prepare.py and pass workflow_args as a JSON object, without editing'])
+    for (const k of ['schema_version', 'videos[0].batches_dir', 'videos[0].title', 'videos[0].batch_images', 'videos[0].final_exists', 'run prepare.py and pass workflow_args as a JSON object, without editing'])
       t(has(errMsg(ctx), k), `error without "${k}": ${errMsg(ctx)}`)
-    const b = fixture('happy'); b.options.analyst_effort = 'alto'; b.options.max_parallel_videos = 0; b.roles_mode = 'agent'; b.videos[0].batch_images = [20, 0]
+    const b = fixture('happy'); b.options.analyst_effort = 'very high'; b.options.max_parallel_videos = 0; b.roles_mode = 'agent'; b.videos[0].batch_images = [20, 0]
     ctx = await run(b)
     for (const k of ['options.analyst_effort', 'options.max_parallel_videos', 'roles_mode', 'videos[0].batch_images']) t(has(errMsg(ctx), k), `error without "${k}": ${errMsg(ctx)}`)
     t(!has(errMsg(ctx), 'schema_version'), 'flagged a valid key')
     const c = fixture('multi'); c.videos[1].slug = c.videos[0].slug
     ctx = await run(c)
     t(has(errMsg(ctx), 'videos[1].slug (duplicate)'), `duplicate slug: ${errMsg(ctx)}`)
-    for (const bad of [undefined, '{não é json', [1, 2]]) { ctx = await run(bad); t(has(errMsg(ctx), 'invalid workflow_args (args)'), `args ${J(bad)}: ${errMsg(ctx)}`) }
+    for (const bad of [undefined, '{not json', [1, 2]]) { ctx = await run(bad); t(has(errMsg(ctx), 'invalid workflow_args (args)'), `args ${J(bad)}: ${errMsg(ctx)}`) }
     const e = fixture('happy'); e.videos = []
     ctx = await run(e)
     t(has(errMsg(ctx), 'invalid workflow_args (videos)'), `empty videos: ${errMsg(ctx)}`)
@@ -648,10 +648,10 @@ async function allScenarios() {
     t(!('output_tokens' in ctx.result), 'the return does not carry output_tokens (budget.spent() adds up the whole session)')
 
     const two = fixture('multi'); two.videos = two.videos.slice(0, 2)
-    ctx = await run(two, { respond: c => { if (c.slug === two.videos[0].slug && c.base === 'A2') throw new Error('orçamento esgotado') } })
+    ctx = await run(two, { respond: c => { if (c.slug === two.videos[0].slug && c.base === 'A2') throw new Error('budget exhausted') } })
     t(!ctx.error, `an agent error should not bring down the workflow: ${errMsg(ctx)}`)
     rv = vres(ctx)
-    t(rv.status === 'failed' && (rv.warnings || []).includes('error: orçamento esgotado') && rv.batches && rv.batches.ok === 1, `error: return ${J(rv)}`)
+    t(rv.status === 'failed' && (rv.warnings || []).includes('error: budget exhausted') && rv.batches && rv.batches.ok === 1, `error: return ${J(rv)}`)
     t(vres(ctx, 1).status === 'ok' && !ctx.calls.some(c => c.kind === 'CROSS') && ctx.result.combined === null, 'the other video goes on; no CROSS')
 
     ctx = await run(fixture('happy'), { respond: c => {
@@ -665,10 +665,10 @@ async function allScenarios() {
     const h = fixture('happy'), od = h.videos[0].out_dir
     ctx = await run(h, { respond: c => {
       if (c.base === 'A1') return { status: 'ok', report_path: `${od}/reports/batch_001.md`.replace(/\//g, '\\').toUpperCase(), frames_seen: 20, frames_missing: [], notable: '' }
-      if (c.base === 'A2') return { status: 'ok', report_path: 'C:/outro/batch_002.md', frames_seen: 18, frames_missing: [], notable: '' }
+      if (c.base === 'A2') return { status: 'ok', report_path: 'C:/other/batch_002.md', frames_seen: 18, frames_missing: [], notable: '' }
     } })
     t(order(ctx) === 'INIT,A1,N2,A2,A2,N3,A3,FINAL', `path: order ${order(ctx)}`)
-    t(J(vres(ctx).warnings) === J(['batch 2: report written to the wrong path (C:/outro/batch_002.md)']), `path: warnings ${J(vres(ctx).warnings)}`)
+    t(J(vres(ctx).warnings) === J(['batch 2: report written to the wrong path (C:/other/batch_002.md)']), `path: warnings ${J(vres(ctx).warnings)}`)
   })
 
   await scenario('wrong path corrected on the 2nd attempt: note 5b with the two paths; batch ok, no warning', async t => {
@@ -723,10 +723,10 @@ async function allScenarios() {
     t(J(rv.batches && rv.batches.failed) === '[2]' && J(rv.warnings) === J([`batch 2: report written to the wrong path (${bad1})`]), `no 2nd response: ${J(rv)}`)
 
     // two batches in a row at the wrong path are two failures in a row of the analyst: video interrupted
-    ctx = await run(fixture('happy'), { respond: c => (c.kind === 'A' && c.n <= 2 ? { status: 'ok', report_path: 'C:/outro/lugar.md', frames_seen: im[c.n - 1], frames_missing: [], notable: '' } : undefined) })
+    ctx = await run(fixture('happy'), { respond: c => (c.kind === 'A' && c.n <= 2 ? { status: 'ok', report_path: 'C:/other/place.md', frames_seen: im[c.n - 1], frames_missing: [], notable: '' } : undefined) })
     t(order(ctx) === 'INIT,A1,A1,N2,A2,A2', `in a row: order ${order(ctx)}`)
     rv = vres(ctx)
-    t(rv.status === 'failed' && J(rv.warnings) === J(['batch 1: report written to the wrong path (C:/outro/lugar.md)', 'batch 2: report written to the wrong path (C:/outro/lugar.md)', 'analyst failed in 2 batches in a row: video interrupted']), `in a row: ${J(rv)}`)
+    t(rv.status === 'failed' && J(rv.warnings) === J(['batch 1: report written to the wrong path (C:/other/place.md)', 'batch 2: report written to the wrong path (C:/other/place.md)', 'analyst failed in 2 batches in a row: video interrupted']), `in a row: ${J(rv)}`)
     t(has(P(ctx, 'N2'), '- batch 001: FAILED, no reliable report → '), 'N2 without FAILED for batch 1')
   })
 
@@ -748,10 +748,10 @@ async function allScenarios() {
     t(order(ctx) === 'N3,A3,FINAL', `batches, hole 3: order ${order(ctx)}`)
     contract(ctx, t)
     t(has(ctx.logs[0], '~3 agents'), `batches, hole 3: estimate ${ctx.logs[0]}`)
-    t(has(P(ctx, 'N3'), `Check "Integrado até" in the ledger and integrate the existing reports in ${od}/reports up to batch 002.\n`), 'N3 without "Integrado até"')
+    t(has(P(ctx, 'N3'), `Check "Integrated through batch" in the ledger and integrate the existing reports in ${od}/reports up to batch 002.\n`), 'N3 without "Integrated through batch"')
     let fin = P(ctx, 'FINAL')
     t(has(fin, 'batches analysed: 5 of 5\n') && has(fin, `${od}/reports/batch_001.md … batch_005.md\n`), 'FINAL: batches analysed or reports')
-    t(has(fin, 'Not yet integrated into the ledger (in this run): 003 (ok); also check "Integrado até".\n'), 'FINAL: not yet integrated')
+    t(has(fin, 'Not yet integrated into the ledger (in this run): 003 (ok); also check "Integrated through batch".\n'), 'FINAL: not yet integrated')
     t(has(fin, `Images seen: ${im[2]} of ${im[2]} in batches 003 of this run; batches 001–002, 004–005: previous run (see the ledger)\n`), `FINAL: images seen ${J(fin.split('\n').find(l => l.startsWith('Images seen')))}`)
     let rv = vres(ctx)
     t(rv.status === 'ok' && J(rv.batches) === J({ total: 5, planned: 5, from: 3, ok: 1, partial: [], failed: [] }) && rv.frames === `${im[2]}/${im[2]}`, `batches, hole 3: return ${J(rv)}`)
@@ -766,7 +766,7 @@ async function allScenarios() {
     t(order(ctx) === 'N2,A2,N4,A4,FINAL', `batches, holes 2 and 4: order ${order(ctx)}`)
     t(has(ctx.logs[0], '~5 agents'), `batches, holes 2 and 4: estimate ${ctx.logs[0]}`)
     const n4 = P(ctx, 'N4')
-    t(has(n4, `Reports to integrate:\n- batch 002: ok, ${im[1]}/${im[1]} images → ${od}/reports/batch_002.md\nCheck "Integrado até" in the ledger and integrate the existing reports in ${od}/reports up to batch 003.\n`), `N4: ${J(n4)}`)
+    t(has(n4, `Reports to integrate:\n- batch 002: ok, ${im[1]}/${im[1]} images → ${od}/reports/batch_002.md\nCheck "Integrated through batch" in the ledger and integrate the existing reports in ${od}/reports up to batch 003.\n`), `N4: ${J(n4)}`)
     t(has(P(ctx, 'FINAL'), `in batches 002, 004 of this run; batches 001, 003, 005: previous run (see the ledger)\n`), 'FINAL of the two holes: images seen')
     rv = vres(ctx)
     t(rv.status === 'ok' && J(rv.batches) === J({ total: 5, planned: 5, from: 2, ok: 2, partial: [], failed: [] }), `batches, holes 2 and 4: return ${J(rv)}`)
@@ -836,10 +836,10 @@ async function allScenarios() {
     t(has(ctx.logs[0], '~505 agents'), `estimate ${ctx.logs[0]}`)
     t(ctx.calls.length <= 1000, `${ctx.calls.length} agents launched`)
     t(callsOf(ctx, 'FINAL').length === 2 && callsOf(ctx, 'CROSS').length === 1, `FINAL and CROSS: ${callsOf(ctx, 'FINAL').length}, ${callsOf(ctx, 'CROSS').length}`)
-    t(J(ctx.result.combined) === J({ report_path: `${a.run_dir}/relatorio.md`, answered: 'yes', summary: 'resumo combinado' }), `combined ${J(ctx.result.combined)}`)
+    t(J(ctx.result.combined) === J({ report_path: `${a.run_dir}/final.md`, answered: 'yes', summary: 'combined summary' }), `combined ${J(ctx.result.combined)}`)
     a.videos.forEach((v, i) => {
       const rv = vres(ctx, i), w = (rv.warnings || []).find(x => x.startsWith('agent cap close (1000 per run): stopped before batch ')) || ''
-      t(rv.status === 'partial' && rv.report_path === `${v.out_dir}/relatorio.md`, `${v.slug}: return ${J(rv)}`)
+      t(rv.status === 'partial' && rv.report_path === `${v.out_dir}/final.md`, `${v.slug}: return ${J(rv)}`)
       t(w === `agent cap close (1000 per run): stopped before batch ${rv.batches.planned + 1}, to leave room for the final reports`, `${v.slug}: warning ${J(rv.warnings)}`)
       t(rv.batches.planned > 200 && rv.batches.planned < 250, `${v.slug}: planned ${rv.batches.planned}`)
       t(has(P(ctx, 'FINAL', 0, v.slug), `batches analysed: ${rv.batches.planned} of 250 (partial coverage: say so in the report)\n`), `${v.slug}: FINAL`)
@@ -851,9 +851,9 @@ async function allScenarios() {
   })
 
   await scenario('an error in the synthesis becomes combined.error; the videos keep their results', async t => {
-    const ctx = await run(fixture('multi'), { respond: c => { if (c.kind === 'CROSS') throw new Error('falha do agente') } })
+    const ctx = await run(fixture('multi'), { respond: c => { if (c.kind === 'CROSS') throw new Error('agent failure') } })
     t(!ctx.error, `the synthesis brought down the workflow: ${errMsg(ctx)}`)
-    t(J(ctx.result && ctx.result.combined) === J({ error: 'synthesis failed: falha do agente' }), `combined ${J(ctx.result && ctx.result.combined)}`)
+    t(J(ctx.result && ctx.result.combined) === J({ error: 'synthesis failed: agent failure' }), `combined ${J(ctx.result && ctx.result.combined)}`)
     t(((ctx.result && ctx.result.videos) || []).length === 3 && ctx.result.videos.every(v => v.status === 'ok' && v.report_path), 'the videos lost their results')
   })
 }
@@ -863,7 +863,7 @@ async function dumpTemplates(outFile) {
   const v1 = { slug: '{slug}', title: '{title}', duration: '{duration}', n_frames: 100, batches_dir: '{batches_dir}', out_dir: '{out_dir}',
     batch_images: [18, 20, 19, 20, 17], start_batch: 1, ledger_exists: false, start_prompt_exists: false, final_exists: false }
   const v2 = { ...v1, slug: '{slug2}', title: '{title2}', duration: '{duration2}', n_frames: 31, batches_dir: '{batches_dir2}', out_dir: '{out_dir2}', batch_images: [15, 16] }
-  const ph = { schema_version: 1, run_id: '{run_id}', run_dir: '{run_dir}', objective_path: '{objective_path}', roles_dir: '{roles_dir}',
+  const ph = { schema_version: 2, run_id: '{run_id}', run_dir: '{run_dir}', objective_path: '{objective_path}', roles_dir: '{roles_dir}',
     roles_mode: 'agents', language: '{language}', options: { max_batches: 3, max_parallel_videos: 1, curation: 'batches' }, combined_exists: false, videos: [v1, v2] }
   const ctx = await run(ph, { respond: c => {
     if (c.slug !== '{slug}') return undefined

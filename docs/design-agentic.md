@@ -4,17 +4,17 @@
 
 This is a read-only design. Nothing was created or changed. Prior art and conventions I checked:
 
-- `C:\Users\joana\AppData\Local\Temp\claude\C--Users-joana-Documents-norte-workfolder--shared\7f3a9c2e-1b4d-4e8a-9c6f-2d5e8a1b3c4f\scratchpad\wf_videos.js`, `wf_videos_run.js`, `wf_videos_complemento.js`, `consolidar_videos.py`, `preparar_janelas.py`, `frames.py`, `rodar_frames.log`
-- `C:\Users\joana\.claude\skills\modelo-skill\SKILL.md`, `setup.md` and `verificar_ambiente.py`
+- the September prototype in `C:\Users\joana\AppData\Local\Temp\claude\C--Users-joana-Videos\7f3a9c2e-1b4d-4e8a-9c6f-2d5e8a1b3c4f\scratchpad\`: `wf_videos.js`, `wf_videos_run.js`, a workflow for a complement pass, a script that merged the results, one that prepared the windows of frames, `frames.py` and the log of its run
+- the `SKILL.md`, `setup.md` and environment verifier of your template skill, in `C:\Users\joana\.claude\skills\`
 - `C:\Users\joana\.claude\settings.json`, which has no `permissions` block yet
-- the fixture `C:\Users\joana\Downloads\prazo_real_entregas.mp4`: 7:21, 1920×1080, 98 cues, **no speaker labels**
+- the fixture `C:\Users\joana\Downloads\delivery_deadline.mp4`: 7:21, 1920×1080, 98 cues, **no speaker labels**
 - Node v24.16, Python 3.14.5 and ffmpeg 8.1 are all installed.
 
 **What the prior art teaches**
 
-- **Analysts skipped frames in big windows.** Windows of 50 frames run on Sonnet with medium effort left frames unopened. A second "complemento" workflow had to re-run 20 windows, each missing 17 to 38 frames. So batches should be about 20 frames, the script should check the frame count, and the retry should be a "complement" retry.
+- **Analysts skipped frames in big windows.** Windows of 50 frames run on Sonnet with medium effort left frames unopened. A second "complement" workflow had to re-run 20 windows, each missing 17 to 38 frames. So batches should be about 20 frames, the script should check the frame count, and the retry should be a "complement" retry.
 - **Quota was a real limit.** The old run switched to `sonnet`/`medium` "so as not to exceed the token quota".
-- **The ECONOMIA block worked.** It asked for blocks of 8 to 10 parallel Reads, no re-reading, and a single line for participant-grid frames. The analyst role reuses it.
+- **The economy block worked.** It asked for blocks of 8 to 10 parallel Reads, no re-reading, and a single line for participant-grid frames. The analyst role reuses it.
 - **Long videos produce many frames.** A 55-minute meeting gave 1,001 distinct frames; a 100-minute one gave 2,056. Sequential cost and time on long videos is the main risk (§11).
 - **Big returns are avoidable.** The old flow returned large objects through the journal and merged them with Python. The new flow writes files and returns tiny status objects.
 
@@ -22,7 +22,7 @@ This is a read-only design. Nothing was created or changed. Prior art and conven
 
 ## 0. Key decisions
 
-1. **The main agent only launches and reports.** It parses the request, writes `pedido.md`, runs `prepare.py`, calls `Workflow(scriptPath, args)`, then presents the returned summaries. It never reads frames, batch files, transcripts, prompts, the ledger or batch reports.
+1. **The main agent only launches and reports.** It parses the request, writes `request.md`, runs `prepare.py`, calls `Workflow(scriptPath, args)`, then presents the returned summaries. It never reads frames, batch files, transcripts, prompts, the ledger or batch reports.
 2. **Each video runs as one strict sequence:**
    - INIT (curator, Opus): plan, ledger and prompt 1.
    - For each batch n: analyst (Sonnet) reads frames and cues and writes a report; then curator NEXT (Opus) updates the ledger and writes prompt n+1.
@@ -36,7 +36,7 @@ This is a read-only design. Nothing was created or changed. Prior art and conven
 5. **Frame integrity is checked twice.**
    - The analyst returns `frames_seen` and `frames_missing`. The script compares them with `batch_frames[n-1]` from the args. On a mismatch it runs one complement retry; if that also fails, the batch becomes a partial or failed gap.
    - When curator NEXT integrates a report, it also checks that the per-frame table covers every frame (`coverage[]`). This is an adversarial check that costs no extra agent.
-6. **Resume works from files** (`prepare.py --resume`). The ledger header `Integrado até o lote: NNN` makes every curator step idempotent. `resumeFromRunId` is not relied on.
+6. **Resume works from files** (`prepare.py --resume`). The ledger header `Integrated through batch: NNN` makes every curator step idempotent. `resumeFromRunId` is not relied on.
 7. **Effort per role:** INIT `high`, NEXT `medium`, FINAL and CROSS `high`, analyst `medium`.
 8. **Size budgets:**
    - batch prompt ≤ 450 words
@@ -53,7 +53,7 @@ Skill folder, `C:\Users\joana\.claude\skills\video-analysis\` (my layer, plus `s
 |---|---|
 | `SKILL.md` | entry point |
 | `setup.md` | setup procedure |
-| `check_environment.py` | at the root, matching the user's existing skills (where it is `verificar_ambiente.py`) |
+| `check_environment.py` | at the root, matching the user's existing skills |
 | `agents\video-analysis-curator.md` | canonical curator role |
 | `agents\video-analysis-analyst.md` | canonical analyst role |
 | `workflow\video-analysis.js` | the Workflow script |
@@ -67,9 +67,9 @@ Workspace, `C:\Users\joana\video-analysis\`:
 | path | contents |
 |---|---|
 | `cache\<slug>-<hash8>\` | deterministic outputs; agents only read here |
-| `runs\<run_id>\` | `objective.md`, `run.json`, `pedido.md`, combined `report.md` |
+| `runs\<run_id>\` | `objective.md`, `run.json`, `request.md`, combined `report.md` |
 | `runs\<run_id>\<slug>\` | `ledger.md`, `report.md`, `prompts\`, `reports\` |
-| `pedidos\pedido.md` | temporary; consumed by `prepare.py` |
+| `requests\request.md` | temporary; consumed by `prepare.py` |
 | `roles\` | role copies, refreshed by `prepare.py` on every run |
 | `logs\` | `prepare.py` progress logs |
 
@@ -82,18 +82,18 @@ Workspace, `C:\Users\joana\video-analysis\`:
 ```json
 {
   "schema_version": 1,
-  "run_id": "20261006-153012-prazo-real-entregas",
-  "run_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-prazo-real-entregas",
-  "objective_path": "C:/Users/joana/video-analysis/runs/20261006-153012-prazo-real-entregas/objective.md",
+  "run_id": "20261006-153012-delivery-deadline",
+  "run_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-delivery-deadline",
+  "objective_path": "C:/Users/joana/video-analysis/runs/20261006-153012-delivery-deadline/objective.md",
   "roles_dir": "C:/Users/joana/video-analysis/roles",
   "roles_mode": "inline",
-  "language": "pt-BR",
+  "language": "en",
   "options": { "max_batches": 2, "max_parallel_videos": 3, "analyst_effort": "medium", "curator_effort": "medium" },
   "combined_exists": false,
   "videos": [{
-    "slug": "prazo-real-entregas",
-    "cache_dir": "C:/Users/joana/video-analysis/cache/prazo-real-entregas-1a2b3c4d",
-    "out_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-prazo-real-entregas/prazo-real-entregas",
+    "slug": "delivery-deadline",
+    "cache_dir": "C:/Users/joana/video-analysis/cache/delivery-deadline-1a2b3c4d",
+    "out_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-delivery-deadline/delivery-deadline",
     "duration": "00:07:21", "n_frames": 86,
     "batch_frames": [20, 22, 21, 23],
     "start_batch": 1, "ledger_exists": false, "start_prompt_exists": false, "final_exists": false
@@ -107,13 +107,13 @@ Workspace, `C:\Users\joana\video-analysis\`:
 
 ```json
 {"status":"ok","run_id":"…","run_dir":"…",
- "videos":[{"slug":"prazo-real-entregas","duration":"00:07:21","frames":86,"batches":4,"cache":"novo","warnings":[]}],
+ "videos":[{"slug":"delivery-deadline","duration":"00:07:21","frames":86,"batches":4,"cache":"new","warnings":[]}],
  "estimate":{"batches":4,"agents":9},"env":{"permissions_ok":true,"agents_current":false},"warnings":[],
  "script_path":"C:/Users/joana/.claude/skills/video-analysis/workflow/video-analysis.js",
  "workflow_args":{…}}
 ```
 
-On error: `{"status":"erro","erro":"video_nao_encontrado","detalhe":"…"}`.
+On error: `{"status":"error","error":"video_not_found","detail":"…"}`.
 
 ### 1.3 Changes I need from the deterministic layer (please relay)
 
@@ -121,25 +121,25 @@ On error: `{"status":"erro","erro":"video_nao_encontrado","detalhe":"…"}`.
 
 - **DL-1. Forward-slash absolute paths everywhere.** Use `C:/Users/...` in `workflow_args`, `summary.json` and `batch_NNN.md`. The main agent copies the args JSON into a tool call, and backslashes would need escaping, which is error-prone.
 - **DL-2. Input through a request file.**
-  - New run: `--pedido <md>`; that one file carries the videos, the objective and the options.
-  - Resume: `--resume <run_id|run_dir|ultimo> [--papeis X] [--max-lotes N]`.
-  - `pedido.md` has fixed headings (`# videos`, `# objetivo`, `# opcoes`; format in §6).
-  - The file is always consumed: moved into the run dir on success, renamed `pedido.erro.md` on failure. This keeps the next Write from failing because the file already exists.
-  - Recognised options: `papeis`, `max_lotes`, `paralelo`, `esforco_analista`, `idioma`, `trecho`.
+  - New run: `--request <md>`; that one file carries the videos, the objective and the options.
+  - Resume: `--resume <run_id|run_dir|latest> [--roles X] [--max-batches N]`.
+  - `request.md` has fixed headings (`# videos`, `# objective`, `# options`; format in §6).
+  - The file is always consumed: moved into the run dir on success, renamed `request.error.md` on failure. This keeps the next Write from failing because the file already exists.
+  - Recognised options: `roles`, `max_batches`, `parallel`, `analyst_effort`, `language`, `range`.
 - **DL-3. stdout is only the JSON** in §1.2. Progress goes to `logs/prepare-<run_id>.log`.
 - **DL-4. `workflow_args` exactly as in §1.1**, with the resume fields defined in DL-11.
 
 **Run folder and roles**
 
 - **DL-5. Run folder scaffolding.**
-  - Create `objective.md` with three sections: `# Objetivo (literal)`, `# Opções`, `# Vídeos`.
+  - Create `objective.md` with three sections: `# Objective (verbatim)`, `# Options`, `# Videos`.
   - Create `run.json` (a snapshot of the args and options, used by resume).
   - Create `<slug>/prompts/` and `<slug>/reports/`.
   - Slugs are ASCII, at most 40 characters, and deduplicated with `-2`.
 - **DL-6. Role copies.**
   - On every run, copy the skill's `agents/*.md` into `<workspace>/roles/`. Inline agents can then read their role inside the already-allowed workspace, with no extra permission rule for the skill folder.
   - `env.agents_current` is true when the copies in `~/.claude/agents/` are byte-identical to the skill's copies.
-  - If `papeis: agents` was requested but the installed copies are not current, downgrade to `inline` and add a warning.
+  - If `roles: agents` was requested but the installed copies are not current, downgrade to `inline` and add a warning.
 
 **Data files**
 
@@ -155,7 +155,7 @@ On error: `{"status":"erro","erro":"video_nao_encontrado","detalhe":"…"}`.
   - Prefer cutting at the largest time gap or scene change.
 - **DL-10. `transcript.md`.**
   - Merge consecutive cues from the same speaker into paragraphs, each starting with `[hh:mm:ss]`. This gives fewer lines and fewer tokens.
-  - Write "sem legenda" when there is no `.vtt`.
+  - Write `(no subtitles)` when there is no `.vtt`.
 - **DL-16. `batch_NNN.md` content.**
   - A header with batch number, interval, frame-id range and frame count.
   - Per frame: id, absolute path, interval, and its cues (each cue once, with timestamp and speaker when known).
@@ -165,14 +165,14 @@ On error: `{"status":"erro","erro":"video_nao_encontrado","detalhe":"…"}`.
 
 - **DL-11. Resume semantics.**
   - `start_batch` is the first batch (up to `last` for the current `max_batches`) that has no `reports/batch_NNN.md`.
-  - No `ledger.md`: move `prompts/` and `reports/` into `_descartado/` and set `start_batch=1`.
-  - If `report.md` exists and work remains, rename it `report.anterior.md`. Do the same for the run-root `report.md` when any video will run. FINAL and CROSS can then write without a Read-before-Write.
+  - No `ledger.md`: move `prompts/` and `reports/` into `_discarded/` and set `start_batch=1`.
+  - If `report.md` exists and work remains, rename it `report.previous.md` (today `final.md` and `final.previous.md`: see the errata of `docs/plan.md`). Do the same for the run-root `report.md` when any video will run. FINAL and CROSS can then write without a Read-before-Write.
   - `final_exists` is true only when `report.md` exists and `start_batch > last`.
   - `start_prompt_exists` means `prompts/batch_{start}.md` exists.
-- **DL-12. Size guard.** Compute `estimate.agents = Σ(R+2) + (videos>1)` (R+1 when resuming with a ledger: no INIT; with `curation: batches`, `Σ(2·R+1)`), where R is the number of batches left to analyse for that video. Refuse above 800 (`erro: run_grande_demais`) unless `--forcar` is given.
+- **DL-12. Size guard.** Compute `estimate.agents = Σ(R+2) + (videos>1)` (R+1 when resuming with a ledger: no INIT; with `curation: batches`, `Σ(2·R+1)`), where R is the number of batches left to analyse for that video. Refuse above 800 (`error: run_too_large`) unless `--ignore-agent-limit` is given.
 - **DL-13. `env.permissions_ok`.** Parse `~/.claude/settings.json` for allow rules that cover the workspace, through `scripts/va/environment.py`.
 - **DL-14. Missing `.vtt`.** Warn and continue.
-- **DL-15. Optional `trecho`.** Keep only batches that overlap the time range, with frame ids unchanged.
+- **DL-15. Optional `range`.** Keep only batches that overlap the time range, with frame ids unchanged.
 
 ---
 
@@ -182,18 +182,18 @@ On error: `{"status":"erro","erro":"video_nao_encontrado","detalhe":"…"}`.
    - Ask only if the objective is missing: one question with two example objectives.
    - Also ask if no video path can be identified.
 2. **Pick the roles mode.** Use `agents` if `video-analysis-curator` and `video-analysis-analyst` both appear in the Agent tool's list of agent types; otherwise use `inline`.
-3. **Write the request.** Use the Write tool to create `C:\Users\joana\video-analysis\pedidos\pedido.md` with the videos, the objective and `papeis:`. This avoids all shell quoting of paths with spaces and objectives with quotes.
-4. **Prepare.** Run `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --pedido "C:/Users/joana/video-analysis/pedidos/pedido.md"` with the **Bash** tool and a timeout of 600000.
+3. **Write the request.** Use the Write tool to create `C:\Users\joana\video-analysis\requests\request.md` with the videos, the objective and `roles:`. This avoids all shell quoting of paths with spaces and objectives with quotes.
+4. **Prepare.** Run `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --request "C:/Users/joana/video-analysis/requests/request.md"` with the **Bash** tool and a timeout of 600000.
    - Use background mode for a folder or more than one video.
-   - On `status: erro`, report it in one sentence.
+   - On `status: error`, report it in one sentence.
    - If `env.permissions_ok` is false, warn and offer setup.
    - If `estimate.agents` is above 80, state the batches, agents and rough duration (about 4 minutes per batch, videos in parallel), then ask before continuing.
 5. **Launch.** Call `Workflow({scriptPath: <script_path>, args: <workflow_args as a JSON object>})`.
    - Load the tool with `ToolSearch select:Workflow` if it is deferred.
-   - Reply in 3 lines or fewer: run_id, batches, agents, run folder, "aviso quando terminar". End the turn and do not poll.
+   - Reply in 3 lines or fewer: run_id, batches, agents, run folder, "I'll let you know when it finishes". End the turn and do not poll.
 6. **Present.** When the notification arrives, show per video: status, batches, frames, `summary`, report path and up to 3 warnings. Show `combined` if present.
 
-**Token rules for the main agent.** Never Read frames, contact sheets, `batches/`, `frames.json`, `cues.json`, `timeline.json`, `transcript.md`, `prompts/`, `ledger.md` or `reports/`. Never run ffmpeg or write ad-hoc frame scripts. Never echo the prepare JSON or the args. Read a `report.md` only when the user asks something the summary does not answer; read a single frame or batch report only when the user names it. For "go deeper on a stretch", start a new run with `--trecho`, which reuses the cache.
+**Token rules for the main agent.** Never Read frames, contact sheets, `batches/`, `frames.json`, `cues.json`, `timeline.json`, `transcript.md`, `prompts/`, `ledger.md` or `reports/`. Never run ffmpeg or write ad-hoc frame scripts. Never echo the prepare JSON or the args. Read a `report.md` only when the user asks something the summary does not answer; read a single frame or batch report only when the user names it. For "go deeper on a stretch", start a new run with `--range`, which reuses the cache.
 
 ---
 
@@ -328,7 +328,7 @@ function nextPrompt(v, P, n, last, pending, resumed) {
     L.push('Reports to integrate:')
     for (const p of pending) L.push(`- batch ${pad(p.n)}: ${stateText(p)} → ${P.report(p.n)}${p.state === 'failed' ? ` (speech of the segment: ${P.timeline(p.n)})` : ''}`)
   }
-  if (n > 1 && (resumed || !pending.length)) L.push(`Check "Integrado até" in the ledger and integrate the existing reports in ${P.reports} up to batch ${pad(n - 1)}.`)
+  if (n > 1 && (resumed || !pending.length)) L.push(`Check "Integrated through" in the ledger and integrate the existing reports in ${P.reports} up to batch ${pad(n - 1)}.`)
   L.push(`Next batch: timeline ${P.timeline(n)} · contact sheet ${P.contact(n)} · ${v.batch_frames[n - 1]} frames`,
     `Write: the updated ledger to ${P.ledger}; then the prompt to ${P.prompt(n)}.`)
   return L.join('\n')
@@ -352,7 +352,7 @@ const finalPrompt = (v, P, B, last, res, pending) => [
   `Video: ${v.slug} · batches analysed: ${res.planned} of ${B}${res.planned < B ? ' (partial coverage: say so in the report)' : ''}`,
   `Objective: ${A.objective_path}`, `Ledger: ${P.ledger}`,
   `Batch reports: ${P.reports}/batch_001.md … batch_${pad(last)}.md`,
-  `Not yet integrated into the ledger (in this run): ${pending.length ? pending.map(p => `${pad(p.n)} (${p.state})`).join(', ') : 'none'}; also check "Integrado até".`,
+  `Not yet integrated into the ledger (in this run): ${pending.length ? pending.map(p => `${pad(p.n)} (${p.state})`).join(', ') : 'none'}; also check "Integrated through".`,
   `Partial: ${res.partial.join(', ') || 'none'} · Failed: ${res.failed.join(', ') || 'none'}`,
   `Transcript (for spot checks): ${P.transcript}`, `Language: ${A.language}`,
   `Write the final report to ${P.final}.`,
@@ -428,7 +428,7 @@ async function runVideo(v) {
 
   const fin = await twice(k => call('curator', finalPrompt(v, P, B, last, res, pending) + (k ? AGAIN : ''),
     { label: `report · ${tag}${k ? ' · 2nd' : ''}`, phase: 'Report', schema: S_FINAL, effort: EFF.final }), r => r.status !== 'failed')
-  if (!fin) { res.status = 'failed'; res.warnings.push('final report failed twice: run /video-analysis retomar'); return res }
+  if (!fin) { res.status = 'failed'; res.warnings.push('final report failed twice: run /video-analysis resume'); return res }
   Object.assign(res, { report_path: fin.report_path || P.final, summary: fin.summary, answered: fin.answered })
   if (res.partial.length || res.failed.length || fin.status === 'partial' || res.planned < B) res.status = 'partial'
   return res
@@ -437,7 +437,7 @@ async function runVideo(v) {
 const remaining = v => (v.final_exists ? 0 : Math.max(0, lastOf(v) - (v.ledger_exists ? Math.max(1, Number(v.start_batch) || 1) : 1) + 1))
 const planned = A.videos.reduce((s, v) => s + (v.final_exists ? 0 : 2 * remaining(v) + 1), 0) + (A.videos.length > 1 ? 1 : 0)
 log(`run ${A.run_id}: ${A.videos.length} video(s), ~${planned} agents, roles ${MODE}, up to ${PAR} video(s) in parallel`)
-if (planned > 800) throw new Error(`run too large (~${planned} agents; Workflow cap 1000): split into smaller runs or use max_batches/trecho`)
+if (planned > 800) throw new Error(`run too large (~${planned} agents; Workflow cap 1000): split into smaller runs or use max_batches/range`)
 
 const queue = A.videos.map((v, i) => ({ v, i }))
 const results = new Array(A.videos.length)
@@ -474,7 +474,7 @@ return {
 |---|---|---|---|
 | no | — | — | INIT, then from batch 1 |
 | yes | k | yes | analyst k runs directly |
-| yes | k | no | NEXT k ("check Integrado até"), then analyst k |
+| yes | k | no | NEXT k ("check Integrated through"), then analyst k |
 | yes | last+1 | — | FINAL only |
 
 `final_exists` skips the video.
@@ -500,9 +500,9 @@ color: purple
 
 I added `Grep` beyond your list. It lets FINAL and CROSS search `reports/` and long transcripts instead of reading whole files.
 
-### 4.2 System prompt outline (pt-BR, target ≈ 2.5 to 3k tokens)
+### 4.2 System prompt outline (target ≈ 2.5 to 3k tokens)
 
-1. **Your role.** "You plan and drive the analysis of a video in batches. The one who opens the frames at full resolution is the analyst (Sonnet), which only executes the prompt you write: it does not see the ledger or the earlier batches, only what you put in the prompt. Your criterion is always the user's objective. Too much context costs in every following batch; too little context makes the analyst get references wrong ('esse relatório', 'aquela tela')."
+1. **Your role.** "You plan and drive the analysis of a video in batches. The one who opens the frames at full resolution is the analyst (Sonnet), which only executes the prompt you write: it does not see the ledger or the earlier batches, only what you put in the prompt. Your criterion is always the user's objective. Too much context costs in every following batch; too little context makes the analyst get references wrong ('that report', 'that screen')."
 2. **Environment and limits.**
    - Windows, absolute paths with "/".
    - Tools: Read (text and image), Write, Edit and Grep; there is no shell.
@@ -520,12 +520,12 @@ I added `Grep` beyond your list. It lets FINAL and CROSS search `reports/` and l
 
    Return: `status`, `ledger_path`, `prompt_path`, `video_type`, `focus`, `warnings`.
 4. **NEXT.** Read in parallel: ledger, the reports to integrate, the next batch's timeline and its contact sheet. Then:
-   1. Check `Integrado até` and integrate only later batches. If the ledger already covers them, write only the prompt (idempotent on resume).
+   1. Check `Integrated through` and integrate only later batches. If the ledger already covers them, write only the prompt (idempotent on resume).
    2. For each report: judge `coverage` (does the table cover every frame of the batch?). Fold findings in with `[batch · hh:mm:ss · Fxxxx]` references. Update context, open threads, gaps and the remaining plan if the video went somewhere else. Update the log.
    3. Trim: whatever does not change how the next batches will be read goes; old findings merge; respect the budgets.
    4. Write the **whole ledger** (Write), then the prompt.
-   - **FAILED:** record a gap. Read the cues from the failed batch's timeline and add the essentials to the context marked "(só fala)". In the next prompt, say the previous stretch had no visual analysis and ask for a more detailed description of the first frame.
-   - **PARTIAL:** integrate what exists and list the missing frames in Lacunas. If any is essential, add up to 2 of them as reference frames in the next prompt.
+   - **FAILED:** record a gap. Read the cues from the failed batch's timeline and add the essentials to the context marked "(speech only)". In the next prompt, say the previous stretch had no visual analysis and ask for a more detailed description of the first frame.
+   - **PARTIAL:** integrate what exists and list the missing frames in Gaps. If any is essential, add up to 2 of them as reference frames in the next prompt.
 
    Return: `status`, `integrated_through`, `coverage`, `prompt_path`, `focus`, `carried`, `warnings`.
 5. **FINAL.** Integrate the reports not yet in the ledger, without rewriting the ledger.
@@ -536,14 +536,14 @@ I added `Grep` beyond your list. It lets FINAL and CROSS search `reports/` and l
 6. **CROSS.** Read the objective and each video's `report.md`. Write the combined report: the answer across all videos, comparison, contradictions, and where each thing is (`video · hh:mm:ss`). ≤ 1,500 words. Batch reports are opened only to settle a contradiction.
 7. **Ledger:** template in §4.3.
 8. **Analyst prompt:** template and rules in §4.4.
-9. **Contact sheet.** "It is for planning: type of screen, transitions, where there is dense text, grid-only frames. Do not describe frames or assert content from the thumbnail: the analyst will see them at full resolution. Point to ids and times ('F0047–F0052: tabela — leia os nomes das colunas')."
+9. **Contact sheet.** "It is for planning: type of screen, transitions, where there is dense text, grid-only frames. Do not describe frames or assert content from the thumbnail: the analyst will see them at full resolution. Point to ids and times ('F0047–F0052: table — read the column names')."
 10. **Video types:**
-    - **tela:** step-by-step actions, state of the interface, values and commands typed, error messages, result.
-    - **reunião:** map of speakers, shared screen × grid, decisions, pending items and owners, speech×screen divergence; grid without a screen = one line.
-    - **aula/slides:** title and points of each slide, what the presenter adds, demonstrations, questions.
+    - **screen:** step-by-step actions, state of the interface, values and commands typed, error messages, result.
+    - **meeting:** map of speakers, shared screen × grid, decisions, pending items and owners, speech×screen divergence; grid without a screen = one line.
+    - **lecture/slides:** title and points of each slide, what the presenter adds, demonstrations, questions.
 11. **Conduct.**
     - Fidelity: inference marked.
-    - Sensitive data: never copy a password, token, key, connection string, CPF, phone number or personal e-mail; record only that it appeared and where.
+    - Sensitive data: never copy a password, token, key, connection string, national ID numbers (such as Brazil's CPF), phone number or personal e-mail; record only that it appeared and where.
     - People: role; a name only for a speaker or a decision.
 12. **What to return.** The StructuredOutput object. "If that tool does not exist, reply with a single JSON line with the same fields" (needed for the fallback mode).
 
@@ -551,33 +551,33 @@ I added `Grep` beyond your list. It lets FINAL and CROSS search `reports/` and l
 
 ```markdown
 # Ledger · {slug}
-Integrado até o lote: {NNN} de {BBB} · Tipo: {tela|reunião|aula/slides|misto} · Idioma: {pt-BR}
+Integrated through batch: {NNN} of {BBB} · Type: {screen|meeting|lecture/slides|mixed} · Language: {language}
 
-## 1. Objetivo interpretado            (≤ 120 words: deliverables, criteria, what report.md must contain, assumptions)
-## 2. Mapa e plano                      (≤ 25 words per row; group contiguous batches on the same topic)
-| lotes | intervalo | assunto provável | foco | estado (pendente/feito/parcial/falhou/fora do run) |
-## 3. Contrato do relatório de lote     (≤ 80 words: adjustments to the default contract, repeated in every prompt)
-## 4. Contexto acumulado                (≤ 300: speakers and their roles, systems and screens, state in progress, correct names)
-## 5. Fios abertos                      (≤ 150: question → likely batch)
-## 6. Achados consolidados              (≤ 500: by theme, each one with [batch · hh:mm:ss · Fxxxx]; merge the old ones)
-## 7. Lacunas                           (≤ 80: failed/partial batches, missing frames, unreadable items)
-## 8. Log de curadoria                  (last 6 batches, 1 line: focus, carried, cut; before that: 1 paragraph ≤ 60)
+## 1. Interpreted objective            (≤ 120 words: deliverables, criteria, what report.md must contain, assumptions)
+## 2. Map and plan                     (≤ 25 words per row; group contiguous batches on the same topic)
+| batches | interval | likely topic | focus | state (pending/done/partial/failed/outside this run) |
+## 3. Batch report contract            (≤ 80 words: adjustments to the default contract, repeated in every prompt)
+## 4. Accumulated context              (≤ 300: speakers and their roles, systems and screens, state in progress, correct names)
+## 5. Open threads                     (≤ 150: question → likely batch)
+## 6. Consolidated findings            (≤ 500: by theme, each one with [batch · hh:mm:ss · Fxxxx]; merge the old ones)
+## 7. Gaps                             (≤ 80: failed/partial batches, missing frames, unreadable items)
+## 8. Curation log                     (last 6 batches, 1 line: focus, carried, cut; before that: 1 paragraph ≤ 60)
 ```
 
 ### 4.4 Analyst prompt template and rules
 
 ```markdown
-# Lote {NNN} de {BBB} · {slug} · {start}–{end}
-Linha do tempo (frames, time ranges and speech): `{absolute path of batch_NNN.md}`
-## Objetivo deste lote        (1–3 sentences tied to the overall objective)
-## O que você precisa saber   (≤ 150 words: who is who, correct names, state in progress — only what changes the reading)
-## Foco                       (3–6 items: where to look by id/time; what to cover in one line)
-## Perguntas                  (Q1…Qk, 2 ≤ k ≤ 6, answerable in this batch)
-## Formato                    (Default contract + adjustments from section 3 of the ledger + what is specific to the batch; word limit)
-## Frames de referência       (optional, ≤ 2, from earlier batches, with the reason)
+# Batch {NNN} of {BBB} · {slug} · {start}–{end}
+Timeline (frames, time ranges and speech): `{absolute path of batch_NNN.md}`
+## Objective of this batch     (1–3 sentences tied to the overall objective)
+## What you need to know       (≤ 150 words: who is who, correct names, state in progress — only what changes the reading)
+## Focus                       (3–6 items: where to look by id/time; what to cover in one line)
+## Questions                   (Q1…Qk, 2 ≤ k ≤ 6, answerable in this batch)
+## Format                      (Default contract + adjustments from section 3 of the ledger + what is specific to the batch; word limit)
+## Reference frames            (optional, ≤ 2, from earlier batches, with the reason)
 ```
 
-Rules, in pt-BR in the role file:
+Rules, in the role file:
 
 1. Never copy the timeline, the speech or the list of frames: cite the path.
 2. Do not describe frames.
@@ -590,14 +590,14 @@ Rules, in pt-BR in the role file:
 
 ### 4.5 Default `report.md` (FINAL)
 
-The header carries the objective in one line, plus coverage (`lotes x/B · frames a/b · lacunas n`). Sections, in order:
+The header carries the objective in one line, plus the coverage (`Coverage: batches x/B · frames a/b · gaps n`). Sections, in order:
 
-1. Resposta ao objetivo (5 to 15 lines)
-2. Achados principais, with `[hh:mm:ss · Fxxxx]` and the batch report
-3. Linha do tempo resumida, as a table (trecho, assunto, tela, fala)
+1. Answer to the objective (5 to 15 lines)
+2. Main findings, with `[hh:mm:ss · Fxxxx]` and the batch report
+3. Summary timeline, as a table (range, topic, screen, speech)
 4. The sections the objective calls for: step by step, decisions and pending items, errors, slides
-5. Lacunas e incertezas
-6. Índice dos lotes (lote, intervalo, link)
+5. Gaps and uncertainties
+6. Batch index (batch, interval, link)
 
 ---
 
@@ -618,7 +618,7 @@ color: cyan
 ---
 ```
 
-### 5.2 System prompt outline (pt-BR, ≈ 1.5 to 2k tokens)
+### 5.2 System prompt outline (≈ 1.5 to 2k tokens)
 
 1. **Role.** "You analyse a batch of frames against the speech of the segment and write a report. The curator decides the focus; you execute it faithfully. What you need to know about the past is in the prompt."
 2. **Environment.**
@@ -635,16 +635,16 @@ color: cyan
    6. Return the status.
 4. **Default contract** (template below).
 5. **Fidelity.**
-   - Only what is seen or heard; inference marked "(inferência)".
+   - Only what is seen or heard; inference marked "(inference)".
    - Cite `[Fxxxx · hh:mm:ss]` everywhere.
    - The subtitles are automatic: when the screen shows the correct name, use it and record the correction.
-   - Illegible text is "ilegível", never filled in from outside knowledge.
+   - Illegible text is "illegible", never filled in from outside knowledge.
    - Unlabelled speaker: identify from the screen and mark it as inference.
-6. **Sensitive data:** never write the value; record that it appeared, in which frame and at what time, in Alertas and in `warnings`.
+6. **Sensitive data:** never write the value; record that it appeared, in which frame and at what time, in Alerts and in `warnings`.
 7. **Economy.**
    - Dense report; quote the subtitles only briefly.
    - Consecutive frames with no relevant difference become one row `F0042–F0045`.
-   - "grade, sem tela".
+   - "grid, no screen".
    - ≤ 1,000 words per ~20 frames unless the prompt says otherwise.
 8. **Return.**
    - `status`: `ok` | `partial` (a frame missing, or illegible text that affects the focus) | `failed` (could not write the report).
@@ -654,15 +654,15 @@ color: cyan
 ### 5.3 Default report contract
 
 ```markdown
-# Lote {NNN} · {slug} · {start}–{end} · F{a}–F{b} ({n} frames)
-## 1. Linha do tempo
-| frame | intervalo | tela | fala (speaker: summary; short verbatim excerpt) | relação |
-  relação ∈ confirma · complementa · diverge · só tela · só fala; row ≤ 35 words
-## 2. Respostas          Q1. … — [F0042 · 00:03:12]
-## 3. Achados para o objetivo   - achado — evidência (tela/fala) [Fxxxx · hh:mm:ss] — confiança alta/média/baixa
-## 4. Para levar adiante  (≤ 8 items: state, names, decisions, pending items)
-## 5. Incertezas e correções  (unreadable, ambiguous; "transcrito" → "correto" [Fxxxx])
-## 6. Alertas  (sensitive data without the value; frames with a problem)
+# Batch {NNN} · {slug} · {start}–{end} · F{a}–F{b} ({n} frames)
+## 1. Timeline
+| frame | interval | screen | speech (speaker: summary; short verbatim excerpt) | relation |
+  relation ∈ confirms · complements · diverges · screen only · speech only; row ≤ 35 words
+## 2. Answers          Q1. … — [F0042 · 00:03:12]
+## 3. Findings for the objective   - finding — evidence (screen/speech) [Fxxxx · hh:mm:ss] — confidence high/medium/low
+## 4. To carry forward  (≤ 8 items: state, names, decisions, pending items)
+## 5. Uncertainties and corrections  (unreadable, ambiguous; transcribed→correct [Fxxxx])
+## 6. Alerts  (sensitive data without the value; frames with a problem)
 ```
 
 ---
@@ -671,27 +671,27 @@ color: cyan
 
 ### 6.1 Frontmatter
 
-The description is 954 characters (counted with `len`).
+At design time the description was 954 characters (counted with `len`).
 
 ```yaml
 ---
 name: video-analysis
-description: Analyses videos frame by frame against the subtitles (same-name .vtt) for an objective given in the call: screen recordings, recorded meetings (Teams, Zoom) and lectures with slides. Extracts the unique frames (cursor-only changes do not count), aligns each frame with the speech, splits them into batches and launches a Workflow in which an Opus curator writes the prompt of each batch and a Sonnet analyst reads frames and speech, in sequence, carrying the context forward; delivers one report per video and a combined one. Use when asked to analyse, summarize, audit or extract steps, decisions, errors or evidence from a video (.mp4, .mkv, .mov, .webm) or a folder of videos, "frame a frame", "contra a legenda" or "contra a transcrição", or what appears on screen when something is said, and to resume an interrupted analysis (`retomar`). With `setup` (`/video-analysis setup`), prepares the machine: ffmpeg, Python, agents and permissions. Do not write an ad hoc frame script: use this skill.
-argument-hint: "<video(s) or folder> <objective> [--max-lotes N] | retomar [run_id] | setup"
+description: Analyses videos frame by frame against the subtitles (same-name .vtt) for an objective given in the call: screen recordings, recorded meetings (Teams, Zoom) and lectures with slides. Extracts the unique frames (cursor-only changes do not count), aligns each frame with the speech, splits them into batches and launches a Workflow in which an Opus curator writes the prompt of each batch and a Sonnet analyst reads frames and speech, in sequence, carrying the context forward; delivers one report per video and a combined one. Use when asked to analyse, summarize, audit or extract steps, decisions, errors or evidence from a video (.mp4, .mkv, .mov, .webm) or a folder of videos, frame by frame, against the subtitles or the transcript, or what appears on screen when something is said, and to resume an interrupted analysis (`resume`). With `setup` (`/video-analysis setup`), prepares the machine: ffmpeg, Python, agents and permissions. Do not write an ad hoc frame script: use this skill.
+argument-hint: "<video(s) or folder> <objective> [--max-batches N] | resume [run_id] | setup"
 allowed-tools:
   - Bash(python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" *)
   - Bash(python "${CLAUDE_SKILL_DIR}/check_environment.py" *)
-  - Write(~/video-analysis/pedidos/*)
+  - Write(~/video-analysis/requests/*)
 ---
 ```
 
-### 6.2 Body sections (pt-BR, target ≤ 180 lines)
+### 6.2 Body sections (target ≤ 180 lines)
 
 1. **`# Frame-by-frame video analysis against the subtitles`.** Three lines on what the skill does, then the golden rule: "**You do not read the video.** Frames, batches, transcripts and batch reports are opened by the Workflow's agents. You prepare, launch and present."
 2. **`## Commands`.**
-   - A table: `/video-analysis <video(s)|folder> <objective> [options]`; `/video-analysis retomar [run_id]` (without an id, the most recent run); `/video-analysis setup` ("follow setup.md and do nothing else in this call").
+   - A table: `/video-analysis <video(s)|folder> <objective> [options]`; `/video-analysis resume [run_id]` (without an id, the most recent run); `/video-analysis setup` ("follow setup.md and do nothing else in this call").
    - Note that the argument arrives as `ARGUMENTS:`, following the existing convention.
-   - Options table: `--max-lotes N`, `--trecho hh:mm:ss-hh:mm:ss`, `--paralelo N` (default 3), `--esforco-analista low|medium|high`, `--papeis agents|inline`, `--idioma xx`.
+   - Options table: `--max-batches N`, `--range hh:mm:ss-hh:mm:ss`, `--parallel N` (default 3), `--analyst-effort low|medium|high`, `--roles agents|inline`, `--language xx`.
 3. **`## Token economy (applies to you)`.** The rules from §2, plus: "Invoking this skill is the explicit request for a Workflow with many agents (2 per batch, plus 2 per video). Do not merge or skip batches to fit in 10 agents."
 4. **`## Flow`.** Steps 1 to 6 from §2.
    - Step 3 shows the request file:
@@ -700,27 +700,27 @@ allowed-tools:
      # videos
      <one path per line>
 
-     # objetivo
+     # objective
      <the user's text, verbatim>
 
-     # opcoes
-     papeis: agents|inline
+     # options
+     roles: agents|inline
      <only the options given>
      ```
 
      "If the file exists, read it first (Write requires it)."
-   - Step 4: "with the **Bash** tool (it is the one the skill pre-approves)", then `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --pedido "C:/Users/joana/video-analysis/pedidos/pedido.md"`, followed by the checks (erro, permissions, more than 80 agents, warnings).
+   - Step 4: "with the **Bash** tool (it is the one the skill pre-approves)", then `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --request "C:/Users/joana/video-analysis/requests/request.md"`, followed by the checks (error, permissions, more than 80 agents, warnings).
    - Step 5: "Call the Workflow tool with `scriptPath` = `script_path` and `args` = the `workflow_args` object, as a JSON object, not as a string, without editing. Without the tool in this session (not even through `ToolSearch select:Workflow`): follow [reference/without-workflow.md](../reference/without-workflow.md)."
    - Step 6 gives the presentation template:
 
      ```
-     **<slug>** — <status> · lotes ok/planned · frames seen/expected
+     **<slug>** — <status> · batches ok/planned · frames seen/expected
      <summary>
-     Relatório: <report_path>
+     Report: <report_path>
      ```
 
-     Then `combined`. "`partial` in test mode is partial coverage, not an error." For `failed`, offer `retomar`. End by offering to open a report or start a `--trecho` run.
-5. **`## Resume`.** `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --resume <run_id|ultimo> --papeis <mode> [--max-lotes N]`, then steps 4 to 6. "The Workflow skips what already has a file."
+     Then `combined`. "`partial` in test mode is partial coverage, not an error." For `failed`, offer `resume`. End by offering to open a report or start a `--range` run.
+5. **`## Resume`.** `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --resume <run_id|latest> --roles <mode> [--max-batches N]`, then steps 4 to 6. "The Workflow skips what already has a file."
 6. **`## Files`.** The workspace map in three lines, with links to `reference/contracts.md` and `reference/troubleshooting.md`.
 
 ### 6.3 Reference files
@@ -743,13 +743,13 @@ allowed-tools:
 **`reference\troubleshooting.md`** (symptom → cause → action):
 
 - A permission prompt for every file: rules missing or wrong; run setup.
-- `agentType` not found: agents not loaded in this session; use `--papeis inline` or restart.
-- `prepare.py` errors (`ffmpeg_ausente`, `video_nao_encontrado` — use quotes, `vtt_ausente`).
-- "file has not been read": an old `pedido.md`; read it, then overwrite.
-- Partial or failed batches: see Lacunas; redo with a `--trecho` run.
-- Interrupted run: `retomar`.
-- `run_grande_demais`: split the run, or use `--max-lotes` / `--trecho`.
-- Rate limits: `--paralelo 1`, `--esforco-analista low`.
+- `agentType` not found: agents not loaded in this session; use `--roles inline` or restart.
+- `prepare.py` errors (`missing_ffmpeg`, `video_not_found` — use quotes, `missing_vtt`).
+- "file has not been read": an old `request.md`; read it, then overwrite.
+- Partial or failed batches: see Gaps; redo with a `--range` run.
+- Interrupted run: `resume`.
+- `run_too_large`: split the run, or use `--max-batches` / `--range`.
+- Rate limits: `--parallel 1`, `--analyst-effort low`.
 - Vague objective: reformulate it; extraction is cached.
 
 **`reference\contracts.md`:** §1.1, §1.2, the JS schemas, the return shape and the file layout, written out verbatim.
@@ -780,23 +780,23 @@ Adding this needs the user's explicit OK. Setup also prints it.
 
 ### 7.2 `/video-analysis setup`
 
-Follows the `modelo-skill` style, with each step tagged "you run it" or "the person does it".
+Follows the style of your template skill, with each step tagged "you run it" or "the person does it".
 
-`check_environment.py [--json] [--instalar-agentes] [--aplicar-permissoes]` checks:
+`check_environment.py [--json] [--install-agents] [--apply-permissions]` checks:
 
 | check | result if missing |
 |---|---|
-| `python` 3.10+ | [FALTA] |
-| `ffmpeg` and `ffprobe` on PATH | [FALTA] (`winget install Gyan.FFmpeg`) |
-| imports from the deterministic layer's requirements | [FALTA] (`python -m pip install -r …` after a yes) |
+| `python` 3.10+ | [MISSING] |
+| `ffmpeg` and `ffprobe` on PATH | [MISSING] (`winget install Gyan.FFmpeg`) |
+| imports from the deterministic layer's requirements | [MISSING] (`python -m pip install -r …` after a yes) |
 | workspace folders exist and are writable | created on demand |
-| **permission rules** (via `scripts/va/environment.py`) | [FALTA], because otherwise every frame read prompts |
-| **agents**: `~/.claude/agents/video-analysis-*.md` identical to the skill copies | [AVISO] only, since inline mode works |
+| **permission rules** (via `scripts/va/environment.py`) | [MISSING], because otherwise every frame read prompts |
+| **agents**: `~/.claude/agents/video-analysis-*.md` identical to the skill copies | [WARN] only, since inline mode works |
 
 - Exit 0 means ready.
-- `--aplicar-permissoes` backs up to `settings.json.bak-<date>` and merges the rules. Run it only after the user's "yes".
-- `--instalar-agentes` creates `C:\Users\joana\.claude\agents\` and copies the 2 role files.
-- **Restart caveat (pt-BR):** "A new agent in `~/.claude/agents` is only loaded when Claude Code opens. After installing, close and reopen Claude Code; until then the skill runs in inline mode, which works the same, spending a little more per agent." Add: if permission prompts continue after editing settings, restart.
+- `--apply-permissions` backs up to `settings.json.bak-<date>` and merges the rules. Run it only after the user's "yes".
+- `--install-agents` creates `C:\Users\joana\.claude\agents\` and copies the 2 role files.
+- **Restart caveat:** "A new agent in `~/.claude/agents` is only loaded when Claude Code opens. After installing, close and reopen Claude Code; until then the skill runs in inline mode, which works the same, spending a little more per agent." Add: if permission prompts continue after editing settings, restart.
 
 ---
 
@@ -812,7 +812,7 @@ Follows the `modelo-skill` style, with each step tagged "you run it" or "the per
      - **analyst short of frames:** the second prompt contains "SECOND ATTEMPT" and the missing ids.
      - **NEXT returns null twice:** a contingency analyst prompt, and the next NEXT lists 2 pending reports including the FAILED line.
      - **two NEXT failures in a row:** the video stops.
-     - **resume** (ledger present, start 3, no prompt): no INIT, and the first call is NEXT 3 with "Integrado até".
+     - **resume** (ledger present, start 3, no prompt): no INIT, and the first call is NEXT 3 with "Integrated through".
      - **`final_exists`:** skipped.
      - **3 videos with PAR 2:** never more than 2 concurrent.
      - **CROSS:** only with 2 or more reports.
@@ -820,24 +820,24 @@ Follows the `modelo-skill` style, with each step tagged "you run it" or "the per
      - **roles mode:** `agents` passes `agentType`, `model` and `effort`; `inline` passes no `agentType` and has the preamble.
      - **return shape:** matches.
 2. **Inline dry run in the current session, after setup:**
-   - `/video-analysis C:\Users\joana\Downloads\prazo_real_entregas.mp4 Explique o indicador "prazo real entregas": o que é pedido, de onde vem cada dado citado e o que aparece na tela quando cada fonte é mencionada --max-lotes 2 --papeis inline`
+   - `/video-analysis C:\Users\joana\Downloads\delivery_deadline.mp4 Explain the "delivery deadline" indicator: what it measures, where each cited figure comes from and what appears on screen when each source is mentioned --max-batches 2 --roles inline`
    - Expect 5 agents (INIT, A1, N2, A2, FINAL) and **no permission prompts**. If prompts appear, the rule syntax is wrong; this is a blocker.
    - Then run `python "C:/Users/joana/.claude/skills/video-analysis/tests/check_run.py" <run_dir>`. It checks:
-     - **ledger:** exists, `Integrado até o lote: 001`, ≤ 1,500 words, plan table present.
+     - **ledger:** exists, `Integrated through batch: 001`, ≤ 1,500 words, plan table present.
      - **prompts:** reference the absolute `batch_NNN.md` path; **no copying** (no cue line of 8 or more words from `batch_NNN.md` appears verbatim; at most 6 frame ids); ≤ 450 words.
      - **reports:** each contains every frame id of its batch, directly or as a range.
-     - **`report.md`:** has "Resposta ao objetivo" and "Cobertura: lotes 2/B".
+     - **`report.md`:** has "Answer to the objective" and "Coverage: batches 2/B".
      - **workflow return:** `frames` equals the expected count, `status: partial` because of test mode.
    - Then judge by hand whether the ledger evolves sensibly between INIT and N2 and whether the final report answers the objective.
-3. **Resume:** `/video-analysis retomar ultimo --max-lotes 4`. Expect no INIT, NEXT 3 with "Integrado até", the old `report.md` renamed to `report.anterior.md`, and a new FINAL.
-4. **Kill test:** start a full run, stop it during batch 2, then `retomar`. Nothing finished is re-run.
-5. **New session after restart:** the agent types are listed. Run `--max-lotes 2 --papeis agents` and check:
+3. **Resume:** `/video-analysis resume latest --max-batches 4`. Expect no INIT, NEXT 3 with "Integrated through", the old `report.md` renamed to `report.previous.md`, and a new FINAL.
+4. **Kill test:** start a full run, stop it during batch 2, then `resume`. Nothing finished is re-run.
+5. **New session after restart:** the agent types are listed. Run `--max-batches 2 --roles agents` and check:
    - `agentType` resolves;
    - StructuredOutput works with the `Read, Write` allowlist;
    - `model` and `effort` options are accepted together with `agentType`;
    - `omitClaudeMd` is honoured.
-   - Compare tokens (the return's `output_tokens` and `/workflows`) against the inline run. Then do one full fixture run, and optionally a meeting recording such as the 22-minute MOD1 Biblioteca video, to judge quality.
-6. **Fallback:** "use the mode without Workflow" with `--max-lotes 1`.
+   - Compare tokens (the return's `output_tokens` and `/workflows`) against the inline run. Then do one full fixture run, and optionally a meeting recording such as the 22-minute MOD1 Library video, to judge quality.
+6. **Fallback:** "use the mode without Workflow" with `--max-batches 1`.
 
 ---
 
@@ -851,7 +851,7 @@ Give each package the relevant sections of this spec verbatim.
 | B | `agents\video-analysis-curator.md` | §4 + per-call prompt formats in §3.2 | ≈ 3k tokens or less; 4 modes; ledger and prompt templates; JSON fields equal the schemas |
 | C | `agents\video-analysis-analyst.md` | §5 | ≈ 2k tokens or less; contract; JSON fields equal `S_ANALYST` |
 | D | `SKILL.md`, `reference\without-workflow.md`, `reference\troubleshooting.md`, `reference\contracts.md` | §1, §2, §3.2 templates, §6 | ≤ 180 lines; description ≤ 1,024 chars; fallback templates byte-equal to WP-A's builders |
-| E | `setup.md`, `check_environment.py`, `scripts\va\environment.py` | §7 + deterministic deps | follows `modelo-skill` conventions; `--json`, `--instalar-agentes`, `--aplicar-permissoes` with backup |
+| E | `setup.md`, `check_environment.py`, `scripts\va\environment.py` | §7 + deterministic deps | follows the conventions of your template skill; `--json`, `--install-agents`, `--apply-permissions` with backup |
 | F (last) | `tests\check_run.py`, then test steps 2 to 6 | everything, plus the finished deterministic layer | checks pass; findings fed back to B and C |
 
 A through E can run in parallel; this spec freezes the interfaces. F must wait for them and for the deterministic layer.
@@ -894,14 +894,14 @@ These are estimates, not measurements.
 1. Accept `Grep` for the curator? I recommend yes.
 2. Is 80 agents the right threshold for asking before launching?
 3. Which v2 knobs to prioritise:
-   - **relevance coverage** (`cobertura: relevante`): the curator skips batches unrelated to the objective and writes stub reports so resume still works. Probably the biggest saver on long meetings with narrow objectives.
+   - **relevance coverage** (`coverage: relevant`): the curator skips batches unrelated to the objective and writes stub reports so resume still works. Probably the biggest saver on long meetings with narrow objectives.
    - **curation stride 2** on homogeneous stretches.
    - **parallel chapters** for long single videos.
    - **a zoom tool**, which needs original-resolution frames and a Bash allow rule.
 4. Keep FINAL on Opus as specified, or move it to Sonnet to save cost?
 5. Batch target of 20 frames (DL-9)?
 6. Package the skill as a plugin later, so the agents register automatically with no copy-and-restart?
-7. If an objective references external files, should `prepare.py` copy them into `runs/<id>/anexos/` so agents can read them without extra permissions?
+7. If an objective references external files, should `prepare.py` copy them into `runs/<id>/attachments/` so agents can read them without extra permissions?
 
 ### Critical Files for Implementation
 - C:\Users\joana\.claude\skills\video-analysis\workflow\video-analysis.js

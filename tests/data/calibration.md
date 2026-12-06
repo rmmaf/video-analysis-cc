@@ -8,7 +8,7 @@ on a cached gray stream), `scripts/explain.py` (why a frame was kept / a sample 
 
 ## 1. Decoding strategy (spec 0 and 3.1)
 
-120 s of `painel_demo` (1080p60, H.264 High, B-frames), `-skip_frame:v noref`, 2 fps:
+120 s of `dashboard_demo` (1080p60, H.264 High, B-frames), `-skip_frame:v noref`, 2 fps:
 
 | run | D (reference) | A alone (gray 640x360) | B alone (MJPEG 1568x882) | A + B as two processes at once | one decode split in A + B |
 |---|---|---|---|---|---|
@@ -16,7 +16,7 @@ on a cached gray stream), `scripts/explain.py` (why a frame was kept / a sample 
 | 2 | 4.56 s | 4.27 s | 4.53 s | 7.05 s | 4.61 s |
 | 3 | 3.76 s | 3.90 s | 5.01 s | 8.43 s | 6.28 s |
 
-Full `prazo_real_entregas` (Teams 1080p16, 441 s): D 5.4-5.8 s, A 6.8-9.8 s, B 9.3-11.1 s, two processes
+Full `delivery_deadline` (Teams 1080p16, 441 s): D 5.4-5.8 s, A 6.8-9.8 s, B 9.3-11.1 s, two processes
 13.2-22.9 s, split 12.6-16.5 s. Pipe throughput (Python `readinto` from ffmpeg) is 700-900 MB/s, not a
 bottleneck.
 
@@ -29,13 +29,15 @@ then pass B through `image2pipe`. Both give byte-identical output (section 6).
 
 ## 2. Synthetic scenarios (tests/synth.py, 1280x720 30 fps, x264 veryfast)
 
-All rows of the spec 9 table pass, plus CRF 32 variants (zero false changes on static content):
+All rows of the spec 9 table pass, plus CRF 32 variants (zero false changes on static content). Measured with
+`SCENARIO_VERSION` 6, whose drawn text was Portuguese; version 8 (skill 2.0.0) draws English text of the same
+size, and on Linux it keeps the frames of version 6 (capture times, kinds, revisits).
 
 | scenario | expected | result (captured_at, kind) |
 |---|---|---|
 | cursor_only 20 s | 1 frame | 1.0 first |
 | typing 25 s (2 bursts of 40 chars at 5/s, select-all delete) | 1-4 frames per burst, settled <= 1.5 s after it stops, text complete | 1.0f 6.0m 11.0s 13.0s(=F1) 17.0m 22.0s; text diff 0.78 (CRF 28), 1.41 (CRF 32), limit 3 |
-| slides_cam 90 s (cam tile 20 %, laser dot) | {0,20,30,45,70} +1 | starts 0 20 30 45 70, no extra |
+| slides_cam 90 s (cam tile 20%, laser dot) | {0,20,30,45,70} +1 | starts 0 20 30 45 70, no extra |
 | meeting_layouts 120 s (share + rings + cam, gallery with cam and rings, share) | {0,10,25,40,80,90,105} +3, 90/105 detected | exactly those 7, no extra; no hot segment after 80 s |
 | scroll 40 s (15 s at 60 px/s) | <= 5 in [5,22], motion then settled ~21 | 8.0m 16.0m 21.0s |
 | transient 20 s (tooltip 0.3 s, menu 10-13 s, per-second clock) | 10 and 13 only | 11.0s 14.0s(=F1); clock masked (ticker) |
@@ -51,57 +53,57 @@ global (September mask) 16 frames, missed 105 s, 10 extra; off 7 frames, recall 
 
 ## 3. What calibration changed (each item found on a scenario or a fixture)
 
-Starting point = spec 3.6 defaults: 8 of 12 synthetic rows passed; Resenha 77 frames, recall 98.6 %.
+Starting point = spec 3.6 defaults: 8 of 12 synthetic rows passed; qa_review_1405 77 frames, recall 98.6%.
 
 | change | evidence |
 |---|---|
 | stability test also compares with the first sample of the stable run using the strict cursor test (pointer box or vertical merge only) | typing settled every ~1.5 s: 5 glyphs + a tall caret fit the "merged horizontally" clause (w <= 2 cw, h >= ch/2) |
 | settled frame captured at the last sample of the stable run | the first stable sample missed the last glyph typed inside the settle window |
-| "small" pair (recurrence): busy cells (active in >= 3 of the last 6 pairs) left out, thin components (fill <= 25 % of their bbox) do not count toward the 3 % extent | gallery speaker rings were never masked (a gallery webcam made every pair big; a ring around a big tile spans 4-11 % of the cells); per-component or px-based variants masked the SQL results table of Resenha (its update splits into many column components) |
+| "small" pair (recurrence): busy cells (active in >= 3 of the last 6 pairs) left out, thin components (fill <= 25% of their bbox) do not count toward the 3% extent | gallery speaker rings were never masked (a gallery webcam made every pair big; a ring around a big tile spans 4-11% of the cells); per-component or px-based variants masked the SQL results table of qa_review_1405 (its update splits into many column components) |
 | "local" back to the spec's per-pair e <= 0.25 | per-component "local" let a full-screen text change split into line bands, so a long scroll became hot |
 | ticker criterion (cursor-sized activity whose cells differ from 2 samples earlier, duty >= 0.3, keep 0.15) | the spec drops cursor-like components from the pair activity, so a per-second timer never got hot; on a static screen its digits accumulated vs the last kept frame into a false frame every ~10 s: 18 false frames in 3 min (13-px digits), 4 (9-px); after: 0. A blinking caret returns to the same state and stays unmasked |
-| layout cut = big pair followed by a calm pair within 4 pairs (2 s), not only the next one | meta_entrega: camera view -> white page loading progressively; no cut, the face mask leaked ~20 s into the page |
-| noise also when strong px < 25 % of the component's px (`min_strong_ratio`, below 0.5 % of the frame) | soft hover shading and camera grain counted; at CRF 32 the keyframe re-quantization of a static text line gave a 63 px component with 22 % strong px (false frame). Real content measured with explain.py: text 53-78 % strong, low-contrast icons 37 % |
-| up to 6 cursor-sized blobs with <= 2x the cursor budget in total = cursor (`cursor_scatter_*`) | prazo_real / Resenha: pointer + taskbar highlight + tab strip changes (6-7 tiny blobs) made frames |
-| a change <= 2 % of the pending change (and <= the scatter budget) does not break the settle (`settle_noise_rel`) | Resenha 239.5-241.5: a 76 px flicker hid a 2 s dialog-closed state (32,800 px) |
-| revisit test with the commit's mask, only when >= 25 % of the frame is unmasked | camera scenario: a heartbeat frame "revisited" frame 1 through an almost fully masked comparison |
+| layout cut = big pair followed by a calm pair within 4 pairs (2 s), not only the next one | delivery_goal: camera view -> white page loading progressively; no cut, the face mask leaked ~20 s into the page |
+| noise also when strong px < 25% of the component's px (`min_strong_ratio`, below 0.5% of the frame) | soft hover shading and camera grain counted; at CRF 32 the keyframe re-quantization of a static text line gave a 63 px component with 22% strong px (false frame). Real content measured with explain.py: text 53-78% strong, low-contrast icons 37% |
+| up to 6 cursor-sized blobs with <= 2x the cursor budget in total = cursor (`cursor_scatter_*`) | delivery_deadline / qa_review_1405: pointer + taskbar highlight + tab strip changes (6-7 tiny blobs) made frames |
+| a change <= 2% of the pending change (and <= the scatter budget) does not break the settle (`settle_noise_rel`) | qa_review_1405 239.5-241.5: a 76 px flicker hid a 2 s dialog-closed state (32,800 px) |
+| revisit test with the commit's mask, only when >= 25% of the frame is unmasked | camera scenario: a heartbeat frame "revisited" frame 1 through an almost fully masked comparison |
 | synthetic camera rendered in numpy (texture + pan + jitter + flicker + noise) | lavfi testsrc2 is mostly static, not camera-like |
 
 ## 4. Real fixtures (final engine, lockstep)
 
 | fixture | duration | frames (unique) | frames/min | kinds | max JPEG | wall time |
 |---|---|---|---|---|---|---|
-| Resenha qa_1405 (Teams, WhisperX) | 544.5 s | 54 (41) | 6.0 (max 15 in 60 s) | 46 settled, 7 motion | 316 KB | 20.7-22.5 s = 0.038-0.041x |
-| prazo_real_entregas | 441.2 s | 57 (53) | 7.8 (max 17) | 40 settled, 16 motion | 226 KB | 12.9-18.1 s = 0.029-0.041x |
-| meta_entrega (Teams) | 398.8 s | 41 (37) | 6.2 (max 11) | 31 settled, 9 motion | 209 KB | 11.4-20.1 s = 0.028-0.050x |
-| Subindo sua primeira VM.mov (3024x1964 60 fps) | 186.7 s | 39 (38) | 12.5 (max 15) | 28 settled, 10 motion | 275 KB | 27.4-46.7 s = 0.147-0.25x |
-| painel_demo (1080p60) | 1683.9 s | 204 | 7.3 | — | — | 99.4-121.5 s (see 5) |
-| aba_pesquisas (1080p60, optional) | 2509.3 s | 316 (291) | 7.6 (max 18) | 268 settled, 46 motion | 375 KB | 145.5 s = 0.058x |
+| qa_review_1405 (Teams, WhisperX) | 544.5 s | 54 (41) | 6.0 (max 15 in 60 s) | 46 settled, 7 motion | 316 KB | 20.7-22.5 s = 0.038-0.041x |
+| delivery_deadline | 441.2 s | 57 (53) | 7.8 (max 17) | 40 settled, 16 motion | 226 KB | 12.9-18.1 s = 0.029-0.041x |
+| delivery_goal (Teams) | 398.8 s | 41 (37) | 6.2 (max 11) | 31 settled, 9 motion | 209 KB | 11.4-20.1 s = 0.028-0.050x |
+| first_vm_launch (.mov, 3024x1964 60 fps) | 186.7 s | 39 (38) | 12.5 (max 15) | 28 settled, 10 motion | 275 KB | 27.4-46.7 s = 0.147-0.25x |
+| dashboard_demo (1080p60) | 1683.9 s | 204 | 7.3 | — | — | 99.4-121.5 s (see 5) |
+| surveys_tab (1080p60, optional) | 2509.3 s | 316 (291) | 7.6 (max 18) | 268 settled, 46 motion | 375 KB | 145.5 s = 0.058x |
 
-Resenha vs the September baseline (128 frames, 72 significant): recall **1.000** within +-2 s, 54 frames
-(range 50-128). Earlier engine versions: 97.2 %; the two misses then were an autocomplete popup visible
+qa_review_1405 vs the September baseline (128 frames, 72 significant): recall **1.000** within +-2 s, 54 frames
+(range 50-128). Earlier engine versions: 97.2%; the two misses then were an autocomplete popup visible
 for 1 s (199.5/200.5 s), a transient by design. Our frames with no baseline frame within 2 s: 5, all
-tiny changes (0.02-0.14 % of the frame) in the participant column or UI chrome
+tiny changes (0.02-0.14% of the frame) in the participant column or UI chrome
 (`<workspace>/debug/regression/qa_1405.md` lists them with thumbnails).
 
 Hot-mask A/B (calibrate.py `--grid "hot_mode=windowed,global,off"`, before `min_strong_ratio` 0.25):
 
 | fixture | windowed | global (Sept. mask) | off |
 |---|---|---|---|
-| Resenha | 55 frames, recall 0.972 | 81, recall 0.958 (21 motion) | 66, recall 0.778 (41 motion) |
-| meta_entrega | 43 | 62 (20 motion) | 29 (21 motion, 7 settled: nothing settles) |
-| prazo_real_entregas | 56 | 68 | 68 |
+| qa_review_1405 | 55 frames, recall 0.972 | 81, recall 0.958 (21 motion) | 66, recall 0.778 (41 motion) |
+| delivery_goal | 43 | 62 (20 motion) | 29 (21 motion, 7 settled: nothing settles) |
+| delivery_deadline | 56 | 68 | 68 |
 
-Sensitivity / settle sweep on Resenha (windowed): settle 0.5 s gives 82-85 frames (recall 1.00) for
+Sensitivity / settle sweep on qa_review_1405 (windowed): settle 0.5 s gives 82-85 frames (recall 1.00) for
 low/normal/high; settle 1.0 s gives 54-57 frames (recall 0.972-1.00). The plan fixes 2 fps with 1 s.
 
 ## 5. Performance (tests/test_perf.py, cold run, stage in a child process)
 
 | video | reference decode D | stage | limits | peak working set |
 |---|---|---|---|---|
-| painel_demo 28 min 1080p60 | 71.8 s | 99.4 s = 1.38 D = 0.059x realtime | <= 1.8 D + 15 s, <= 0.15x | — |
-| painel_demo (loaded machine) | 96.1 s | 121.5 s = 1.26 D = 0.072x | idem | 63 MB |
-| Resenha 9 min Teams 1080p16 | — | 22.3 s = 0.041x | <= 0.06x | 61 MB |
+| dashboard_demo 28 min 1080p60 | 71.8 s | 99.4 s = 1.38 D = 0.059x realtime | <= 1.8 D + 15 s, <= 0.15x | — |
+| dashboard_demo (loaded machine) | 96.1 s | 121.5 s = 1.26 D = 0.072x | same | 63 MB |
+| qa_review_1405 9 min Teams 1080p16 | — | 22.3 s = 0.041x | <= 0.06x | 61 MB |
 
 Memory: gray ring (lookahead 64 samples x 230 KB) + hot counters (4 x 128 x 3600 int32) + 16 revisit
 screens; ffmpeg runs in its own process. Warm cache is the CLI's job (no decoding).
@@ -109,7 +111,7 @@ screens; ffmpeg runs in its own process. Warm cache is the CLI's job (no decodin
 ## 6. Determinism
 
 Two lockstep runs and a sequential run into the same folder give byte-identical `frames.json`,
-`samples.csv` and every JPEG (sha256): synthetic meeting_layouts (9 files) and prazo_real_entregas
+`samples.csv` and every JPEG (sha256): synthetic meeting_layouts (9 files) and delivery_deadline
 (54 files). Tested in `test_extract_synth.py` and `test_frames_real.py`.
 
 ## 7. Frozen defaults that differ from the spec text
@@ -128,27 +130,27 @@ One manual run of the 5 fixtures, `--jobs 2`, real CLI, default workspace (cache
 
 | fixture | frames (unique) | batches (images per batch) | frames stage | batches stage |
 |---|---|---|---|---|
-| Resenha qa_1405 (NFD + U+2019 path, typed in NFC) | 54 (41) | 3 (11, 16, 14) | 32.5 s | 2.0 s |
-| prazo_real_entregas | 57 (53) | 4 (12, 13, 17, 11) | 14.7 s | 0.8 s |
-| meta_entrega | 41 (37) | 2 (16, 21) | 27.1 s | 3.0 s |
-| Subindo sua primeira VM.mov (accents, spaces) | 39 (38) | 2 (19, 19) | 57.4 s | 0.7 s |
-| painel_demo | 204 (172) | 13 | 130.2 s | 2.1 s |
+| qa_review_1405 (NFD + U+2019 path, typed in NFC) | 54 (41) | 3 (11, 16, 14) | 32.5 s | 2.0 s |
+| delivery_deadline | 57 (53) | 4 (12, 13, 17, 11) | 14.7 s | 0.8 s |
+| delivery_goal | 41 (37) | 2 (16, 21) | 27.1 s | 3.0 s |
+| first_vm_launch (.mov; accents and spaces in its path) | 39 (38) | 2 (19, 19) | 57.4 s | 0.7 s |
+| dashboard_demo | 204 (172) | 13 | 130.2 s | 2.1 s |
 
-- Wall time 171 s (`--estimar` said 184 s). The pool then took videos in input order, so
-  painel_demo started last; prepare.py now submits the longest job first (3-video check: 59.8 s
+- Wall time 171 s (`--estimate` said 184 s). The pool then took videos in input order, so
+  dashboard_demo started last; prepare.py now submits the longest job first (3-video check: 59.8 s
   instead of ~77 s).
 - Warm cache: 4.5 s per single video before (3 runs of `ffmpeg/ffprobe -version`, a 64-entry PATH
   scan, an `importlib.metadata` scan, the numpy import for the frame params, ffprobe), now
   0.55-0.63 s; 5 videos with `--jobs 2`: 9.9 s -> 0.8 s. A fully cached video reuses
   `cache/<key>/probe.json`, checks no tool and runs in-process. Batch-only change
   (`--batch-frames 15`): frames not re-extracted, 3 videos rebuilt in 2.2 s.
-- Determinism: `--jobs 1` and `--jobs 2`, both `--force all`, into two workspaces (prazo_real and
-  the .mov): 125 files byte-identical after replacing the workspace prefix (16 JSON, 8 MD, 2 CSV,
+- Determinism: `--jobs 1` and `--jobs 2`, both `--force all`, into two workspaces (delivery_deadline
+  and the .mov): 125 files byte-identical after replacing the workspace prefix (16 JSON, 8 MD, 2 CSV,
   99 JPEG including sheets and overview).
 
 ## 9. Local transcription (WhisperX 3.8.6, 2026-11-11)
 
-A copy of the Resenha qa_1405 recording without its `.vtt` (9 min 04 s, Teams, 12 participants), through the
+A copy of the qa_review_1405 recording without its `.vtt` (9 min 04 s, Teams, 12 participants), through the
 real flow: the request without a speaker count, the estimate (`pending`, `needs_speakers`), the count, then
 the prepare in the background. Machine: a 2017 laptop, Intel i7-7700HQ (4 cores, 8 threads), Windows 11,
 no NVIDIA GPU. `large-v3-turbo`, CPU, `int8`, 4 threads, batch 8; `num_speakers: 4-12`.
@@ -181,7 +183,7 @@ video, not minutes.
 
 | | notebook | local |
 |---|---|---|
-| speakers | 6, plus 1 `FALANTE_?` cue | 6, none unknown |
+| speakers | 6, plus 1 cue of an unknown speaker | 6, none unknown |
 | words | 1350 | 1336 |
 | timing lines (after the parser's repairs) | 155 (156: 1 rolling merge, 1 long split, 6 fast) | 178 (177: 1 rolling merge, 5 fast) |
 | share of the video under a cue | 81.5% | 78.9% |
@@ -192,7 +194,7 @@ the same speaker at 98.7% of 849 instants sampled every 0.5 s where both have a 
 
 **The speaker count from the images.** Asked how many people speak, the user had an agent (Sonnet) read the
 41 unique frames instead: 4 people with the speaking indicator in some frame, 12 in Teams' people counter,
-so `4-12`; pyannote found 6. It read every frame: 60 s, about 150k tokens. That became the form's `Não sei`:
+so `4-12`; pyannote found 6. It read every frame: 60 s, about 150k tokens. That became the form's `Not sure`:
 `prepare.py --speaker-shots` took 12 screenshots spread over the video in 4.5 s (`SHOTS_DEFAULTS`), and the
 agent of `reference/speaker-count.md`, reading only those, answered the same `SPEAKERS: 4-12` in 13 s and about
 90k tokens (the counter showed in 2 of the 12; the speaking indicator, on 4 different people).

@@ -1,17 +1,17 @@
 {
- "schema_version": 1,
- "run_id": "20261006-153012-prazo-real-entregas",
- "run_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-prazo-real-entregas",
- "objective_path": "C:/Users/joana/video-analysis/runs/20261006-153012-prazo-real-entregas/objective.md",
+ "schema_version": 2,
+ "run_id": "20261006-153012-delivery-deadline",
+ "run_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-delivery-deadline",
+ "objective_path": "C:/Users/joana/video-analysis/runs/20261006-153012-delivery-deadline/objective.md",
  "roles_dir": "C:/Users/joana/video-analysis/roles",
  "roles_mode": "inline",
- "language": "pt-BR",
+ "language": "en",
  "options": {"max_batches": null, "max_parallel_videos": 3, "analyst_effort": "high", "curator_effort": "high", "curation": "batches"},
  "combined_exists": false,
  "videos": [
-  {"slug": "prazo-real-entregas", "title": "prazo_real_entregas", "duration": "00:07:21", "n_frames": 58,
-   "batches_dir": "C:/Users/joana/video-analysis/cache/prazo-real-entregas-1a2b3c4d/batches-5e6f7a8b",
-   "out_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-prazo-real-entregas/prazo-real-entregas",
+  {"slug": "delivery-deadline", "title": "delivery_deadline", "duration": "00:07:21", "n_frames": 58,
+   "batches_dir": "C:/Users/joana/video-analysis/cache/delivery-deadline-1a2b3c4d/batches-5e6f7a8b",
+   "out_dir": "C:/Users/joana/video-analysis/runs/20261006-153012-delivery-deadline/v1",
    "batch_images": [20, 18, 19],
    "start_batch": 1, "ledger_exists": false, "start_prompt_exists": false, "final_exists": false}
  ]
