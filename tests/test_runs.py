@@ -428,6 +428,8 @@ def test_objective_options_changes_only_the_lines_of_its_keys():
         "- curadoria: lotes\n- idioma")
     assert f"~~~\n{objective}\n~~~" in new                          # the objective, fence and all, as it was
     assert R.objective_options(new, RESUME_LINES) == new
+    # saved again by an editor on Windows, "\r\n" throughout: the same lines change, and the "\r\n" stay
+    assert R.objective_options(md.replace("\n", "\r\n"), RESUME_LINES) == new.replace("\n", "\r\n")
     # a run older than the option curation: its line comes in after the last of the others
     old = md.replace("- curadoria: plano\n", "")
     assert R.objective_options(old, RESUME_LINES) == new

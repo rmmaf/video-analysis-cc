@@ -1907,7 +1907,7 @@ def test_resume_writes_its_options_in_objective_md(sb, capsys):
     rj = read_json(run_dir / "run.json")
     del rj["workflow_args"]["options"]["curation"]
     write_json(run_dir / "run.json", rj)
-    (run_dir / "objective.md").write_text(md0.replace("- curadoria: plano\n", ""), encoding="utf-8")
+    (run_dir / "objective.md").write_text(md0.replace("- curadoria: plano\n", ""), encoding="utf-8", newline="\n")
     code, res, _ = run_cli(capsys, "--resume", run_dir.name)
     assert code == 0 and res["workflow_args"]["options"]["curation"] == "batches"
     assert (run_dir / "objective.md").read_text(encoding="utf-8") == md1
