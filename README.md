@@ -530,12 +530,12 @@ Out of scope for version 1, according to the [plan](docs/plan.md):
 | component | version | constant in `scripts/va/__init__.py` |
 |---|---|---|
 | skill | `1.2.0` | `VERSION` |
-| frame extraction and deduplication | `dedup-1.1` | `ALGO_VERSION` |
-| subtitle parser | `vtt-1.0` | `PARSER_VERSION` |
-| alignment, batches and rendering | `render-1.1` | `RENDER_VERSION` |
+| frame extraction and deduplication | `dedup-1.2` | `ALGO_VERSION` |
+| subtitle parser | `vtt-1.1` | `PARSER_VERSION` |
+| alignment, batches and rendering | `render-1.2` | `RENDER_VERSION` |
 | webcam timeline | `webcam-1.1` | `WEBCAM_VERSION` |
 | local transcription (WhisperX 3.8.6) | `transcript-1.0` | `TRANSCRIBE_VERSION` |
-| screenshots for the speaker count (`--speaker-shots`) | `shots-1.0` | `SHOTS_VERSION` |
+| screenshots for the speaker count (`--speaker-shots`) | `shots-1.1` | `SHOTS_VERSION` |
 | `workflow_args` contract | `1` | `SCHEMA_VERSION` |
 
 The stage versions go into the cache keys: changing one of them redoes only the affected stage and the

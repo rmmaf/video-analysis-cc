@@ -1,7 +1,7 @@
 # Parameters: what each one does and when to change it
 
 The values below are the ones calibrated on the real fixtures and on the synthetic videos (`ALGO_VERSION`
-`dedup-1.1`), frozen in `scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`,
+`dedup-1.1`; `dedup-1.2` changed none of them), frozen in `scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`,
 `BATCH_DEFAULTS`); the measurements and the reason for each adjustment to the design are in
 `tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted
 again.

@@ -16,7 +16,7 @@ Usage notes for the stage modules:
 """
 import sys
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 MIN_PYTHON = (3, 10)
 
@@ -39,14 +39,20 @@ def old_python(version=None, executable=None, label=True):
 
 
 # Bumped whenever the output of a stage changes for the same inputs (part of the cache keys).
-ALGO_VERSION = "dedup-1.1"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
-PARSER_VERSION = "vtt-1.0"      # VTT parser and cue repairs (cues-<h8>)
+ALGO_VERSION = "dedup-1.2"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
+                                # 1.2 = captured_at at the middle of the sample, cut files and early ends,
+                                # the last frame up to the end of a longer audio
+PARSER_VERSION = "vtt-1.1"      # VTT parser and cue repairs (cues-<h8>)
+                                # 1.1 = [SPEAKER_00]: prefixes, repeats merged per speaker, blank-looking
+                                # lines, UTF-16 and line-by-line cp1252, cues past the end of the video
 VTT_VERSION = PARSER_VERSION    # alias: spec section 7 calls it VTT_VERSION
-RENDER_VERSION = "render-1.1"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
+RENDER_VERSION = "render-1.2"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
                                 # 1.1 = the " (revisita de Fxxxx)" path marker is the same in every language
+                                # 1.2 = the video title on one line; the sheets' font on every system
 WEBCAM_VERSION = "webcam-1.1"   # webcam timeline of scripts/webcam_mask.py with DeepFace (webcam-<h8>)
 TRANSCRIBE_VERSION = "transcript-1.0"   # local transcription of scripts/transcribe.py with WhisperX (transcript-<h8>)
-SHOTS_VERSION = "shots-1.0"     # screenshots for the speaker-count agent of the form's "Não sei" (shots-<h8>)
+SHOTS_VERSION = "shots-1.1"     # screenshots for the speaker-count agent of the form's "Não sei" (shots-<h8>)
+                                # 1.1 = spread over the video track, not over a longer audio
 
 SCHEMA_VERSION = 1              # workflow_args["schema_version"]
 
@@ -325,7 +331,7 @@ TRANSCRIBE_DEFAULTS = {
     "low_language_probability": 0.6,
     # cues of the rendered VTT: a new cue at each sentence (whisperx's alignment splits them), at a speaker
     # change, at a pause, and past the length limits
-    "render_version": "r1",
+    "render_version": "r2",     # r2 = "&", "<" and ">" of the text escaped
     "cue_max_s": 8.0,
     "cue_max_chars": 160,
     "cue_pause_s": 0.8,

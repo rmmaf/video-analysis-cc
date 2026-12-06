@@ -463,7 +463,7 @@ def test_run_cues_stage_writes_deterministic_json(tmp_path):
     assert data.endswith(b"\n") and b"\r" not in data
     doc = json.loads(data.decode("utf-8"))
     assert list(doc) == ["schema", "parser_version", "vtt", "offset_s", "stats", "speakers", "cues", "warnings"]
-    assert doc["schema"] == "va.cues/1" and doc["parser_version"] == "vtt-1.0"
+    assert doc["schema"] == "va.cues/1" and doc["parser_version"] == "vtt-1.1"
     assert doc["vtt"]["path"].endswith("/tests/data/vtt/teams_voices_ids.vtt") and "\\" not in doc["vtt"]["path"]
     assert len(doc["vtt"]["sha1"]) == 40
     assert check_cues(doc, 45.0) == []

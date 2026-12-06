@@ -723,7 +723,7 @@ def test_defaults_are_plain_json(name):
 
 
 def test_versions():
-    assert va.VERSION == "1.1.0"
+    assert va.VERSION == "1.2.0"
     assert va.SCHEMA_VERSION == 1
     assert va.VTT_VERSION == va.PARSER_VERSION
     for v in (va.ALGO_VERSION, va.PARSER_VERSION, va.RENDER_VERSION, va.WEBCAM_VERSION, va.TRANSCRIBE_VERSION):
