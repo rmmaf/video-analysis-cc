@@ -41,7 +41,6 @@ import json
 import math
 import os
 import re
-import shutil
 import time
 import unicodedata
 from pathlib import Path
@@ -780,8 +779,10 @@ def export_sidecar(text: str, video: Any, video_dir: str | os.PathLike, replace:
 
 def driver_env(nltk_data: str | os.PathLike | None) -> dict:
     """The environment of transcribe.py: UTF-8, unbuffered, nothing of this Python leaking into the other one
-    (PYTHONPATH), matplotlib without the notebook's backend, the NLTK data the setup downloaded, ffmpeg (the
-    one VA_FFMPEG names, else the one on PATH) first on PATH, and a CUDA JIT cache big enough to keep."""
+    (PYTHONPATH), matplotlib without the notebook's backend, the NLTK data the setup downloaded, the folder of
+    the ffmpeg the skill runs first on PATH (ffmpeg_io.find_tool: VA_FFMPEG, else the PATH, else Homebrew's
+    folders on macOS; WhisperX runs ``ffmpeg`` by name), and a CUDA JIT cache big enough to keep."""
+    from . import ffmpeg_io   # lazy: it loads numpy, which nothing else here needs
     env = dict(os.environ)
     for k in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
         env.pop(k, None)
@@ -790,7 +791,10 @@ def driver_env(nltk_data: str | os.PathLike | None) -> dict:
     env.setdefault("CUDA_CACHE_MAXSIZE", "4294967296")
     if nltk_data:
         env["NLTK_DATA"] = str(nltk_data)
-    ff = os.environ.get("VA_FFMPEG", "").strip().strip('"') or shutil.which("ffmpeg") or ""
+    try:
+        ff = ffmpeg_io.find_tool("ffmpeg")
+    except ffmpeg_io.FFmpegNotFound:
+        ff = ""                                   # the PATH as it is: WhisperX reports the missing ffmpeg
     if ff:
         folder = os.path.dirname(os.path.abspath(ff))
         env["PATH"] = folder + os.pathsep + env.get("PATH", "")

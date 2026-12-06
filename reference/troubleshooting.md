@@ -300,7 +300,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** on Apple silicon, Homebrew installs in `/opt/homebrew/bin` and puts that folder on the PATH
   through the shell profile (`~/.zprofile`). Claude Code opened before that line existed, or opened from
   the Dock without reading the profile, has a shorter PATH. The skill finds ffmpeg, ffprobe and uv in
-  Homebrew's folders by itself, but `python3` always comes from the PATH. (On Intel, Homebrew's
+  Homebrew's folders by itself, and puts that ffmpeg first on the transcription's PATH, but `python3` always
+  comes from the PATH. (On Intel, Homebrew's
   `/usr/local/bin` is already ahead of `/usr/bin`.)
 - **What to do:** check that `~/.zprofile` has the line the Homebrew installer printed
   (`eval "$(/opt/homebrew/bin/brew shellenv)"`), then close and reopen Claude Code.
