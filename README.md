@@ -199,8 +199,8 @@ What happens after the call:
 3. The Workflow runs in the background, at about 4 minutes per batch, and lets you know when it finishes.
 4. The skill shows the summary of each video and the path of the reports.
 
-`/video-analysis resume` (also `retomar`) continues an interrupted run (Claude Code closed, quota, error)
-from where it stopped.
+`/video-analysis resume` (also `retomar`) continues an interrupted run (Claude Code closed, quota, error):
+it analyses only the batches without a finished report and redoes nothing finished.
 
 ### Options
 

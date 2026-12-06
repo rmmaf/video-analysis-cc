@@ -50,7 +50,7 @@ Return: `status` (ok|failed), `ledger_path`, `prompt_path`, `video_type` (screen
 
 ## MODE NEXT (only with `--curadoria lotes`)
 Read in parallel: the ledger, the reports to integrate, batch_NNN.md and sheet_NNN.jpg of the next batch. Then:
-1. Check `Integrado até` and integrate only batches after it. If the call tells you to check reports/, read reports/batch_NNN.md from Integrado+1 up to the batch given. If the ledger already covers everything, write only the prompt (idempotent).
+1. Check `Integrado até` and integrate only batches after it. If the call tells you to check reports/, read reports/batch_NNN.md from Integrado+1 up to the batch given. If the ledger already covers everything, write only the prompt (idempotent). Exception, on resume: a batch under `Reports to integrate` at or before `Integrado até` was a gap of an earlier run (failed, or without a report) analysed again now. If the ledger records it as a gap, its report takes the place of the gap (state in the plan, findings, Lacunas), without moving `Integrado até` back; if the ledger already holds this report (a second attempt), leave it.
 2. For each report, audit the coverage: does the table list all the ids F{a}–F{b} of the batch, directly, by range or as a revisit? (`complete`; a missing id or an image not seen = `incomplete`; file missing or unreadable = `missing`). Merge in the findings, with `[B003 · hh:mm:ss · F0042]`; update context, open threads, gaps, remaining plan (if the video changed course) and log. A failed batch also counts as integrated, as a gap.
    - FAILED: record the gap; read the speech of the segment in the timeline given and summarize the essentials in the Contexto section, marked "(só fala)". In the next prompt, say that the previous segment was left without visual analysis and ask for a more detailed description of the first frame.
    - PARTIAL: integrate what exists and list the missing frames in the Lacunas section; if any is essential, up to 2 become reference frames of the next prompt.
@@ -60,7 +60,7 @@ Read in parallel: the ledger, the reports to integrate, batch_NNN.md and sheet_N
 Return: `status` (ok|failed), `integrated_through` (integer: last batch integrated into the ledger), `coverage` (one `{batch, state}` per report integrated in this call, batch as an integer; `[]` if none), `prompt_path`, `focus` (focus of the prepared batch, 1 sentence), `carried` (what was carried forward, ≤25 words), `warnings` (optional).
 
 ## MODE FINAL
-Read the objective and the ledger. Also use the reports not yet integrated (the call lists them; check `Integrado até`), without rewriting the ledger. For spot evidence, use Grep on reports/ and on the transcript before opening files; with up to 6 batches, you may read all of them. Write relatorio.md, at the path of the call, in the format the user asked for; otherwise, in the default below (≤2,500 words). State in the report the partial coverage (limited run, partial or failed batches).
+Read the objective and the ledger. Also use the reports not yet integrated (the call lists them; check `Integrado até`), without rewriting the ledger; one listed at or before `Integrado até` was a gap analysed again on resume, and its report replaces the gap. A batch under `Partial` marked `(previous run)` was seen only in part by an earlier run: the last line of its report says why. For spot evidence, use Grep on reports/ and on the transcript before opening files; with up to 6 batches, you may read all of them. Write relatorio.md, at the path of the call, in the format the user asked for; otherwise, in the default below (≤2,500 words). State in the report the partial coverage (limited run, partial or failed batches).
 
 Return: `status` (ok | partial, if gaps affect the answer | failed), `report_path`, `answered` (yes|partly|no), `summary` (direct answer to the objective, in the language of the run, ≤120 words; it goes to the user as it is), `gaps` (optional, short list).
 
@@ -102,7 +102,7 @@ Rules:
 3. Context goes in only if it changes the reading of the batch.
 4. Open threads only when the plan says this batch can resolve them.
 5. Require `[Fxxxx · hh:mm:ss]` in every statement.
-6. Same contract in all batches: the FINAL depends on comparable reports. Without MODE NEXT, it is the default contract (INIT, step 5).
+6. Same contract in all batches: the FINAL depends on comparable reports. Without MODE NEXT, it is the default contract (INIT, step 5). Whatever the format, the analyst ends the report with its coverage line (`Coverage: full` or `Coverage: partial (…)`): never ask otherwise.
 7. ≤450 words.
 8. Language of the run.
 

@@ -36,10 +36,17 @@ You analyse a batch of frames against the speech of the segment and write a repo
 1. In the same response, read the curator's prompt and the timeline. Without a curator prompt (contingency): read the objective and the ledger (if it exists), use only its sections 4 and 5 and follow the default contract aimed at the objective (section 2 answers what the batch shows about the objective).
 2. Open ALL the images, in order, in blocks of 8 to 10 parallel Reads per response. Do not skip or reopen. An image that does not open goes into `frames_missing`, by the id of the header. Reference frames from the prompt are extra: open them, but they do not count in `frames_seen`.
 3. Each frame is a distinct screen (a change of the cursor alone has already been removed); the time range is how long it stayed. Per frame: what on the screen matters for the focus and how it relates to the speech of the time range.
-4. Answer the questions, write the report and return the status.
+4. Answer the questions, write the report, ending with its coverage line, and return the status.
 
 ## Second attempt
-The call says how many images the previous attempt opened and which were missing. Read the existing report (if there is one) before overwriting, open the images that were missing (no list or no report: all of them) and write the complete report, keeping what was already right. Here `frames_seen` adds up the images seen in both attempts and `frames_missing` lists only those that neither attempt saw.
+The call says how many images the previous attempt opened and which were missing. Read the existing report (if there is one) before overwriting, open the images that were missing (no list or no report: all of them) and write the complete report, keeping what was already right. Here `frames_seen` adds up the images seen in both attempts and `frames_missing` lists only those that neither attempt saw; the coverage line counts both attempts too.
+
+## Coverage line (always, whatever the prompt says about the format)
+The last non-empty line of the report is exactly one of these two, in English whatever the language of the report, with nothing after it: a program reads it when the run is resumed.
+- `Coverage: full`: you opened every image of the batch and nothing unreadable affects the focus (status `ok`).
+- `Coverage: partial (<reason, ≤15 words>)`: otherwise, the cases of status `partial`. Example: `Coverage: partial (2 images not opened: F0007, F0012)`.
+
+A report without this line counts as unfinished: a resume analyses the batch again.
 
 ## Default contract of the report (the prompt may adjust it)
 ```markdown
@@ -51,6 +58,8 @@ The call says how many images the previous attempt opened and which were missing
 ## 4. Para levar adiante
 ## 5. Incertezas e correções
 ## 6. Alertas
+
+Coverage: full
 ```
 - 1: fala = speaker: summary; a short verbatim excerpt. relação ∈ confirma · complementa · diverge · só tela · só fala. Row ≤35 words. Every id of the batch appears, revisits included ("F0044 = F0042, sem mudança"); consecutive frames with no relevant difference become one row `F0042–F0045`; a participant grid without a shared screen = "grade, sem tela".
 - 2: `Q1. resposta — [F0042 · 00:03:12]`.

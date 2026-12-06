@@ -333,6 +333,8 @@ class WorkflowVideo(TypedDict):
     ledger_exists: bool
     start_prompt_exists: bool
     final_exists: bool
+    todo_batches: list[int]        # the batches this run analyses, increasing (resume: those without a report)
+    earlier_partial: list[int]     # batches an earlier run saw only in part (their report: "Coverage: partial")
 
 
 class WorkflowArgs(TypedDict):
@@ -723,7 +725,9 @@ _LEGACY_KEYS = {"cache_dir": "batches_dir", "batch_frames": "batch_images"}
 def check_workflow_args(args: Any) -> list[str]:
     """Validate workflow_args v1 exactly as the Workflow script consumes it: required keys and
     no unknown ones, schema_version 1, forward-slash absolute paths, out_dir inside run_dir,
-    batch_images positive ints, start_batch in 1..len+1, valid modes and efforts."""
+    batch_images positive ints, start_batch in 1..len+1, todo_batches and earlier_partial increasing
+    batches of the video with none in common (start_batch the first of todo_batches), valid modes and
+    efforts."""
     if not isinstance(args, dict):
         return ["workflow_args: expected an object"]
     errors = _missing(args, _required(WorkflowArgs), "workflow_args")
@@ -820,4 +824,21 @@ def check_workflow_args(args: Any) -> list[str]:
         for key in ("ledger_exists", "start_prompt_exists", "final_exists"):
             if key in v and not isinstance(v[key], bool):
                 errors.append(f"{where}: {key} must be a boolean")
+        lists: dict[str, list[int]] = {}
+        for key in ("todo_batches", "earlier_partial"):
+            ns = v.get(key)
+            if key not in v:
+                continue
+            if not (isinstance(ns, list) and all(_int(n) and n >= 1 for n in ns)
+                    and all(a < b for a, b in zip(ns, ns[1:]))):
+                errors.append(f"{where}: {key} must be a list of increasing ints >= 1")
+            elif images_ok and ns and ns[-1] > len(images):
+                errors.append(f"{where}: {key} has batch {ns[-1]} > number of batches ({len(images)})")
+            else:
+                lists[key] = ns
+        if set(lists.get("todo_batches", [])) & set(lists.get("earlier_partial", [])):
+            errors.append(f"{where}: todo_batches and earlier_partial have batches in common")
+        todo = lists.get("todo_batches")
+        if todo and _int(start) and start != todo[0]:
+            errors.append(f"{where}: start_batch {start} is not the first of todo_batches ({todo[0]})")
     return errors

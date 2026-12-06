@@ -785,13 +785,21 @@ def test_check_run_names_refuses_what_is_not_a_plain_name(field, value):
 
 # --- resume -------------------------------------------------------------------------------------------
 
+# a finished batch report: it ends with the analyst's coverage line (agents/video-analysis-analyst.md)
+REPORT = "# Lote 001\n\n## 1. Linha do tempo\nr\n\nCoverage: full\n"
+
+
+def _report(out, n, text=REPORT):
+    (out / "reports" / f"batch_{n:03d}.md").write_bytes(text.encode("utf-8"))
+
+
 def _out(tmp_path, *, ledger=False, reports=(), prompts=(), report=False, legacy=False):
     out = tmp_path / "run" / "video"
     R.scaffold_video(out)
     if ledger:
         (out / "ledger.md").write_text("Integrado até o lote: 001 de 005", encoding="utf-8")
     for n in reports:
-        (out / "reports" / f"batch_{n:03d}.md").write_text("r", encoding="utf-8")
+        _report(out, n)
     for n in prompts:
         (out / "prompts" / f"batch_{n:03d}.md").write_text("p", encoding="utf-8")
     if report:
@@ -811,7 +819,8 @@ def test_resume_no_ledger_discards_and_restarts(tmp_path):
     out = _out(tmp_path, reports=(1, 2), prompts=(1, 2, 3), report=True)
     st = R.resume_video(out, 5, None, "20261006-160000")
     assert st == {"start_batch": 1, "last": 5, "ledger_exists": False, "start_prompt_exists": False, "final_exists": False,
-                  "remaining": 5, "actions": st["actions"]}
+                  "remaining": 5, "todo_batches": [1, 2, 3, 4, 5], "earlier_partial": [], "unknown_coverage": [],
+                  "actions": st["actions"]}
     disc = out / "_descartado" / "20261006-160000"
     assert sorted(p.name for p in (disc / "reports").iterdir()) == ["batch_001.md", "batch_002.md"]
     assert len(list((disc / "prompts").iterdir())) == 3
@@ -829,6 +838,71 @@ def test_resume_with_ledger_start_and_prompt(tmp_path):
         (3, 5, True, True, False, 3)
     (out / "prompts" / "batch_003.md").unlink()
     assert R.resume_video(out, 5, None, "s")["start_prompt_exists"] is False
+
+
+@pytest.mark.parametrize("text, coverage", [
+    (REPORT, "full"),
+    ("# Lote 002\n\nr\n\nCoverage: partial (2 images not opened: F0007, F0012)\n\n\n", "partial"),
+    ("# Lote 002\r\n\r\nr\r\nCoverage: full\r\n\r\n", "full"),                   # saved with Windows line breaks
+    ("r\n**Coverage: full**\n", "full"), ("r\n- coverage: PARTIAL\n", "partial"), ("r\n`Coverage: full.`", "full"),
+    ("r\n> _Coverage: partial (texto ilegível na tela F0031)_\n", "partial"),
+    ("r\nCoverage: full\nObservação final.\n", ""),                              # not the last line
+    ("r\nCoverage: fully\n", ""), ("r\nCobertura: completa\n", ""), ("Coverage: none\n", ""), ("r", ""),
+    ("", None), ("  \n\n\t\n", None),
+])
+def test_report_coverage(tmp_path, text, coverage):
+    path = tmp_path / "batch_001.md"
+    path.write_bytes(text.encode("utf-8"))
+    assert R.report_coverage(path) == coverage
+
+
+def test_the_analyst_role_writes_the_line_the_resume_reads(tmp_path, skill_dir):
+    """The coverage lines that agents/video-analysis-analyst.md asks for are the ones report_coverage reads."""
+    role = (skill_dir / "agents" / "video-analysis-analyst.md").read_text(encoding="utf-8")
+    lines = re.findall(r"`(Coverage: [^`]+)`", role)
+    assert {"Coverage: full", "Coverage: partial (2 images not opened: F0007, F0012)"} <= set(lines), lines
+    for line in lines:
+        path = tmp_path / "batch_001.md"
+        path.write_bytes(f"# Lote 001\n\nr\n\n{line}\n".encode("utf-8"))
+        assert R.report_coverage(path) == ("full" if line == "Coverage: full" else "partial"), line
+
+
+def test_report_coverage_without_a_report(tmp_path):
+    assert R.report_coverage(tmp_path / "batch_001.md") is None
+    (tmp_path / "pasta.md").mkdir()
+    assert R.report_coverage(tmp_path / "pasta.md") is None
+    (tmp_path / "x.md").write_bytes(b"r\n\xff\xfe\nCoverage: full\n")       # bytes that are not UTF-8 do not stop it
+    assert R.report_coverage(tmp_path / "x.md") == "full"
+
+
+def test_resume_analyses_only_the_batches_without_a_report(tmp_path):
+    """A hole in the middle does not redo its neighbours: todo_batches lists only the batches without a
+    finished report, and the estimate counts only those."""
+    out = _out(tmp_path, ledger=True, reports=(1, 2, 4, 5), prompts=(1, 2, 3, 4, 5))
+    st = R.plan_video(out, 5, None, "s")
+    assert (st["start_batch"], st["todo_batches"], st["remaining"], st["start_prompt_exists"]) == (3, [3], 1, True)
+    assert (st["earlier_partial"], st["unknown_coverage"], st["final_exists"]) == ([], [], False)
+    assert R.estimate_agents([st]) == 2 and R.estimate_agents([st], "batches") == 3   # A3 + FINAL; N3 + A3 + FINAL
+    # the report of batch 2 says it saw the batch only in part; 4 has no coverage line; 5 is empty
+    _report(out, 2, "r\n\nCoverage: partial (1 image not opened: F0031)\n")
+    _report(out, 4, "r\n")
+    _report(out, 5, "")
+    st = R.plan_video(out, 5, None, "s")
+    assert (st["todo_batches"], st["earlier_partial"], st["remaining"], st["unknown_coverage"]) == ([3, 4, 5], [2], 3, [])
+    assert st["actions"] == ["reports/batch_004.md has no coverage line: analysed again"]
+    # a run made before the coverage line: a report counts when it is not empty, its coverage unknown
+    st = R.plan_video(out, 5, None, "s", legacy=True)
+    assert (st["todo_batches"], st["earlier_partial"], st["unknown_coverage"], st["actions"]) == ([3, 5], [2], [4], [])
+    # a limited run looks only at its batches
+    st = R.plan_video(out, 5, 3, "s")
+    assert (st["todo_batches"], st["earlier_partial"], st["remaining"]) == ([3], [2], 1)
+    st = R.plan_video(out, 5, 2, "s")
+    assert (st["todo_batches"], st["start_batch"], st["remaining"], st["earlier_partial"]) == ([], 3, 0, [2])
+
+
+def test_coverage_warning_names_the_batches():
+    assert R.coverage_warning([1, 2, 3, 5, 7, 8]).startswith("coverage of batches 1-3, 5, 7-8 unknown: ")
+    assert R.coverage_warning([4]).startswith("coverage of batches 4 unknown: ")
 
 
 def test_resume_max_batches_and_final(tmp_path):
@@ -984,7 +1058,16 @@ def test_build_workflow_args_is_valid(tmp_path):
     assert wa["objective_path"] == as_posix(run_dir) + "/objective.md"
     assert "\\" not in str(wa)
     assert wa["videos"][1]["final_exists"] is True and wa["videos"][0]["start_batch"] == 1
+    # without todo_batches: from start_batch to the last batch (none for a finished video)
+    assert [(v["todo_batches"], v["earlier_partial"]) for v in wa["videos"]] == [([1, 2, 3], []), ([], [])]
     assert wa["options"]["curation"] == "plan"      # options without curation: the default
+    videos[0].update(start_batch=2, ledger_exists=True, todo_batches=[2], earlier_partial=[3])
+    wa = R.build_workflow_args(run_id=run_dir.name, run_dir=run_dir, roles_dir=roles, roles_mode="inline",
+                               language="pt-BR", options={"max_batches": None, "max_parallel_videos": 3,
+                                                          "analyst_effort": "high", "curator_effort": "high"},
+                               combined_exists=False, videos=videos)
+    assert contracts.check_workflow_args(wa) == []
+    assert (wa["videos"][0]["todo_batches"], wa["videos"][0]["earlier_partial"]) == ([2], [3])
     assert list(wa) == ["schema_version", "run_id", "run_dir", "objective_path", "roles_dir", "roles_mode", "language",
                         "options", "combined_exists", "videos"]
 

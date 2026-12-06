@@ -219,7 +219,9 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** a long video, several videos in the same run, or `--curation batches`, which almost doubles
   the count. Per video, there is 1 agent per batch plus 2 (with `batches`, 2 per batch plus 1); with two or
   more videos, the run has 1 more. A 55 min meeting gives ≈ 50 batches, ≈ 52 agents (≈ 100 with `batches`)
-  and hours in series.
+  and hours in series. The estimate counts first attempts only: an agent that falls short gets a second
+  one, outside the count, and the Workflow keeps room under its cap for the final reports (`agent cap
+  close`, below). On resume, only the batches without a report count.
 - **What to do:** above 80, confirm with the user before launching. Above 800, the prepare exits with
   `run_too_large` and the Workflow refuses (its cap is 1000); `--ignore-agent-limit` only makes the prepare
   accept it. Split into smaller runs, use `--range` on what matters, or `--max-batches` to test the
@@ -602,8 +604,11 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 ### Run interrupted: Claude Code closed, quota, error
 
 - **What to do:** `/video-analysis resume`, for the most recent one, or `resume <run_id>`. Resuming
-  works from the files: it restarts at the 1st batch without a report (`reports/batch_NNN.md`). If the
-  cache has been deleted (`--gc`), `--resume` rebuilds the stages with the same parameters and may take
+  works from the files: it analyses only the batches without a finished report, wherever they are, and
+  nothing finished is redone. A report is finished when `reports/batch_NNN.md` ends with the analyst's
+  coverage line, `Coverage: full` or `Coverage: partial (…)`; one without it was cut short and runs again
+  (the resume's log says `has no coverage line: analysed again`). A batch that an earlier run saw only in
+  part stays `partial`, and the final report lists it. If the cache has been deleted (`--gc`), `--resume` rebuilds the stages with the same parameters and may take
   as long as a new extraction; `--gc` names those runs in a warning (`gc.unfinished_runs`). It never
   deletes a folder in use (`gc.skipped`) or a folder of `cache/` not named like a video's cache
   (`gc.foreign`).
@@ -618,6 +623,24 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** the conversation's token target (a `+500k`, for example) ran out, and the video stopped
   before a batch.
 - **What to do:** `resume` with a larger target, or without one.
+
+### "agent cap close (1000 per run): stopped before batch N" warning
+
+- **Cause:** the Workflow tool runs at most 1000 agents per run, and the estimate counts first attempts
+  only. Many second attempts (analysts that fell short, curations that failed) brought the run near the
+  cap, so the Workflow stopped the video before batch N to keep room for the final report of each video
+  and the synthesis, which still came out. The video ends `partial`, and the final report says what it
+  covers. Before the 1st batch, the warning is `plan (INIT) not done: agent cap close …` and the video is
+  `failed`.
+- **What to do:** `/video-analysis resume`: it analyses only the batches without a report. If the second
+  attempts were many, find the cause first (`Batch partial or failed`, above), or split the run.
+
+### "coverage of batches … unknown" warning
+
+- **Cause:** the run was made before the analysts ended each report with a coverage line, so the resume
+  counts its existing reports as done without knowing whether each one saw every image.
+- **What to do:** nothing, if the final report reads well. A batch that matters and may have gaps: start a
+  run with `--range` covering it; the cache is reused.
 
 ### `inline` mode more expensive than expected
 
