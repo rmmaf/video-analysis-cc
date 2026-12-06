@@ -4,19 +4,36 @@ Read-only, except with the four action options, which the setup runs after the p
 
     python check_environment.py                          # full check
     python check_environment.py --json                   # same thing, in machine format
-    python check_environment.py --paths                  # only {"home", "claude_home"} in JSON: no check, nothing created
+    python check_environment.py --paths                  # only {"home", "claude_home", "request"} in JSON: no check, nothing created
+    python check_environment.py --skill [--json|--paths] # the restricted mode, the one SKILL.md pre-approves: nothing else is accepted
     python check_environment.py --install-agents         # copies the 2 roles to ~/.claude/agents and the workflow to ~/.claude/workflows
     python check_environment.py --apply-permissions      # backup of settings.json and merge of the 6 Read/Edit/Write rules
     python check_environment.py --install-transcription  # the WhisperX environment of the videos without subtitles (GBs)
     python check_environment.py --install-deepface       # optional: the DeepFace environment of the webcam timeline (about 350 MB)
     python check_environment.py --home FOLDER            # another central folder (default: VIDEO_ANALYSIS_HOME or %USERPROFILE%\\video-analysis)
-    python check_environment.py --claude-home FOLDER     # another Claude Code folder (default: VA_CLAUDE_HOME or %USERPROFILE%\\.claude)
+    python check_environment.py --claude-home FOLDER     # another Claude Code folder (default: VA_CLAUDE_HOME, CLAUDE_CONFIG_DIR or %USERPROFILE%\\.claude)
 
 On macOS the command is ``python3``. The names of before the rename still work: verificar_ambiente.py (it
 runs this file), --instalar-agentes and --aplicar-permissoes.
 
-Items: python (3.10+), ffmpeg, ffprobe, numpy, pillow, central-folder, permissions and transcription come
-out [OK] or [MISSING]; agents and workflow come out [OK] or [WARN] (without the copies, the skill runs in
+--skill must be the first argument. With it only --json and --paths are accepted: the four actions, --home
+and --claude-home are refused (exit code 2). SKILL.md pre-approves only the commands that start with it, so
+from Claude Code an action is always a command of its own, for which Claude Code asks the person first.
+
+--paths also prints "request": a request path of its own for this call, <home>/requests/request-<UTC
+date>T<time>Z-<6 hex>.md (the skill writes the request there and passes it to prepare.py --skill --request).
+
+The central folder is refused, here and in prepare.py (va.environment.workspace_refusal), when it is the root
+of a disk, the user's folder or a folder above it, a hidden folder directly inside the user's folder
+(~/.ssh, ~/.aws, ~/.config...) or ~/Library, the skill's own folder or Claude Code's, or a folder inside or
+above one of these two; and, on macOS and Linux, when a folder name in its path has a "\\". central-folder
+and permissions then come out [MISSING], --apply-permissions writes nothing, and --paths prints "request":
+null with the reason under "error" (exit code 1).
+
+Items: python (3.10+), ffmpeg and ffprobe (5.1+), numpy, pillow (9.1+), central-folder, permissions and
+transcription come out [OK] or [MISSING] (transcription [WARN] on an Intel Mac, which cannot run it; a
+version that cannot be read counts as new enough); each [MISSING] tool or library names the command that
+installs it on this system; agents and workflow come out [OK] or [WARN] (without the copies, the skill runs in
 inline mode and passes the script inline to the Workflow); speakers comes out [OK] or [WARN] (without a
 Hugging Face token with access to the pyannote model, the subtitles the skill makes do not separate the
 speakers); deepface comes out [OK] or [WARN] (optional: without it, the skill does not mask the webcam over
@@ -34,11 +51,15 @@ cache). It skips what is already there. It takes several GB and can take tens of
 --install-deepface creates %USERPROFILE%\\deepface-env (or the folder in VA_DEEPFACE_ENV) with
 ``python -m venv``, installs deepface==0.0.104 in it and downloads the YuNet weights to
 %USERPROFILE%\\.deepface\\weights (or DEEPFACE_HOME), skipping what is already there (damaged weights are
-downloaded again). Then DeepFace runs a detection, always; if it fails, deepface is reinstalled with its
-dependencies and the detection runs again. The environment takes about 350 MB on disk, and pip can take
-several minutes.
+downloaded again). Then DeepFace runs a detection, always; if it fails, deepface itself is reinstalled
+(its dependencies are not resolved again) and the detection runs again. Without ensurepip (Debian and
+Ubuntu without python3-venv) nothing is created, a creation that fails halfway leaves nothing behind, and an
+environment without pip is made again. The environment takes about 350 MB on disk, and pip can take several
+minutes.
 
-Exit code 0 = ready (a warning does not count), 1 = something is missing.
+Exit code 0 = ready (a warning does not count), 1 = something is missing, 2 = arguments not accepted. A
+Python older than 3.10 cannot run the checks: with any option, the output is then the python line alone, as
+[MISSING], and the exit code 1.
 """
 import sys
 
@@ -52,8 +73,16 @@ SKILL = Path(__file__).resolve().parent
 if str(SKILL / "scripts") not in sys.path:
     sys.path.insert(0, str(SKILL / "scripts"))
 
-from va import environment  # noqa: E402
+import va  # noqa: E402
+
+if va.old_python():     # before any other import of the skill: what follows (this file included) needs 3.10
+    print(va.old_python())
+    sys.exit(1)
+
+from va import environment, runs  # noqa: E402
 from va.common import as_posix, setup_console, workspace_home  # noqa: E402
+
+SKILL_OPTIONS = ("--json", "--paths")   # all that the restricted mode (--skill first) accepts
 
 STEPS = {
     "python": "1-tools", "ffmpeg": "1-tools", "ffprobe": "1-tools",
@@ -66,10 +95,6 @@ STEPS = {
     "speakers": "7-speakers",
     "deepface": "8-webcam timeline", "install-deepface": "8-webcam timeline",
 }
-MAC = sys.platform == "darwin"
-HINT_FFMPEG = " (brew install ffmpeg)" if MAC else " (winget install --id Gyan.FFmpeg -e)"
-HINT_LIBS = (" (brew install numpy pillow, or python3 -m pip install numpy Pillow with python.org's Python)" if MAC
-             else " (python -m pip install numpy Pillow)")
 LABEL = {"ok": "[OK]     ", "missing": "[MISSING]", "warn": "[WARN]   "}
 # The Workflow keeps in memory, per session, the saved workflow it has already read: once the file is
 # replaced, the name keeps running the previous version until Claude Code reopens (step 6 of SKILL.md).
@@ -80,6 +105,54 @@ NOTE_WORKFLOW = ("this Claude Code session may keep the previous version of the 
 
 def item(ident: str, state: str, detail: str, **extra) -> dict:
     return {"id": ident, "state": state, "detail": detail, "step": STEPS.get(ident), **extra}
+
+
+def _least(key: str) -> str:
+    return ".".join(str(n) for n in environment.MIN_VERSIONS[key])
+
+
+def ffmpeg_hint(old: bool = False, system: str | None = None) -> str:
+    """The command that installs ffmpeg and ffprobe on this system (``old``: the ones found are older than the
+    minimum): winget on Windows, Homebrew on macOS, the distribution's package on Linux, except where that one
+    is too old (apt's on Ubuntu 22.04 and Debian 11)."""
+    system = system or sys.platform
+    if system == "win32":
+        return " (winget install --id Gyan.FFmpeg -e)"
+    if system == "darwin":
+        return " (brew install ffmpeg)"
+    packager = environment.linux_packager()
+    if old:
+        where = "from outside apt, " if packager == "apt" else ""
+        return (f" (an ffmpeg {_least('ffmpeg')} or newer {where}such as a static build linked from "
+                "https://ffmpeg.org/download.html, in a folder ahead on PATH)")
+    return {"apt": " (sudo apt install ffmpeg)",
+            "dnf": " (sudo dnf install ffmpeg --allowerasing, with RPM Fusion enabled)",
+            "pacman": " (sudo pacman -S ffmpeg)"}.get(packager, " (the ffmpeg package of this distribution)")
+
+
+def libs_hint(old: bool = False, system: str | None = None, exe: str | None = None, own: bool | None = None) -> str:
+    """The command that installs numpy and Pillow (``old``: Pillow is older than the minimum) for the Python
+    being checked: pip on Windows, Homebrew on macOS. On Linux, the distribution's packages when it is the
+    distribution's own Python (``own``: /usr, not a virtual environment), else pip into this one (``exe``: a
+    virtual environment, pyenv's, conda's), which the distribution's packages do not reach."""
+    system = system or sys.platform
+    pillow = f'"Pillow>={_least("pillow")}"'
+    if system == "win32":
+        return f" (python -m pip install --upgrade {pillow})" if old else " (python -m pip install numpy Pillow)"
+    if system == "darwin":
+        return (f" (python3 -m pip install --upgrade {pillow})" if old else
+                " (brew install numpy pillow, or python3 -m pip install numpy Pillow with python.org's Python)")
+    exe = exe or sys.executable or "python3"
+    if own is None:
+        own = sys.prefix == sys.base_prefix == "/usr"
+    if not own:
+        return f' ("{exe}" -m pip install --upgrade {pillow})' if old else f' ("{exe}" -m pip install numpy Pillow)'
+    if old:   # apt's 9.0 on Ubuntu 22.04: pip puts a newer one in the user's folder, ahead of it (setup.md, step 2)
+        return f' (python3 -m pip install --user "numpy>=1.24" {pillow})'
+    return {"apt": " (sudo apt install python3-numpy python3-pil)",
+            "dnf": " (sudo dnf install python3-numpy python3-pillow)",
+            "pacman": " (sudo pacman -S python-numpy python-pillow)"}.get(
+        environment.linux_packager(), " (the numpy and Pillow packages of this distribution)")
 
 
 def line(state: str, ident: str, detail: str, step: str | None) -> str:
@@ -118,8 +191,20 @@ def action_install_workflow(chome: Path) -> dict:
 
 
 def action_permissions(home: Path, chome: Path) -> dict:
-    rules = environment.workspace_rules(home)
     target = chome / "settings.json"
+    refused = environment.workspace_refusal(home, chome)
+    if refused:     # never a rule for the user's folder, ~/.ssh, the skill's folder...: the same rule as prepare.py
+        return item("apply-permissions", "missing", f"nothing was written to {as_posix(target)}: {refused}", rules=[])
+    rules = environment.workspace_rules(home)
+    if not rules:   # an empty merge would read as "the rules were already in" while the prompts go on
+        perm = environment.permissions_status(home, chome)
+        if perm["ok"]:
+            return item("apply-permissions", "ok", f"nothing to add: the rules in {as_posix(target)} already cover "
+                        f"{as_posix(home)}; nothing was written", added=[], backup=None, rules=rules)
+        return item("apply-permissions", "missing",
+                    f"no permission rule can name {as_posix(home)} (a network path, or the root of the disk), so "
+                    f"nothing was written to {as_posix(target)}: point VIDEO_ANALYSIS_HOME to a folder on a local "
+                    "disk", rules=rules)
     try:
         r = environment.merge_permissions(target, rules)
     except (environment.SetupError, OSError) as exc:
@@ -167,13 +252,14 @@ def action_install_transcription() -> dict:
 
 def transcription_item() -> dict:
     """The transcription environment: [OK] when it works and the setup already downloaded the default Whisper
-    model and the Portuguese alignment model; [MISSING] otherwise (without it, every video needs its .vtt)."""
+    model and the Portuguese alignment model; [WARN] on a machine that cannot run it (an Intel Mac: the setup
+    ends without it); [MISSING] otherwise (without it, every video needs its .vtt)."""
     st = environment.transcription_status()
     keys = ("env", "python", "python_version", "version", "expected", "torch", "backend", "device", "gpu",
             "default_model", "token", "models", "nltk_data", "login_command")
     extra = {k: st.get(k) for k in keys}
     if st["state"] == "unsupported":
-        return item("transcription", "missing", st["detail"], **extra), st
+        return item("transcription", "warn", st["detail"], **extra), st
     if st["state"] == "absent":
         return item("transcription", "missing", f"{st['detail']}; without it, every video needs a .vtt of the same "
                     "name (--install-transcription creates it: about 6.5 GB)", **extra), st
@@ -223,20 +309,23 @@ def checks(home: Path, chome: Path) -> list[dict]:
     items.append(item("python", "ok" if py["ok"] else "missing", py["detail"]))
     for name in ("ffmpeg", "ffprobe"):
         st = environment.tool_status(name)
-        hint = "" if st["ok"] else HINT_FFMPEG
+        hint = "" if st["ok"] else ffmpeg_hint(old=bool(st.get("old")))
         items.append(item(name, "ok" if st["ok"] else "missing", st["detail"] + hint))
     for name in ("numpy", "pillow"):
         st = environment.module_status(name)
-        hint = "" if st["ok"] else HINT_LIBS
+        hint = "" if st["ok"] else libs_hint(old=bool(st.get("old")))
         items.append(item(name, "ok" if st["ok"] else "missing", st["detail"] + hint))
-    ws = environment.workspace_status(home, create=True)
+    ws = environment.workspace_status(home, create=True, chome=chome)
     items.append(item("central-folder", "ok" if ws["ok"] else "missing", ws["detail"]))
     perm = environment.permissions_status(home, chome)
-    rules = environment.workspace_rules(home)
+    refused = bool(ws.get("refused"))   # a folder the skill must not use gets no rule, and none is suggested
+    rules = [] if refused else environment.workspace_rules(home)
     detail = perm["detail"]
-    if not perm["ok"] and not perm["blocked"]:
+    if refused:
+        detail = "not checked: the central folder cannot be used (central-folder, above)"
+    elif not perm["ok"] and not perm["blocked"] and rules:
         detail += " (--apply-permissions merges: " + ", ".join(rules) + ")"
-    items.append(item("permissions", "ok" if perm["ok"] else "missing", detail, rules=rules,
+    items.append(item("permissions", "ok" if perm["ok"] and not refused else "missing", detail, rules=rules,
                       covered=perm["covered"], blocked=perm["blocked"]))
     ag = environment.agents_status(SKILL, chome)
     det = ag["detail"] if ag["current"] else ag["detail"] + " (--install-agents copies them; without them the skill runs in inline mode)"
@@ -252,13 +341,17 @@ def checks(home: Path, chome: Path) -> list[dict]:
     return items
 
 
-def main(argv: list[str] | None = None) -> int:
-    setup_console()
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--skill", action="store_true",
+                    help="the restricted mode, the one SKILL.md pre-approves: it must be the first argument, and "
+                         "only --json and --paths are accepted with it (the action options, --home and "
+                         "--claude-home are refused)")
     ap.add_argument("--json", action="store_true", help="output in JSON")
     ap.add_argument("--paths", action="store_true",
-                    help="only print the resolved central folder and Claude Code folder, in JSON, and exit 0: "
-                         "no check (no DeepFace detection) and nothing created; the action options are refused")
+                    help="only print, in JSON, the resolved central folder and Claude Code folder and a new "
+                         "request path for this call: no check (no DeepFace detection) and nothing created; the "
+                         "action options are refused")
     ap.add_argument("--install-agents", "--instalar-agentes", dest="install_agents", action="store_true",
                     help="copies the 2 roles to <claude home>/agents and the workflow to <claude home>/workflows")
     ap.add_argument("--apply-permissions", "--aplicar-permissoes", dest="apply_permissions", action="store_true",
@@ -270,15 +363,44 @@ def main(argv: list[str] | None = None) -> int:
                     help="optional: creates the DeepFace environment of the webcam timeline (python -m venv, "
                          "deepface==0.0.104, YuNet weights; about 350 MB)")
     ap.add_argument("--home", help="central folder (default: VIDEO_ANALYSIS_HOME or %%USERPROFILE%%\\video-analysis)")
-    ap.add_argument("--claude-home", help="Claude Code folder (default: VA_CLAUDE_HOME or %%USERPROFILE%%\\.claude)")
+    ap.add_argument("--claude-home", help="Claude Code folder (default: VA_CLAUDE_HOME, CLAUDE_CONFIG_DIR or %%USERPROFILE%%\\.claude)")
+    return ap
+
+
+def parse_args(ap: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespace:
+    """The parsed command line. With --skill first, the restricted mode: every other argument must be,
+    letter by letter, one of SKILL_OPTIONS, at most once (checked here, before argparse, which would also
+    take an abbreviation such as --apply-p). Anywhere else, or abbreviated, --skill is an error: a command
+    that only looks pre-approved must not run. A refusal exits with 2, before anything is read or written."""
+    if argv[:1] == ["--skill"]:
+        bad = [t for t in argv[1:] if t not in SKILL_OPTIONS] or [t for t in SKILL_OPTIONS if argv.count(t) > 1]
+        if bad:
+            ap.error(f"--skill accepts only {' and '.join(SKILL_OPTIONS)}, each once: {bad[0]!r} is refused. The "
+                     "setup actions (--install-agents, --apply-permissions, --install-transcription, "
+                     "--install-deepface) and the other options run without --skill, where Claude Code asks "
+                     "the person for permission first")
     a = ap.parse_args(argv)
+    if a.skill and argv[:1] != ["--skill"]:
+        ap.error("--skill must be the first argument, written in full")
+    return a
+
+
+def main(argv: list[str] | None = None) -> int:
+    setup_console()
+    ap = build_parser()
+    a = parse_args(ap, list(sys.argv[1:] if argv is None else argv))
     home = workspace_home(a.home)
     chome = environment.claude_home(a.claude_home)
     if a.paths:
         if a.install_agents or a.apply_permissions or a.install_deepface or a.install_transcription:
             ap.error("--paths only prints the folders: run the action options without it")
-        print(json.dumps({"home": as_posix(home), "claude_home": as_posix(chome)}, ensure_ascii=False))
-        return 0
+        refused = environment.workspace_refusal(home, chome)
+        out = {"home": as_posix(home), "claude_home": as_posix(chome),
+               "request": None if refused else as_posix(runs.new_request_path(home))}
+        if refused:   # the skill stops here, before writing a request there
+            out["error"] = refused
+        print(json.dumps(out, ensure_ascii=False))
+        return 1 if refused else 0
 
     actions = []
     if a.install_agents:

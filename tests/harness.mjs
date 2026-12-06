@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Tests of workflow/video-analysis.js without the Workflow tool (Node 24, no dependencies).
+// Tests of workflow/video-analysis.js without the Workflow tool (Node.js; the CI runs Node.js 22; no dependencies).
 //   node tests/harness.mjs                          runs all the scenarios; exit 0 only if all of them pass
 //   node tests/harness.mjs --dump-templates <md>    writes an example of each prompt template, to compare
 //                                                   with reference/without-workflow.md
 // Mocks: agent() driven by a table of responses per scenario; parallel = Promise.all with failure → null;
-// simulated budget; Date.now, Math.random and new Date() without an argument throw an error while the script runs.
+// simulated budget; `cap` in a scenario makes agent() throw past that many calls, as the Workflow tool does at its cap;
+// Date.now, Math.random and new Date() without an argument throw an error while the script runs.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -149,6 +150,7 @@ async function run(args, sc = {}) {
     const c = { idx: ctx.calls.length, prompt, opts: { ...opts }, ...info, attempt, video: vids.get(info.slug) }
     c.id = `${info.slug ? info.slug + ':' : ''}${info.base}${attempt ? '#' + (attempt + 1) : ''}`
     ctx.calls.push(c)
+    if (sc.cap && ctx.calls.length > sc.cap) throw new Error(`agent cap reached (${sc.cap})`)   // the Workflow tool's cap
     if (typeof prompt !== 'string' || !prompt) ctx.errors.push(`${c.id}: empty prompt`)
     schemaShape(opts.schema, c.id, ctx.errors)
     ctx.active++; ctx.maxActive = Math.max(ctx.maxActive, ctx.active)
@@ -727,6 +729,133 @@ async function allScenarios() {
     t(rv.status === 'failed' && J(rv.warnings) === J(['batch 1: report written to the wrong path (C:/outro/lugar.md)', 'batch 2: report written to the wrong path (C:/outro/lugar.md)', 'analyst failed in 2 batches in a row: video interrupted']), `in a row: ${J(rv)}`)
     t(has(P(ctx, 'N2'), '- batch 001: FAILED, no reliable report → '), 'N2 without FAILED for batch 1')
   })
+
+  // a resumed video of 5 batches whose ledger exists; todo = the batches without a report (prepare.py's todo_batches)
+  const resumed = (curation, todo, extra = {}) => {
+    const a = fixture('resume'), v = a.videos[0]
+    a.options.max_batches = null
+    if (curation) a.options.curation = curation; else delete a.options.curation
+    Object.assign(v, { batch_images: [20, 18, 19, 20, 17], start_batch: todo.length ? todo[0] : 6, start_prompt_exists: false,
+      todo_batches: todo, earlier_partial: [] }, extra)
+    return a
+  }
+
+  await scenario('resume with holes: only the batches without a report run, in both curation modes', async t => {
+    let a = resumed('batches', [3])
+    const v = a.videos[0], od = v.out_dir, im = v.batch_images
+    let ctx = await run(a)
+    t(!ctx.error, `error: ${errMsg(ctx)}`)
+    t(order(ctx) === 'N3,A3,FINAL', `batches, hole 3: order ${order(ctx)}`)
+    contract(ctx, t)
+    t(has(ctx.logs[0], '~3 agents'), `batches, hole 3: estimate ${ctx.logs[0]}`)
+    t(has(P(ctx, 'N3'), `Check "Integrado até" in the ledger and integrate the existing reports in ${od}/reports up to batch 002.\n`), 'N3 without "Integrado até"')
+    let fin = P(ctx, 'FINAL')
+    t(has(fin, 'batches analysed: 5 of 5\n') && has(fin, `${od}/reports/batch_001.md … batch_005.md\n`), 'FINAL: batches analysed or reports')
+    t(has(fin, 'Not yet integrated into the ledger (in this run): 003 (ok); also check "Integrado até".\n'), 'FINAL: not yet integrated')
+    t(has(fin, `Images seen: ${im[2]} of ${im[2]} in batches 003 of this run; batches 001–002, 004–005: previous run (see the ledger)\n`), `FINAL: images seen ${J(fin.split('\n').find(l => l.startsWith('Images seen')))}`)
+    let rv = vres(ctx)
+    t(rv.status === 'ok' && J(rv.batches) === J({ total: 5, planned: 5, from: 3, ok: 1, partial: [], failed: [] }) && rv.frames === `${im[2]}/${im[2]}`, `batches, hole 3: return ${J(rv)}`)
+
+    ctx = await run(resumed(null, [3]))
+    t(order(ctx) === 'A3,FINAL' && (callsOf(ctx, 'A3')[0] || {}).contingency, `plan, hole 3: order ${order(ctx)}`)
+    t(has(ctx.logs[0], '~2 agents'), `plan, hole 3: estimate ${ctx.logs[0]}`)
+    contract(ctx, t)
+
+    // two holes: the NEXT after the jump integrates the redone batch and checks the reports it jumped over
+    ctx = await run(resumed('batches', [2, 4]))
+    t(order(ctx) === 'N2,A2,N4,A4,FINAL', `batches, holes 2 and 4: order ${order(ctx)}`)
+    t(has(ctx.logs[0], '~5 agents'), `batches, holes 2 and 4: estimate ${ctx.logs[0]}`)
+    const n4 = P(ctx, 'N4')
+    t(has(n4, `Reports to integrate:\n- batch 002: ok, ${im[1]}/${im[1]} images → ${od}/reports/batch_002.md\nCheck "Integrado até" in the ledger and integrate the existing reports in ${od}/reports up to batch 003.\n`), `N4: ${J(n4)}`)
+    t(has(P(ctx, 'FINAL'), `in batches 002, 004 of this run; batches 001, 003, 005: previous run (see the ledger)\n`), 'FINAL of the two holes: images seen')
+    rv = vres(ctx)
+    t(rv.status === 'ok' && J(rv.batches) === J({ total: 5, planned: 5, from: 2, ok: 2, partial: [], failed: [] }), `batches, holes 2 and 4: return ${J(rv)}`)
+    contract(ctx, t)
+    ctx = await run(resumed('batches', [2, 4], { start_prompt_exists: true }))
+    t(order(ctx) === 'A2,N4,A4,FINAL', `batches, holes 2 and 4, prompt of 2: order ${order(ctx)}`)
+
+    ctx = await run(resumed(null, [2, 4]))
+    t(order(ctx) === 'A2,A4,FINAL' && ctx.calls.slice(0, 2).every(c => c.contingency), `plan, holes 2 and 4: order ${order(ctx)}`)
+    t(has(ctx.logs[0], '~3 agents'), `plan, holes 2 and 4: estimate ${ctx.logs[0]}`)
+    t(has(P(ctx, 'FINAL'), 'Not yet integrated into the ledger (in this run): 002 (ok), 004 (ok);'), 'plan, holes 2 and 4: FINAL')
+
+    // limited run: todo_batches beyond max_batches do not run
+    a = resumed('batches', [2, 4, 5]); a.options.max_batches = 4
+    ctx = await run(a)
+    t(order(ctx) === 'N2,A2,N4,A4,FINAL' && has(ctx.logs[0], '~5 agents'), `limited, holes 2, 4 and 5: order ${order(ctx)} · ${ctx.logs[0]}`)
+  })
+
+  await scenario('resume with a partial batch of an earlier run: the video ends partial and the FINAL lists the batch', async t => {
+    let a = resumed(null, [4, 5], { earlier_partial: [2] })
+    const im = a.videos[0].batch_images
+    let ctx = await run(a)
+    t(!ctx.error, `error: ${errMsg(ctx)}`)
+    t(order(ctx) === 'A4,A5,FINAL', `order ${order(ctx)}`)
+    contract(ctx, t)
+    let fin = P(ctx, 'FINAL')
+    t(has(fin, 'Partial: 2 (previous run) · Failed: none\n'), `FINAL without the earlier partial batch: ${J(fin)}`)
+    t(has(fin, `Images seen: ${im[3] + im[4]} of ${im[3] + im[4]} in batches 004–005 of this run; batches 001–003: previous run (see the ledger)\n`), 'FINAL: images seen')
+    let rv = vres(ctx)
+    t(rv.status === 'partial' && J(rv.batches) === J({ total: 5, planned: 5, from: 4, ok: 2, partial: [2], failed: [] }), `return ${J(rv)}`)
+
+    // only the FINAL was left
+    ctx = await run(resumed(null, [], { earlier_partial: [2, 4] }))
+    t(order(ctx) === 'FINAL', `only the FINAL: order ${order(ctx)}`)
+    fin = P(ctx, 'FINAL')
+    t(has(fin, 'Partial: 2 (previous run), 4 (previous run) · Failed: none\n') && has(fin, 'Images seen: no new batch in this run; batches 001–005: previous run (see the ledger)\n'), `only the FINAL: ${J(fin)}`)
+    rv = vres(ctx)
+    t(rv.status === 'partial' && J(rv.batches && rv.batches.partial) === '[2,4]', `only the FINAL: return ${J(rv)}`)
+
+    // with per-batch curation, and a partial batch of this run too: both listed, in order
+    const od = a.videos[0].out_dir
+    ctx = await run(resumed('batches', [3, 4, 5], { earlier_partial: [2] }), { respond: c => (c.base === 'A4'
+      ? { status: 'partial', report_path: `${od}/reports/batch_004.md`, frames_seen: im[3] - 1, frames_missing: ['F0061'], notable: '' } : undefined) })
+    t(order(ctx) === 'N3,A3,N4,A4,A4,N5,A5,FINAL', `batches: order ${order(ctx)}`)
+    t(has(P(ctx, 'FINAL'), 'Partial: 2 (previous run), 4 · Failed: none\n'), `batches: FINAL ${J(P(ctx, 'FINAL'))}`)
+    t(J(vres(ctx).batches.partial) === '[2,4]' && vres(ctx).status === 'partial', `batches: return ${J(vres(ctx))}`)
+
+    // an earlier partial batch after the holes counts; one that runs again (todo) or is outside the run does not
+    ctx = await run(resumed(null, [2, 3], { earlier_partial: [5] }))
+    t(J(vres(ctx).batches.partial) === '[5]' && has(P(ctx, 'FINAL'), 'Partial: 5 (previous run) · '), `an earlier partial batch after the holes: ${J(vres(ctx))}`)
+    ctx = await run(resumed(null, [2, 3], { earlier_partial: [3] }))
+    t(J(vres(ctx).batches.partial) === '[]' && vres(ctx).status === 'ok', `an earlier partial batch analysed again: ${J(vres(ctx))}`)
+    a = resumed(null, [2, 3], { earlier_partial: [5] }); a.options.max_batches = 4
+    ctx = await run(a)
+    t(J(vres(ctx).batches.partial) === '[]' && has(P(ctx, 'FINAL'), 'Partial: none'), `an earlier partial batch outside the run: ${J(vres(ctx))}`)
+  })
+
+  await scenario('near the agent cap: the videos stop, their final reports and the synthesis come out', async t => {
+    const a = fixture('multi'); a.videos = a.videos.slice(0, 2); delete a.options.curation
+    for (const v of a.videos) { v.batch_images = Array.from({ length: 250 }, () => 20); v.n_frames = 5000 }
+    // every analyst's 1st attempt misses an image, so every batch takes 2 agents: ~1005 agents for an estimate of ~505
+    // (except batch 1 of the 1st video, so that the two videos are one agent apart and one of them meets the cap
+    // between the two attempts of a batch)
+    const ctx = await run(a, { cap: 1000, respond: c => (c.kind === 'A' && c.attempt === 0 && !(c.n === 1 && c.slug === a.videos[0].slug)
+      ? { status: 'partial', report_path: `${fix(c.video.out_dir)}/reports/batch_${pad(c.n)}.md`, frames_seen: 19, frames_missing: ['F0001'], notable: '' } : undefined) })
+    t(!ctx.error, `error: ${errMsg(ctx)}`)
+    t(has(ctx.logs[0], '~505 agents'), `estimate ${ctx.logs[0]}`)
+    t(ctx.calls.length <= 1000, `${ctx.calls.length} agents launched`)
+    t(callsOf(ctx, 'FINAL').length === 2 && callsOf(ctx, 'CROSS').length === 1, `FINAL and CROSS: ${callsOf(ctx, 'FINAL').length}, ${callsOf(ctx, 'CROSS').length}`)
+    t(J(ctx.result.combined) === J({ report_path: `${a.run_dir}/relatorio.md`, answered: 'yes', summary: 'resumo combinado' }), `combined ${J(ctx.result.combined)}`)
+    a.videos.forEach((v, i) => {
+      const rv = vres(ctx, i), w = (rv.warnings || []).find(x => x.startsWith('agent cap close (1000 per run): stopped before batch ')) || ''
+      t(rv.status === 'partial' && rv.report_path === `${v.out_dir}/relatorio.md`, `${v.slug}: return ${J(rv)}`)
+      t(w === `agent cap close (1000 per run): stopped before batch ${rv.batches.planned + 1}, to leave room for the final reports`, `${v.slug}: warning ${J(rv.warnings)}`)
+      t(rv.batches.planned > 200 && rv.batches.planned < 250, `${v.slug}: planned ${rv.batches.planned}`)
+      t(has(P(ctx, 'FINAL', 0, v.slug), `batches analysed: ${rv.batches.planned} of 250 (partial coverage: say so in the report)\n`), `${v.slug}: FINAL`)
+    })
+    // a 2nd attempt that no longer fits: the 1st one's result stands (partial), and the video stops at the next batch
+    const cut = ctx.logs.find(l => has(l, 'no room left for a 2nd attempt')) || ''
+    t(/^\S+ (\d+)\/250: 19\/20 images, partial; no room left for a 2nd attempt$/.test(cut), `log of the 2nd attempt left out: ${J(cut)}`)
+    t(a.videos.some((v, i) => (vres(ctx, i).batches.partial || []).length === 1), 'the batch without its 2nd attempt is not partial')
+  })
+
+  await scenario('an error in the synthesis becomes combined.error; the videos keep their results', async t => {
+    const ctx = await run(fixture('multi'), { respond: c => { if (c.kind === 'CROSS') throw new Error('falha do agente') } })
+    t(!ctx.error, `the synthesis brought down the workflow: ${errMsg(ctx)}`)
+    t(J(ctx.result && ctx.result.combined) === J({ error: 'synthesis failed: falha do agente' }), `combined ${J(ctx.result && ctx.result.combined)}`)
+    t(((ctx.result && ctx.result.videos) || []).length === 3 && ctx.result.videos.every(v => v.status === 'ok' && v.report_path), 'the videos lost their results')
+  })
 }
 
 // ---------------------------------------------------------------- --dump-templates
@@ -744,6 +873,7 @@ async function dumpTemplates(outFile) {
   } })
   if (ctx.error) throw ctx.error
   const resume = await run({ ...ph, videos: [{ ...v1, ledger_exists: true, start_batch: 2 }] })
+  const holes = await run({ ...ph, videos: [{ ...v1, ledger_exists: true, start_batch: 2, start_prompt_exists: true, todo_batches: [2], earlier_partial: [1] }] })
   const inline = await run({ ...ph, roles_mode: 'inline', videos: [v1] })
   const g = (base, k = 0) => P(ctx, base, k, base === 'CROSS' ? undefined : '{slug}')
   const tail = (whole, head) => (whole.startsWith(head + '\n\n') ? whole.slice(head.length + 2) : `(ERROR: does not start with the base prompt + a blank line)\n${whole}`)
@@ -760,6 +890,7 @@ async function dumpTemplates(outFile) {
     ['Extra A. NEXT on resume (ledger exists, batch 2 without a prompt)', (resume.calls[0] || {}).prompt || ''],
     ['Extra B. Curator\'s 2nd-attempt note (suffix of INIT, NEXT, FINAL and CROSS; goes after the prompt and a blank line)', tail(g('N2', 1), g('N2'))],
     ['Extra C. Preamble (only in inline mode; goes before every prompt, followed by a blank line; role = curator or analyst)', init.slice(0, init.indexOf('MODE: INIT'))],
+    ['Extra D. FINAL on resume (todo_batches [2], earlier_partial [1]: batch 1 was partial in an earlier run, batch 3 has a report)', P(holes, 'FINAL')],
   ]
   const md = [
     '# Workflow prompt templates (rendered examples)',

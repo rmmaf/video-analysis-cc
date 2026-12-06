@@ -1,189 +1,108 @@
 {
- "schema": "va.vtt-snippets/1",
- "note": "Excerpts of the user's real VTTs: they stay on this machine only. Real snippets are byte-exact (header bytes + a contiguous cue range of the source, line endings and BOM status kept). 'cues' is the 1-based inclusive cue range in the source.",
+ "schema": "va.vtt-snippets/2",
+ "note": "Synthetic snippets, committed: the sentences, the speaker names and the cue ids were invented for the tests, and none comes from a recording. Real subtitles never go into this folder: excerpts of them go to tests/local/, which git ignores. The files are byte-exact (.gitattributes turns off line-ending conversion for *.vtt). Cue numbers in 'features' are 1-based and count the snippet's timing lines.",
  "snippets": [
   {
    "file": "whisperx_two_speakers.vtt",
-   "source": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/02. Conteúdos/01.Interno/Datalake/Subindo sua primeira VM.vtt",
-   "source_glob": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/02. Conteúdos/01.Interno/Datalake/Subindo sua primeira VM.vtt",
-   "source_cues": 50,
-   "cues": [
-    1,
-    25
-   ],
-   "timing_lines": 25,
-   "bytes": 2173,
+   "timing_lines": 12,
+   "bytes": 1181,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "WhisperX: SPEAKER_00/SPEAKER_01 prefixes, sentences split across speakers, LF, no BOM"
+   "features": "WhisperX: SPEAKER_01:/SPEAKER_00: prefixes (SPEAKER_01 speaks first), a sentence split across the two speakers (cues 8/9), LF, no BOM"
   },
   {
    "file": "whisperx_falante_long_cue.vtt",
-   "source": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/01.Arquitetura/3.QA/Resenha - Plano de Aulas dos QA’s-20260303_140517-Gravação de Reunião.vtt",
-   "source_glob": "C:/Users/joana/Documents/norte/databricks  schema/docs-norte/01.Arquitetura/3.QA/Resenha - Plano de Aulas dos QA*-20260303_140517-Grava*o de Reuni*o.vtt",
-   "source_cues": 155,
-   "cues": [
-    50,
-    63
-   ],
-   "timing_lines": 14,
-   "bytes": 1581,
+   "timing_lines": 10,
+   "bytes": 1177,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "WhisperX with the only FALANTE_? cue on disk (cue 58), 5 speakers, 26 s cue (61); source file name is NFD + U+2019"
+   "features": "WhisperX with one FALANTE_? cue (cue 4) among 3 numbered speakers; cue 7: 24.82 s / 365 chars without punctuation; times in odd milliseconds (03:26.455)"
   },
   {
    "file": "teams_voices_ids.vtt",
-   "source": "C:/Users/joana/Documents/norte/KPI/kpi_arquivos/meta_entrega.vtt",
-   "source_glob": "C:/Users/joana/Documents/norte/KPI/kpi_arquivos/meta_entrega.vtt",
-   "source_cues": 156,
-   "cues": [
-    1,
-    25
-   ],
-   "timing_lines": 25,
-   "bytes": 3752,
+   "timing_lines": 14,
+   "bytes": 1921,
    "newline": "CRLF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "Teams: CRLF, UUID/utt-part ids (…/9-0, …/9-1), multi-line <v …>…</v>, 5 overlaps between different speakers"
+   "features": "Teams: CRLF, uuid/N-k cue ids (utterance parts /6-0 and /6-1, then /11-0), a <v Name>...</v> over 2 lines (cue 4), 3-word speaker names, 5 overlaps between different speakers (cues 1/2, 6/7, 8/9, 10/11, 12/13)"
   },
   {
    "file": "teams_like_entities.vtt",
-   "source": "C:/Users/joana/Downloads/call_campanhas_varejonet.vtt",
-   "source_glob": "C:/Users/joana/Downloads/call_campanhas_varejonet.vtt",
-   "source_cues": 133,
-   "cues": [
-    1,
-    25
-   ],
-   "timing_lines": 25,
-   "bytes": 3942,
+   "timing_lines": 8,
+   "bytes": 821,
    "newline": "CRLF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "Teams-like: CRLF, <v Name> without cue ids, numeric entities (&#233; &#231;&#245; &#39; &#201;), overlaps between speakers"
+   "features": "Teams-like: CRLF, <v Name> without cue ids, pure ASCII with every accent as a decimal character reference (&#233; &#231;&#245; &#201; and &#39; for the apostrophe), 2 overlaps between the speakers (cues 1/2, 5/6)"
   },
   {
    "file": "plain_no_speakers.vtt",
-   "source": "C:/Users/joana/Downloads/prazo_real_entregas.vtt",
-   "source_glob": "C:/Users/joana/Downloads/prazo_real_entregas.vtt",
-   "source_cues": 98,
-   "cues": [
-    1,
-    25
-   ],
-   "timing_lines": 25,
-   "bytes": 1468,
+   "timing_lines": 10,
+   "bytes": 658,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "plain: no speakers, contiguous cues, LF"
+   "features": "plain: no speakers, back-to-back cues from 00:00:00.000, LF"
   },
   {
    "file": "nohours_plain.vtt",
-   "source": "C:/Users/joana/Downloads/call_campanhas_varejnet.vtt",
-   "source_glob": "C:/Users/joana/Downloads/call_campanhas_varejnet.vtt",
-   "source_cues": 220,
-   "cues": [
-    1,
-    25
-   ],
-   "timing_lines": 25,
-   "bytes": 2079,
+   "timing_lines": 8,
+   "bytes": 521,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "no hours: MM:SS.mmm timings, LF"
+   "features": "no hours: MM:SS.mmm timings, across the first minute (cue 7: 00:58.400 --> 01:01.250), LF"
   },
   {
    "file": "hourswitch.vtt",
-   "source": "C:/Users/joana/Downloads/treinamento_workshop.vtt",
-   "source_glob": "C:/Users/joana/Downloads/treinamento_workshop.vtt",
-   "source_cues": 1306,
-   "cues": [
-    962,
-    977
-   ],
-   "timing_lines": 16,
-   "bytes": 891,
+   "timing_lines": 8,
+   "bytes": 443,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "MM:SS.mmm until 59:59.460, then HH:MM:SS.mmm from 01:00:00.460 (cue 970)"
+   "features": "MM:SS.mmm until 59:59.300, then HH:MM:SS.mmm: cue 5 is 59:59.300 --> 01:00:00.350 and cue 6 starts at 01:00:00.350"
   },
   {
    "file": "stutter_dupes.vtt",
-   "source": "C:/Users/joana/Downloads/kit_escolar.vtt",
-   "source_glob": "C:/Users/joana/Downloads/kit_escolar.vtt",
-   "source_cues": 145,
-   "cues": [
-    94,
-    128
-   ],
-   "timing_lines": 35,
-   "bytes": 3768,
+   "timing_lines": 16,
+   "bytes": 1163,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "cues 97-126: 30 consecutive identical 20-100 ms cues (17:26.240-17:27.780); cue 128: 27 s / 935-char repetitive cue"
+   "features": "cues 3-14: 12 consecutive identical 20-100 ms cues (12:40.100-12:41.000); cue 16: 18 s / 413 chars, one sentence repeated 18 times"
   },
   {
    "file": "long_single_cue.vtt",
-   "source": "C:/Users/joana/Downloads/kit_escolar.vtt",
-   "source_glob": "C:/Users/joana/Downloads/kit_escolar.vtt",
-   "source_cues": 145,
-   "cues": [
-    59,
-    61
-   ],
    "timing_lines": 3,
-   "bytes": 3057,
+   "bytes": 1256,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "cue 60: 223.7 s / 2,820-char Whisper merge (the longest on disk)"
+   "features": "cue 2: 88.32 s / 1,057 chars in one line; sentences from 28 to 262 chars, ending in . ! ? and …"
   },
   {
    "file": "long_nonmonotonic.vtt",
-   "source": "C:/Users/joana/Downloads/kpi_painel_resumido.vtt",
-   "source_glob": "C:/Users/joana/Downloads/kpi_painel_resumido.vtt",
-   "source_cues": 99,
-   "cues": [
-    1,
-    16
-   ],
-   "timing_lines": 16,
-   "bytes": 2683,
+   "timing_lines": 8,
+   "bytes": 1039,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "cue 1: 125.88 s / 1,684 chars; cue 12: end < start (02:29.020 -> 02:27.420); cue 13 starts before cue 12 (non-monotonic)"
+   "features": "cue 1: 42.6 s / 520 chars; cue 6: end < start (01:10.300 --> 01:08.900); cue 7 starts before cue 6 (non-monotonic)"
   },
   {
    "file": "rolling_fast.vtt",
-   "source": "C:/Users/joana/Videos/aba_pesquisas.vtt",
-   "source_glob": "C:/Users/joana/Videos/aba_pesquisas.vtt",
-   "source_cues": 826,
-   "cues": [
-    1,
-    25
-   ],
-   "timing_lines": 25,
-   "bytes": 2094,
+   "timing_lines": 11,
+   "bytes": 755,
    "newline": "LF",
    "bom": false,
    "encoding": "utf-8",
-   "features": "rolling caption 1->2 (prefix growth); cue 12: 175 chars in 0.82 s; cue 13: 0.02 s; cue 14: 84 chars in 0.72 s"
+   "features": "rolling caption 1->2->3 (prefix growth); cue 7: 114 chars in 0.65 s; cue 8: 0.02 s; cue 9: 57 chars in 0.7 s"
   },
   {
    "file": "edge_cases.vtt",
-   "source": "synthetic",
-   "source_glob": null,
-   "source_cues": null,
-   "cues": null,
    "timing_lines": 21,
    "bytes": 1636,
    "newline": "mixed",
@@ -193,19 +112,12 @@
   },
   {
    "file": "cp1252_accented.vtt",
-   "source": "synthetic: whisperx_two_speakers.vtt cues 1-6 re-encoded as cp1252",
-   "source_glob": null,
-   "source_cues": null,
-   "cues": [
-    1,
-    6
-   ],
    "timing_lines": 6,
-   "bytes": 724,
+   "bytes": 626,
    "newline": "LF",
    "bom": false,
    "encoding": "cp1252",
-   "features": "not valid UTF-8 (fails utf-8-sig decoding); decoded as cp1252 it equals the first 6 cues of whisperx_two_speakers.vtt"
+   "features": "not valid UTF-8 (fails utf-8-sig decoding); decoded as cp1252 it equals the header and the first 6 cues of whisperx_two_speakers.vtt; the ellipsis is byte 0x85 (a control character in latin-1)"
   }
  ]
 }

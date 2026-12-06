@@ -2,8 +2,10 @@
 
 ``run_frames_stage(src, info, params, out_dir, progress)`` (design-deterministic.md 3.1, 6).
 
-Decoding. The sampling grid is ``fps=fps=S:start_time=0:round=near`` (VFR-safe, t_k = range
-start + k/S), with ``-skip_frame:v noref`` as an input option.
+Decoding. The sampling grid is ``fps=fps=S:start_time=0:round=near`` (VFR-safe), with
+``-skip_frame:v noref`` as an input option. Sample k stands for the instant range start + k/S, and
+the intervals are cut there, but its image is the last source frame before range start +
+(k + 0.5)/S (that is what round=near hands out): ``captured_at`` is that instant.
 - lockstep (default): ONE ffmpeg decode split in two branches. Branch A (gray, area-scaled to
   the analysis size) goes to stdout as rawvideo and feeds the Analyzer; branch B (lanczos to
   the output size, MJPEG -q:v 3) is written by the same process as numbered spool JPEGs
@@ -13,7 +15,15 @@ start + k/S), with ``-skip_frame:v noref`` as an input option.
   (no re-encode) and deletes the others, so the spool holds ~lookahead samples.
 - sequential (``params["sequential"]``, also the automatic fallback): pass A alone, then pass B
   alone through image2pipe; the JPEGs selected by pass A are written. Same bytes as lockstep.
-- a selected sample still missing after that is repaired with ``-ss t -frames:v 1``.
+- a selected sample still missing after that is repaired with ``-ss t -frames:v 1`` behind the same
+  ``fps`` filter, which gives the same image (but for a source frame that falls exactly on the edge
+  between two samples, when k/S is not a whole number of ms).
+
+The end. The range ends with the timeline (``info.duration_s``), which a longer audio takes past the
+video track (``info.video_duration_s``): the last frame covers that tail. A video that stops 1 s or
+more before the end of its track is an error when the file is damaged or incomplete and a warning
+when the track simply ends early (``_Run._early_end``). A file without a duration in its header that
+grows while it is read is still being recorded: a warning too.
 
 Ownership (section 7): this module writes content files only (JPEGs, frames.json,
 samples.csv, ffmpeg_a.log, ffmpeg_b.log); cache.py writes stage.json.
@@ -23,7 +33,6 @@ from __future__ import annotations
 import io
 import math
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -31,12 +40,12 @@ from typing import Callable
 
 import numpy as np
 
-from . import ALGO_VERSION, SCHEMA_IDS
+from . import ALGO_VERSION, SCHEMA_IDS, cache
 from .common import as_posix, fmt_hms, frame_filename, frame_id, ms_to_s, s_to_ms, video_title, write_json, write_text
 from .dedup import Analyzer, Decision, density_report, effective_frame_params, frame_params_for_output, suggest_ignore
 from .ffmpeg_io import (CREATE_NO_WINDOW, FFmpegError, JpegStreamReader, RawFrameReader, gray_cmd, mjpeg_pipe_cmd, read_log_tail,
                         seek_jpeg_cmd, split_cmd, start, stop)
-from .probe import VideoInfo, probe_video
+from .probe import VideoInfo, count_video_packets, probe_video
 
 __all__ = [
     "run_frames_stage", "effective_frame_params", "probe_video", "VideoInfo", "analysis_size", "output_size",
@@ -48,6 +57,9 @@ SAMPLES_HEADER = ("k,t,e,cut,local,small,hot_frac,act_frac,p_cls,p_px,p_blobs,r_
                   "state,stable,event,frame,p_weak,r_weak")
 
 ProgressFn = Callable[[dict], None]
+
+EARLY_END_MIN_S = 1.0          # a video that stops this long before the end of its track is reported
+DENSITY_MIN_SPAN_S = 60.0      # the "high density" warning needs a span of at least this long
 
 
 # --- geometry ----------------------------------------------------------------------------
@@ -78,7 +90,8 @@ def image_tokens(size: tuple[int, int] | list[int]) -> int:
 
 
 def frame_range_ms(info: VideoInfo, params: dict | None = None) -> tuple[int, int]:
-    """[start, end] of the analysed range in integer ms: end = min(duration, range end)."""
+    """[start, end] of the analysed range in integer ms: end = min(duration, range end). The duration is
+    the timeline's; the range must start inside the video track, which may end before it."""
     p = effective_frame_params(params)
     dur = s_to_ms(info.duration_s)
     rng = p.get("range")
@@ -88,7 +101,17 @@ def frame_range_ms(info: VideoInfo, params: dict | None = None) -> tuple[int, in
     b = dur if rng[1] is None else min(dur, s_to_ms(rng[1]))
     if b <= a:
         raise ValueError(f"empty range {rng} for a video of {info.duration_s:.3f} s")
+    if a >= s_to_ms(info.video_duration_s):
+        raise ValueError(f"range {rng} starts after the end of the video track ({info.video_duration_s:.3f} s): "
+                         f"only the audio goes on")
     return a, b
+
+
+def _captured_ms(r0: int, r1: int, sample: int, fps: float) -> int:
+    """The instant of sample k's image, in ms: the grid hands out the last source frame before range start
+    + (k + 0.5)/S (ffmpeg_io._fps_filter), so the image is what the screen showed up to there. Measured on
+    a clip of numbered frames, the stamp is within one source frame of the image."""
+    return min(r1, r0 + _round_half_up((sample + 0.5) * 1000.0 / fps))
 
 
 def estimate_seconds(info: VideoInfo, params: dict | None = None) -> float:
@@ -113,7 +136,7 @@ def _clean_out_dir(out_dir: Path) -> None:
             _unlink(f)
     sp = out_dir / "_spool"
     if sp.exists():
-        _rmtree(sp)
+        cache.rmtree_robust(sp)
 
 
 def _unlink(p: Path, tries: int = 6) -> bool:
@@ -130,23 +153,6 @@ def _unlink(p: Path, tries: int = 6) -> bool:
     return False
 
 
-def _rmtree(p: Path) -> None:
-    def onexc(func, path, exc):
-        try:
-            os.chmod(path, 0o666)
-            func(path)
-        except OSError:
-            pass
-    for _ in range(5):
-        try:
-            shutil.rmtree(p, onexc=onexc)
-        except OSError:
-            pass
-        if not p.exists():
-            return
-        time.sleep(0.2)
-
-
 def _reencode(data: bytes, quality: int) -> bytes:
     from PIL import Image
     with Image.open(io.BytesIO(data)) as im:
@@ -159,17 +165,16 @@ def _reencode(data: bytes, quality: int) -> bytes:
 class _Writer:
     """Writes the selected JPEGs (final names) and remembers their sizes."""
 
-    def __init__(self, out_dir: Path, p: dict, r0_ms: int, analyzer: Analyzer):
+    def __init__(self, out_dir: Path, p: dict, r0_ms: int, r1_ms: int):
         self.out_dir = out_dir
         self.p = p
-        self.r0 = r0_ms
-        self.an = analyzer
+        self.r0, self.r1 = r0_ms, r1_ms
         self.files: dict[int, str] = {}       # frame number -> file name
         self.bytes: dict[int, int] = {}
         self.reenc: set[int] = set()
 
     def name(self, d: Decision) -> str:
-        return frame_filename(d.n, ms_to_s(self.r0 + self.an.ms(d.sample)))
+        return frame_filename(d.n, ms_to_s(_captured_ms(self.r0, self.r1, d.sample, float(self.p["sample_fps"]))))
 
     def put_bytes(self, d: Decision, data: bytes) -> None:
         limit = int(self.p["jpeg_reencode_above"])
@@ -216,10 +221,11 @@ class _Run:
         self.start_s = self.r0 / 1000.0 if self.r0 > 0 else None
         self.dur_s = (self.r1 - self.r0) / 1000.0 if rng else None
         self.max_samples = max(1, math.ceil((self.r1 - self.r0) * self.S / 1000.0 - 1e-9))
+        self.v1 = min(self.r1, s_to_ms(info.video_duration_s))   # where the video track ends in the range
         self.log_a = out_dir / "ffmpeg_a.log"
         self.log_b = out_dir / "ffmpeg_b.log"
         self.an = Analyzer(p, (self.aw, self.ah))
-        self.w = _Writer(out_dir, p, self.r0, self.an)
+        self.w = _Writer(out_dir, p, self.r0, self.r1)
         self.a_count = 0                       # frames read from A (all, even past the range)
         self.used = 0                          # samples pushed into the analyzer
         self._t_prog = 0.0
@@ -233,8 +239,8 @@ class _Run:
             return
         self._t_prog = now
         try:
-            self.progress({"stage": "frames", "done_s": round(min(self.used / self.S, (self.r1 - self.r0) / 1000.0), 1),
-                           "total_s": round((self.r1 - self.r0) / 1000.0, 1), "frames": len(self.an.decisions)})
+            self.progress({"stage": "frames", "done_s": round(min(self.used / self.S, (self.v1 - self.r0) / 1000.0), 1),
+                           "total_s": round((self.v1 - self.r0) / 1000.0, 1), "frames": len(self.an.decisions)})
         except Exception:
             pass
 
@@ -246,14 +252,47 @@ class _Run:
         return self.an.push(g)
 
     def _check_a(self, proc: subprocess.Popen, rc: int | None) -> None:
-        expected = (self.r1 - self.r0) * self.S / 1000.0
         if self.used == 0:
             raise FFmpegError(f"no frames decoded from {self.src}", read_log_tail(self.log_a))
-        if rc not in (0, None) and self.used < 0.9 * expected - 2:
-            raise FFmpegError(f"ffmpeg stopped after {self.used} of ~{expected:.0f} samples (exit {rc})",
-                              read_log_tail(self.log_a))
-        if rc not in (0, None):
+        expected = (self.v1 - self.r0) * self.S / 1000.0      # samples of the video track in the range
+        missing_s = (expected - self.used) / self.S
+        if missing_s >= EARLY_END_MIN_S:
+            self._early_end(rc, missing_s)
+        elif rc not in (0, None):
             self.notes.append(f"ffmpeg A exited with code {rc}; {self.used} samples used")
+        # A file measured by its packets has no duration in its header: it may still be growing. Without
+        # a range end ffmpeg reads to the end of the file, so more samples than the probe saw give it away.
+        if (self.info.duration_from == "packets" and self.dur_s is None
+                and self.a_count - self.max_samples >= self.S * EARLY_END_MIN_S):
+            self.notes.append(f"the file grew while it was being read (no duration in its header: it is probably "
+                              f"still being recorded): only the first {fmt_hms(self.r1 / 1000.0)} were analysed; "
+                              f"run again when the recording is finished")
+
+    def _early_end(self, rc: int | None, missing_s: float) -> None:
+        """The video stopped ``missing_s`` seconds before the end of its track. An error when the file is
+        damaged or incomplete, which shows in two ways: ffmpeg says so (a non-zero exit code, or anything
+        in its log, which only takes errors), or the file holds fewer video packets than its header
+        announces (ffmpeg 6.1 reads a faststart MP4 cut exactly between two packets without a word and
+        exits 0). Otherwise the track just ends before the duration that the file gives for it (a
+        container whose streams have none of their own gives the audio's), and the last frame covers the
+        rest, with a warning."""
+        stop = fmt_hms((self.r0 + self.used * 1000.0 / self.S) / 1000.0)
+        end = fmt_hms(self.v1 / 1000.0)
+        log = read_log_tail(self.log_a)
+        why = None
+        if rc not in (0, None):
+            why = f"ffmpeg exited with code {rc}"
+        elif log.strip():
+            why = "ffmpeg reported a read or decode error"
+        else:
+            announced, read = count_video_packets(self.src, self.info.stream_index)
+            if announced is not None and read is not None and read < announced:
+                why = f"the file holds {read} of the {announced} video packets that its header announces"
+        if why:
+            raise FFmpegError(f"the video stops at {stop} of {end}: {why} (a truncated, incomplete or damaged file)",
+                              log)
+        self.notes.append(f"the video track ends at {stop}, {missing_s:.1f} s before the end that the file announces "
+                          f"({end}); the last frame covers the rest")
 
     # -- lockstep: one decode, A on stdout, B as spool files
     def lockstep(self) -> bool:
@@ -305,7 +344,7 @@ class _Run:
             stop(proc)
         if not b_ok:
             self._redo_b()
-        _rmtree(spool)
+        cache.rmtree_robust(spool)
         return b_ok
 
     def _take_spool(self, spool: Path, waiting: list[Decision], proc: subprocess.Popen, final: bool) -> list[Decision]:
@@ -379,7 +418,7 @@ class _Run:
     def _repair(self, d: Decision) -> None:
         t = (self.r0 + self.an.ms(d.sample)) / 1000.0
         cmd = seek_jpeg_cmd(self.src, self.info.stream_index, t, self.ow, self.oh, int(self.p["jpeg_q"]),
-                            flags=self.p["output_scale_flags"])
+                            flags=self.p["output_scale_flags"], grid_fps=self.S, skip_noref=bool(self.p["skip_noref"]))
         try:
             out = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
                                  creationflags=CREATE_NO_WINDOW)
@@ -401,10 +440,12 @@ def _warnings(run: _Run, frames: list[dict], density: dict, suggestions: list[di
     dur_s = (run.r1 - run.r0) / 1000.0
     fpm, mx = density["frames_per_min"], density["max_per_min"]
     busy = []
-    if fpm > float(p["warn_frames_per_min"]):
-        busy.append(f"{fpm:.1f} frames/min in the video (limit {float(p['warn_frames_per_min']):g})")
-    if mx > int(p["warn_window_frames"]) and dur_s >= 30:
-        busy.append(f"{mx} frames in 60 s starting at {fmt_hms(density['max_window'][0], 0)} (limit {int(p['warn_window_frames'])})")
+    if dur_s >= DENSITY_MIN_SPAN_S:      # a rate per minute means nothing for less: one frame of a 4 s clip is 15/min
+        if fpm > float(p["warn_frames_per_min"]):
+            busy.append(f"{fpm:.1f} frames/min in the video (limit {float(p['warn_frames_per_min']):g})")
+        if mx > int(p["warn_window_frames"]):
+            busy.append(f"{mx} frames in 60 s starting at {fmt_hms(density['max_window'][0], 0)} "
+                        f"(limit {int(p['warn_window_frames'])})")
     if busy:
         msg = "high density: " + " and ".join(busy)
         if suggestions:
@@ -484,7 +525,7 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
     if total > 9999:                          # ids/file names get 5 digits: rename the 4-digit files
         for d in decisions:
             if d.n in run.w.files:
-                new = frame_filename(d.n, ms_to_s(run.r0 + an.ms(d.sample)), total)
+                new = frame_filename(d.n, ms_to_s(_captured_ms(run.r0, run.r1, d.sample, run.S)), total)
                 os.replace(out_dir / run.w.files[d.n], out_dir / new)
                 run.w.files[d.n] = new
     tokens = image_tokens((run.ow, run.oh))
@@ -492,7 +533,7 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
     starts = [run.r0 if d.n == 1 else run.r0 + an.ms(d.start_sample) for d in decisions]
     for i, d in enumerate(decisions):
         orig = d.same_as if d.same_as is not None else d.n
-        cap = run.r0 + an.ms(d.sample)
+        cap = _captured_ms(run.r0, run.r1, d.sample, run.S)
         end = starts[i + 1] if i + 1 < total else run.r1
         f = {"id": frame_id(d.n, total), "file": run.w.files[orig], "start": ms_to_s(starts[i]), "end": ms_to_s(end),
              "captured_at": ms_to_s(cap), "sample": d.sample, "kind": d.kind,
@@ -575,7 +616,9 @@ def analyze_video(src: str | os.PathLike, info: VideoInfo, params: dict | None =
 def gray_stream_cache(src: str | os.PathLike, info: VideoInfo, params: dict | None, cache_dir: str | os.PathLike,
                       key: str) -> np.ndarray:
     """Pass A decoded once into ``cache_dir/<key>-<fps>-<range>-<aw>x<ah>.npy`` (a memmap) and
-    reused by calibrate.py / explain.py to replay the Analyzer without decoding again."""
+    reused by calibrate.py / explain.py to replay the Analyzer without decoding again. ``key``
+    is all that ties the entry to the file: pass the video key of the cache (``cache.video_key``:
+    slug + fingerprint), never the name alone."""
     import json as _json
     p = effective_frame_params(params)
     aw, ah = analysis_size(info, p)

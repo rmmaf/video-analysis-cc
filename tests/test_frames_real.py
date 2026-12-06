@@ -1,12 +1,12 @@
-"""Frame engine on the real fixtures of tests/fixtures.json (design-deterministic.md section 9,
-plan.md Verification 3 and 4). Run with --run-real (or VA_RUN_REAL=1).
+"""Frame engine on the real fixtures of tests/fixtures.local.json (design-deterministic.md
+section 9, plan.md Verification 3 and 4). Run with --run-real (or VA_RUN_REAL=1).
 
 - Resenha (qa_1405): 50 <= frames <= 128 and recall >= 90 % of the significant September
   baseline frames within +-2 s; writes <workspace>/debug/regression/qa_1405.md with thumbnails
   of the unmatched frames from either side, for manual review.
 - prazo_real_entregas: <= 15 frames/min, every JPEG <= 500 KB, output 1568x882.
 - meta_entrega (Teams): contract, density, hot segments.
-- Subindo sua primeira VM.mov (Retina 60 fps, B-frames, accents in the path): analysis 552x360,
+- subindo_primeira_vm (.mov, Retina 60 fps, B-frames, accents in the path): analysis 552x360,
   output 1568x1018, <= 20 frames/min.
 - determinism on prazo_real: two runs and lockstep vs sequential are byte-identical.
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from conftest import DATA_DIR, resolve_fixture_glob
+from conftest import DATA_DIR, fixture_entry, resolve_fixture_glob
 from va.common import as_posix, fmt_hms, workspace_home
 from va.contracts import check_frames
 from va.extract import run_frames_stage
@@ -38,7 +38,7 @@ def stage(tmp_path_factory, fixtures_db):
 
     def get(name: str):
         if name not in cache:
-            entry = fixtures_db["fixtures"][name]
+            entry = fixture_entry(fixtures_db, name)
             hits = resolve_fixture_glob(entry["video"])
             if not hits:
                 pytest.skip(f"fixture {name}: video not found")
@@ -169,7 +169,10 @@ def test_subindo_primeira_vm_retina_mov(stage):
     _common_checks(doc, info, entry)
     exp = entry["expect"]
     assert info.has_b_frames and info.width == 3024 and info.height == 1964
-    assert "Conteúdos" in doc["video"]["path"] and doc["video"]["title"] == "Subindo sua primeira VM"
+    # the folder has accents: the path keeps them as fixtures.local.json writes them, and the title is the file name
+    folder, _, file_name = entry["video"].rpartition("/")
+    assert not folder.isascii() and doc["video"]["path"].startswith(folder + "/")
+    assert doc["video"]["title"] == file_name.rsplit(".", 1)[0]
     assert doc["density"]["frames_per_min"] <= exp["max_frames_per_min"]
     assert doc["frames"][1]["tokens"] == math.ceil(1568 / 28) * math.ceil(1018 / 28)
 
@@ -177,7 +180,7 @@ def test_subindo_primeira_vm_retina_mov(stage):
 # --- determinism ----------------------------------------------------------------------------------
 
 def test_determinism_on_prazo_real(tmp_path, fixtures_db):
-    entry = fixtures_db["fixtures"]["prazo_real_entregas"]
+    entry = fixture_entry(fixtures_db, "prazo_real_entregas")
     hits = resolve_fixture_glob(entry["video"])
     if not hits:
         pytest.skip("prazo_real_entregas not found")

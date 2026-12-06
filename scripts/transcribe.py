@@ -22,7 +22,8 @@ segments keep their own times) -> asr.json. With --diar-out: pyannote's speaker 
 when pyannote fails, it writes "diarized": false and the reason, and exits 0: the subtitles come out without
 speakers. An asr.json already complete (same model and language) is kept: only the diarization runs.
 
-Exit codes: 0 ok · 2 arguments · 3 the environment does not load · 4 a model download failed (--check) ·
+Exit codes: 0 ok · 2 arguments · 3 the environment does not load, or its Python is older than 3.10 (then
+the only output is the [MISSING] line of the verifier) · 4 a model download failed (--check) ·
 5 out of memory even with the smallest batch · 1 other · 130 the standard input closed (prepare.py stopped).
 """
 import argparse
@@ -34,6 +35,16 @@ import sys
 import threading
 import time
 import warnings
+
+sys.dont_write_bytecode = True      # for a run by hand without -B: no __pycache__ in the skill folder
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import va  # noqa: E402  (the package's __init__ alone, plain data: its modules are for the skill's own Python)
+
+if va.old_python():     # an environment someone made with an older Python: the line, and "does not load"
+    print(va.old_python(), file=sys.stderr)
+    sys.exit(3)
 
 SR = 16000                    # whisperx.audio.SAMPLE_RATE
 SCHEMA_ASR = "va.asr/1"

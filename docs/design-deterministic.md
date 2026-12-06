@@ -16,7 +16,7 @@ I have what I need. My recommendations rest on measurements I took on this machi
 |---|---|
 | **Two decodes run in lockstep, not one after the other.** Decoder A sends 640×360 gray rawvideo to the analyzer. Decoder B sends MJPEG at output size to a small Python buffer ("spool"). Python writes only the selected JPEGs. | On a 180 s Teams 1080p/16fps clip: gray pass 3.2–3.7 s; MJPEG@2fps pass 3.6 s. A raw RGB pipe at 1568 px costs 7.5 s, and downscaling in numpy costs 5.9 ms per frame (rejected). A single-pass "packed planes" variant took 7.1 s on Teams and 21.6 s vs two passes at 27.5 s on 60 fps, but it removes the lookahead the hot mask needs. Running both decoders at once gives roughly single-pass wall time and keeps a 30 s lookahead with bounded memory. |
 | `-skip_frame:v noref` on both decoders (input option, `:v` is required) | painel_demo (High profile, B-frames): 11.7 s → 8.1 s per 120 s; Retina .mov: 9.7 s → 6.9 s per 60 s. It skips only non-reference frames, so image quality is unchanged. No effect on Teams files (Constrained Baseline). Without `:v`, the aac decoder rejects the option and ffmpeg fails. |
-| `fps=fps=S:start_time=0:round=near` as the sampling grid | showinfo confirms `pts_time = n/S` exactly on the 16 fps VFR fixture, and also with `-ss 100 -t 10` (pts restart at 0). Timestamps are VFR-safe with no stderr parsing. Sample time is t_k = range_start + k/S. |
+| `fps=fps=S:start_time=0:round=near` as the sampling grid | showinfo confirms `pts_time = n/S` exactly on the 16 fps VFR fixture, and also with `-ss 100 -t 10` (pts restart at 0). Timestamps are VFR-safe with no stderr parsing. Sample time is t_k = range_start + k/S, and the intervals are cut there. Its image is not the one at t_k: with `round=near`, output k is the last source frame whose time rounds to k or less, i.e. the last one before range_start + (k + 0.5)/S. Measured on clips whose frames carry their own number: at S = 2, sample k shows frame 15k + 7 of a 30 fps clip (0.233 s after k/S) and 30k + 14 of a 60 fps one, the same rule holds at 25 fps, at S = 1, 2.5 and 4, and after `-ss`. So `captured_at` is range_start + (k + 0.5)/S: never before the image, and at most one source frame after it (a few with B-frames, which `-skip_frame noref` drops). The samples, the frames and the intervals are what they were with the old stamp k/S. |
 | No per-frame seeking and no hardware decode | Keyframe intervals are 6 s (Teams), 4 s (painel_demo), ~1 s (.mov), so seeking costs about as much as decoding everything. d3d11va took ~110 s per 120 s (slower). |
 | Default sample rate 2 fps (same as the baseline); 4 fps available as an option | Decode-bound either way (gray@2 ≈ gray@4). 2 fps keeps the per-sample MJPEG and Python cost low. |
 | Output: `scale=OW:OH:flags=lanczos` then `-c:v mjpeg -q:v 3` | At 1568×882: 161 KB average (4:2:0), 192 KB with 4:4:4. Color error vs raw RGB is 1.66, so color range is correct with the default pixel format. Always below the 500 KB re-encode limit. |
@@ -158,7 +158,9 @@ python calibrate.py VIDEO [--start --end] [--set k=v ...] [--grid "k=v1,v2;k2=..
 
 ### 3.1 Pipeline per video
 
-**Probe.** Call ffprobe to get duration, displayed width/height (after SAR and rotation), fps, VFR flag, codec, `has_b_frames`, and the first video stream that is not `attached_pic`.
+**Probe.** Call ffprobe to get duration, displayed width/height (after SAR and rotation; ffprobe writes the SAR as `4:3`), fps, VFR flag, codec, `has_b_frames`, and the first video stream that is not `attached_pic`.
+
+Two durations. `video_duration_s` is the video track's: the stream's own, else its `DURATION` tag (Matroska), else the container's (`duration_from`: `stream`, `tag`, `format`). A WebM or MKV written live (a browser's MediaRecorder, a recorder still running) has none of them: a second ffprobe pass reads the packets after a seek to the end (`-read_intervals 9999999%`; all of them if that brings no video) and takes the end of the last one (`packets`). Measured on a 2 h, 1.9 GB WebM: 0.6–1.6 s, against 2.4–3.3 s to list every video packet. `duration_s` is the timeline's, the one the range, the frames and the cues follow: the same, unless the audio goes on for 1 s or more after the video, and then it ends with the audio (the last frame covers the tail; its cues are kept).
 
 **Analysis size:**
 - AH = min(360, floor(H/8)·8);
@@ -186,7 +188,8 @@ ffmpeg -hide_banner -nostdin -loglevel error -skip_frame:v noref [-ss S -t D] -i
 3. Push the gray frame into the analyzer, which decides sample a = r − H with H = 30 s × S lookahead.
 4. The JPEG spool keeps samples [a − settle_pairs − 1, r], about 60–70 JPEGs (~12 MB).
 5. On commit with captured sample c, write `spool[c]` to disk as-is (no re-encode).
-6. At EOF, assert count(B) == count(A). On a mismatch, or if B dies, finish A and then run B again sequentially. Any still-missing selected sample is repaired with `-ss t -frames:v 1`.
+6. At EOF, assert count(B) == count(A). On a mismatch, or if B dies, finish A and then run B again sequentially. Any still-missing selected sample is repaired with `-ss t -frames:v 1` behind the same `fps` filter, which gives the same image.
+7. End check: when A stops 1 s or more before the end of the video track (`video_duration_s`, within the range), the file is cut short if ffmpeg says so (a non-zero exit code or anything in its log, which only takes errors) or if it holds fewer video packets than its header announces (`ffprobe -count_packets`): the video fails. Measured with ffmpeg 6.1: it exits 0 on every truncated file; a faststart MP4 cut mid-packet logs `partial file`, an MKV or WebM `File ended prematurely`, but an MP4 cut exactly between two packets logs nothing (340 of 600 packets readable). Otherwise the track just ends early (an MKV whose tracks have no duration of their own gives the audio's): a warning, and the last frame covers the rest. A file measured from its packets that yields more samples than the probe saw grew while being read: a warning that it is probably still being recorded.
 
 **Safety net:** if a JPEG is larger than 480 KB, re-encode it with Pillow at q=85 and mark `reencoded: true`.
 
@@ -275,15 +278,15 @@ commit(c, start, kind):
 
 **Intervals:**
 - `start` = first detection of the change (sample time);
-- `captured_at` = the representative sample;
-- `end` = next frame's `start`; the last `end` = range end, i.e. min(duration, `--end`).
+- `captured_at` = the instant of the representative sample c's image: range_start + (c + 0.5)/S, capped at the range end (section 0, the sampling grid);
+- `end` = next frame's `start`; the last `end` = range end, i.e. min(duration, `--end`), where the duration is the timeline's (3.1, Probe).
 - Invariants: contiguous over [range_start, range_end], and start ≤ captured_at < end (the last frame may have captured_at ≤ end). Times are handled internally as integer milliseconds; JSON uses seconds with 3 decimals.
 
 ### 3.5 Density warnings and suggested ignore regions
 
-- Warn when frames/min > 12 overall, or > 30 in any 60 s window.
+- Over a range of 60 s or more, warn when frames/min > 12 overall, or > 30 in any 60 s window (a rate per minute means nothing on a shorter clip: its one frame of 4 s is 15/min).
 - **Suggestion:** cluster the change bboxes of kept frames that are ≤ 25% of the frame (IoU ≥ 0.5, deterministic order). If a cluster explains ≥ 30% of frames and ≥ 10 frames, suggest `--ignore-region` = cluster union bbox + 1 cell, rounded to 2 decimals.
-- Also warn about: camera-like segments; > 600 frames (estimated image tokens); VTT covering < 50% of the duration; cues past the end (maybe needs `--vtt-offset`).
+- Also warn about: camera-like segments; > 600 frames (estimated image tokens); VTT covering < 50% of the duration; cues past the end (maybe needs `--vtt-offset`, suggested only when one starts 1 s or more after the end); a video track that ends early, a file still being recorded (3.1, step 7).
 
 ### 3.6 Defaults
 
@@ -306,12 +309,12 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ## 4. VTT parsing rules (`vtt.py`)
 
 ### Read
-1. Decode bytes as `utf-8-sig`. If that fails, fall back to cp1252 with a warning.
+1. Decode bytes as `utf-8-sig`. If that fails, decode line by line: UTF-8 where the line is valid, cp1252 only where it is not, with a warning that counts those lines (one stray byte does not turn every accent of the file into two characters). A file that starts with a UTF-16 byte order mark, or with `WEBVTT` in UTF-16, is read as UTF-16 (what Windows PowerShell's `>` writes).
 2. Normalize `\r\n` and `\r` to `\n`; NFC-normalize the text.
 3. `WEBVTT` header is optional (warn if missing). Parse a `Language:` header if present.
 
 ### Blocks
-1. Split on blank or whitespace-only lines. Skip `NOTE`, `STYLE` and `REGION` blocks.
+1. Split on empty lines. A whitespace-only line is not empty in WebVTT: inside a cue it belongs to the cue and adds nothing to its text. It ends the block only before a timing line, a cue id followed by its timing line, a `NOTE`, `STYLE` or `REGION` block, or the end of the file, so that files which separate their cues with such lines still parse. Skip `NOTE`, `STYLE` and `REGION` blocks.
 2. Timing regex: `^\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})(.*)$`
    - hours are optional and per cue (treinamento_workshop switches from `59:59.460` to `01:00:00.460`);
    - pad fractions to the right ("5" = 500 ms); `,` is accepted;
@@ -322,7 +325,7 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ### Payload
 1. Speaker:
    - `<v(?:\.[\w.-]+)?\s+([^>]+)>` → speaker. If a cue has several voices, split it into sub-cues with the same times.
-   - Else `^\s*((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\s*:\s*`. `FALANTE_?` occurs 17 times on disk; it maps to tag `S?`.
+   - Else `^\s*(?:\[((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\]|((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?)))\s*:\s*`: `SPEAKER_00: text`, or `[SPEAKER_00]: text` as the WhisperX command line writes it (3.8.6). `FALANTE_?` occurs 17 times on disk; it maps to tag `S?`.
    - No other `Name:` heuristic.
 2. Strip every tag `<[^>]+>`, including `<c.x>`, `<i>`, `<00:00:01.000>` and ruby tags.
 3. `html.unescape` (Teams-like files use `&#233;`, `&#39;`).
@@ -338,10 +341,11 @@ These are starting values. They get frozen after §9 calibration, and `ALGO_VERS
 ### Order
 Stable sort by (start, end, source index); kpi_painel_resumido is non-monotonic.
 
-### Merges (always same speaker, gap ≤ 0.5 s or overlapping)
+### Merges (only with the cue right before, same speaker, gap ≤ 0.5 s or overlapping)
+A cue is compared only with the cue right before it in the sorted order, and only when both have the same speaker (or none). With another speaker's cue in between, nothing merges: in a transcript, the "yes" said again after someone's question is an answer, and merging it into the earlier cue would drop it or move it ahead of the question.
 - **Identical normalized text** → one cue [min start, max end]. kit_escolar has 30 consecutive cues of 20–100 ms with the same sentence.
-- **Rolling caption, prefix growth** → keep the longer text, start = first. aba_pesquisas: "A aba de pesquisas" → "A aba de pesquisas mostra".
-- **2-line scroll** (last line of the earlier cue = first line of the next) → concatenate the remainder.
+- **Rolling caption, prefix growth**, only for cues without a speaker → keep the longer text, start = first. aba_pesquisas: "A aba de pesquisas" → "A aba de pesquisas mostra". Rolling captions carry no speaker; in a transcript with speakers (WhisperX, Teams), a sentence that starts with the words of the one before is another sentence, and both are kept.
+- **2-line scroll** (last line of the earlier cue = first line of the next), only for cues without a speaker → concatenate the remainder.
 - **Different speakers are never merged.** All Teams overlaps on disk are between different speakers (110 in "KPI - Geral", 57 of them nested interjections); keep both.
 
 ### Repairs (mark `approx: true`)
@@ -376,7 +380,7 @@ Parameters: max_frames 20, soft_min 12 (0.6×), text budget 8,000 chars of disti
    - +1 if no cue overlaps ±1 s around it;
    - +1 if frame b−1 lasts ≥ 30 s.
 3. Pick the highest score; on a tie, the larger b. If every score is 0, cut at j_limit.
-4. **Tail:** if the last batch has fewer than 8 frames, merge it into the previous one when the total is ≤ 25 frames (1.25×). Otherwise split the two batches' frames evenly (ceil for the first half).
+4. **Tail:** if the last batch has fewer than 8 frames, merge it into the previous one when the total is ≤ 25 frames (1.25×). Otherwise split the two batches' frames evenly (ceil for the first half). This step counts frames only: the text budget and the span are not checked again. The last batch it leaves holds at most the cue text of the two batches it came from, so up to 2× the text budget (16,000 chars; more only when a single frame already exceeds the budget), and likewise up to 2× the span (1,800 s). It is not cut: it gets `over_budget: true` and the stage warns `batches: Bxxx has N characters of speech (limit 8000)`; the span has no flag.
 5. **Revisit frames** count toward the frame cap but add no image tokens when their original is in the same batch.
 
 **Token estimates:**
@@ -399,7 +403,7 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
  "range":[0.0,544.512],"sample_fps":2.0,"n_samples":1089,"analysis_size":[640,360],"output_size":[1568,882],
  "frames_dir":"C:/Users/joana/video-analysis/cache/resenha-plano-de-aulas-20260303-140517-3fa9c2d1/frames-8c41d2e0",
  "params":{"...all effective dedup+output params...":0},
- "frames":[{"id":"F0001","file":"F0001_000000.jpg","start":0.0,"end":2.0,"captured_at":0.5,"sample":1,
+ "frames":[{"id":"F0001","file":"F0001_000000.jpg","start":0.0,"end":2.0,"captured_at":0.75,"sample":1,
             "kind":"first","same_as":null,"change":{"frac":1.0,"bbox":[0,0,1,1],"blobs":0},
             "hot_frac":0.0,"bytes":51392,"tokens":1792}],
  "n_unique":97,
@@ -500,7 +504,7 @@ Duração 00:09:04.5 · 153 falas · Falantes: S1 = SPEAKER_01 (78%) · S3 = SPE
 ### Contact sheet `sheet_NNN.jpg`
 
 - Columns: 5 if n ≤ 20, 6 if n ≤ 30, else 8. Tile width = floor((1600 − 4·(cols+1))/cols); tile height follows the source aspect; 4 px gaps.
-- A 20 px label band per tile: `F0041 02:54.5`, plus `M` (motion) or `=F0012` (revisit). Font: `C:/Windows/Fonts/consola.ttf` at 14 px, falling back to `ImageFont.load_default(size=14)`.
+- A 20 px label band per tile: `F0041 02:54.5`, plus `M` (motion) or `=F0012` (revisit). Font at 14 px: the first that loads of Consolas (`C:/Windows/Fonts/consola.ttf`, Windows), Menlo (`/System/Library/Fonts/Menlo.ttc`, macOS) and DejaVu Sans Mono (`DejaVuSansMono.ttf`, Linux: looked up by reading the usual font folders, such as `/usr/share/fonts`, with no external tool), then Pillow's default font. `ImageFont.load_default` takes a size only from Pillow 10.1 on; an older Pillow labels with its one small bitmap font.
 - Thumbnails: `Image.draft("RGB", (2tw, 2th))` then LANCZOS `thumbnail`.
 - Saved as JPEG q=80 with `optimize=True` (deterministic).
 - A 20-frame sheet is about 1560×780, which is ≈1,568 tokens.
@@ -561,11 +565,11 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 - `cache.py` (WP3) writes `stage.json` last, atomically (tmp file + `os.replace`).
 - Completed stage directories are never overwritten; new parameters always produce a new directory.
 
-**Lock:** `cache/<key>/.lock` created with `O_CREAT|O_EXCL`, carrying a pid and a heartbeat mtime refreshed every 30 s. It's stale after 10 min without a heartbeat. A second process waits, polling every 2 s up to 30 min.
+**Lock:** `cache/<key>/.lock` created with `O_CREAT|O_EXCL`, carrying a token, the host, a pid and its start time, and a heartbeat mtime refreshed every 30 s. It's stale after 10 min without a heartbeat, or at once when its process has ended on this machine (`os.kill(pid, 0)` on macOS and Linux, `OpenProcess` on Windows; a different start time means a reused pid). A second process waits, polling every 2 s up to 30 min. The heartbeat renews only a lock that still carries its token, and each stage calls `VideoLock.check()` right before it publishes: a lock taken meanwhile (the computer slept) raises `LockLost` and nothing is published. `SIGTERM` and `SIGHUP` (`SIGBREAK` on Windows) take the Ctrl+C path, in the extraction workers too.
 
 **Other:**
 - `--force` rebuilds the named stage and everything downstream.
-- `last_used` is touched on every use; `--gc DAYS` deletes whole `video_key` directories older than that and prints the space freed.
+- `last_used` is touched on every use; `--gc DAYS` deletes whole `video_key` directories older than that and prints the space freed. It considers only directories named like a `video_key` (`<slug>-<8 hex>`), takes both locks of each without waiting (a directory in use is skipped), renames it out of the way and then deletes it, and lists the unfinished runs whose cache it deleted.
 - `--resume` also rebuilds missing stage directories from the params stored in `run.json`. This is deterministic, so existing reports stay valid.
 
 ---
@@ -575,14 +579,14 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 1. Always `python` or `sys.executable`; never `python3` (WindowsApps stub).
 2. First thing in every script: `sys.stdout/stderr.reconfigure(encoding="utf-8", errors="replace")`. Open every file with `encoding="utf-8"` and write with `newline="\n"`. Provide `--ascii` for consoles that re-decode stdout; PowerShell decodes native output with `[Console]::OutputEncoding`, so recommend running via the Bash tool.
 3. Use pathlib everywhere and subprocess with **argument lists** (never `shell=True` or string commands); ffmpeg receives the UTF-16 command line correctly. Never put source paths inside filter strings.
-4. Unicode-tolerant resolution: walk each path component; if the literal name doesn't exist, scan the folder for an entry whose NFC.casefold matches. This handles Mac NFD names, `’`, and accents. Glob only when `*` or `?` is present and the literal path is missing. `[KPI] …` names exist, so square brackets never trigger globbing.
+4. Unicode-tolerant resolution: walk each path component; if the literal name doesn't exist, scan the folder for an entry whose NFC.casefold matches. This handles Mac NFD names, `’`, and accents. A name that does exist still comes back as its folder lists it: APFS also opens a file typed in another case or normalization, and NTFS one typed in another case, and the typed spelling must not reach the titles and the JSON files. Glob only when `*` or `?` is present and the literal path is missing. `[KPI] …` names exist, so square brackets never trigger globbing.
 5. Same-basename VTT: scan the directory once and require an exact NFC.casefold stem match with a `.vtt` extension. On failure, list candidates in the same folder: stems that are a prefix of the video stem (like "Indicador KPI.vtt" next to "Indicador KPI-20260415_101233-Gravação de Reunião.mp4") plus `difflib` ratio ≥ 0.6. Print a `Rename-Item -LiteralPath '…' -NewName '…'` suggestion; never rename automatically.
-6. Never `os.kill(pid, 0)` on Windows: it calls TerminateProcess. Use heartbeat locks.
+6. Never `os.kill(pid, 0)` on Windows: it calls TerminateProcess. Use heartbeat locks; to see whether a lock's process still runs, `OpenProcess` and `GetExitCodeProcess` (`cache.process_state`).
 7. ffmpeg options: `-nostdin` + `stdin=DEVNULL`; stderr to a file or a draining thread, never an undrained PIPE; `CREATE_NO_WINDOW`; kill children in `finally`; `-skip_frame:v` (not `-skip_frame`); `-map 0:v:N -an -sn -dn`.
-8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames; retry deletes with backoff; `shutil.rmtree(onexc=…)` that clears the read-only bit (3.14: `onerror` is deprecated).
+8. File and folder locks from antivirus, the indexer, or an image viewer the user has open: use marker files instead of folder renames, unless a failed rename leaves things whole (`--gc` renames a folder before deleting it, retries, and keeps it whole when the rename keeps failing); retry deletes with backoff; delete folders with `cache.rmtree_robust`, which clears the read-only bit: `shutil.rmtree(onexc=…)` from Python 3.12 on and `onerror=…` on 3.10 and 3.11, which do not have `onexc`.
 9. Multiprocessing uses spawn: keep the `__main__` guard, top-level worker functions in `va/`, and plain-data arguments.
 10. MAX_PATH: generated paths stay ≤ ~130 chars; warn if a source path is longer than 240.
-11. JSON and MD use forward slashes, which avoids escaping. Store the on-disk path as-is (it may be NFD) and use an NFC `title` for display.
+11. JSON and MD use forward slashes, which avoids escaping. Store the on-disk path as-is (it may be NFD) and use an NFC `title` for display. The title is one line: control characters and line breaks of the file name (legal on macOS and Linux) become spaces (`common.one_line`), so a name cannot start a line of its own in `batch_NNN.md`, `transcript.md` or `objective.md`.
 12. numpy 2 promotion rules: uint8 − uint8 wraps around, so use the max/min absdiff or explicit casts.
 13. No locale-dependent formatting; use `time.perf_counter` for timings, which stay out of deterministic files; sort everything by NFC.casefold (scandir order isn't guaranteed).
 14. Git Bash path conversion of `/…` arguments: document `MSYS_NO_PATHCONV=1` if it happens.
@@ -615,16 +619,16 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 ### Unit tests (no ffmpeg)
 
 - **Analyzer** on synthetic numpy frames: classify paths, the cursor predicate table, settle/motion/backoff, revisit, hysteresis, cut-split windows, heartbeat.
-- **VTT:** snippets copied into `tests/data/vtt/`:
-  - WhisperX from "Subindo sua primeira VM" plus the `FALANTE_?` line from qa_1405;
-  - Teams from meta_entrega (CRLF, UUID ids, multi-line `<v>`, overlaps between speakers);
-  - varejonet (`<v>` without ids, `&#233;`);
-  - prazo_real_entregas (plain);
-  - call_campanhas_varejnet (no hours);
-  - the treinamento_workshop 59:59 → 1:00:00 switch;
-  - kit_escolar 17:26 (stutter);
-  - kpi_painel_resumido (125 s cue, non-monotonic);
-  - aba_pesquisas (rolling caption, 220 chars in 0.8 s);
+- **VTT:** synthetic snippets in `tests/data/vtt/`, one per structure found in real subtitle files. Their text is invented; excerpts of real subtitles stay out of git, in `tests/local/`:
+  - WhisperX prefixes for two speakers, plus a `FALANTE_?` line and a long cue without punctuation;
+  - Teams (CRLF, UUID ids, multi-line `<v>`, overlaps between speakers);
+  - `<v>` without ids, with character references (`&#233;`);
+  - plain, without speakers;
+  - no hours;
+  - the 59:59 → 1:00:00 switch;
+  - a stutter of identical short cues;
+  - a long cue, an end before its start and a non-monotonic start;
+  - a rolling caption and cues too fast to read;
   - a synthetic edge file: BOM, NOTE/STYLE/REGION, settings, `<c>`/`<i>`/karaoke tags, `&nbsp;`/`&lrm;`, zero-length cue, end < start, missing blank line, CR-only, a cp1252 copy.
 - **Alignment:** boundary equality excluded on both sides, zero-length cue on a boundary, nested overlaps, a cue spanning a batch boundary (`(cont.)`), frames without cues, range clipping.
 - **Batching:** exact multiples, tail merge, tail split above 25, text budget, a single frame over budget, soft-cut choice and tie-break, span limit.
@@ -632,7 +636,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 
 ### Real fixtures (`@pytest.mark.real`)
 
-Paths live in `tests/fixtures.json` with globs (needed for the curly apostrophe). Tests skip if a file is missing.
+Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed for the curly apostrophe). `tests/fixtures.json` shows its format with made-up entries and lists the ids the tests look up, with the limits below. Tests skip if the file, an entry or a video is missing.
 
 | Fixture | Acceptance |
 |---|---|

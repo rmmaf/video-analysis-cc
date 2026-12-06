@@ -1,7 +1,7 @@
 # Parameters: what each one does and when to change it
 
 The values below are the ones calibrated on the real fixtures and on the synthetic videos (`ALGO_VERSION`
-`dedup-1.1`), frozen in `scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`,
+`dedup-1.1`; `dedup-1.2` changed none of them), frozen in `scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`,
 `BATCH_DEFAULTS`); the measurements and the reason for each adjustment to the design are in
 `tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted
 again.
@@ -17,7 +17,7 @@ again.
 | `--webcam-timeline on\|off` | the default `auto` needs nothing. `on`: a webcam on screen only briefly escaped the probe (60 frames); `off`: skip DeepFace in this call | `on`: the full scan even when the probe finds no face (about 24 min per hour of 1080p video); `off`: the webcam only goes through the automatic mask |
 | `--range hh:mm:ss-hh:mm:ss` | only one part matters, or to go deeper into a segment of an earlier run | the first segment of a new video still extracts the whole video (it stays in the cache) |
 | `--max-batches N` | to test the objective before the whole run | partial coverage, stated in the report |
-| `--speakers "SPEAKER_01=Name;…"` | the subtitles have generic labels (WhisperX, or the skill's own transcription) and you know the names | redoes only the subtitles and the batches, without re-extracting frames |
+| `--speakers "SPEAKER_01=Name;…"` | the subtitles have generic labels (WhisperX, or the skill's own transcription) and you know the names. The label is the one in the subtitles, `SPEAKER_01`, also when the file has it in brackets (`[SPEAKER_01]: …`, as the WhisperX command line writes it) | redoes only the subtitles and the batches, without re-extracting frames |
 | `--num-speakers N`, `--whisper-model`, `--audio-language` | a video without subtitles, which the skill transcribes: [below](#local-transcription-a-video-without-subtitles) | the transcription, once per video; another count redoes only the speakers |
 | `--parallel N` | `1` against rate limits; up to 6 with many short videos | — |
 | `--analyst-effort medium` (or `low`) | to save on a simple video, without a dense screen | measured on 14/10 (13 batches, an Excel screen): `medium` cost ~US$ 0.7 less (−13%), but had ~5 p.p. fewer complete facts and ~3 p.p. less precision |
@@ -117,7 +117,7 @@ below are in `TRANSCRIBE_DEFAULTS` (`scripts/va/__init__.py`).
 
 | option | when to use | what it costs |
 |---|---|---|
-| `num_speakers` | always worth giving, and the skill asks for it: it guides pyannote when it splits the voices. `3` when you know it; `2-4` or `4+` when you only know roughly; `1` for a lecture or a monologue (pyannote does not run, and every cue is `SPEAKER_00`); `auto` when nobody knows. The form's `Não sei` gives a range instead: an agent counts the people in 12 screenshots of the video ([`speaker-count.md`](speaker-count.md)): the ones seen speaking are the minimum, the ones in the meeting the maximum | on a transcribed video, another count redoes only the speakers, not the speech: on a CPU, about the length of the video (40% of the whole) |
+| `num_speakers` | always worth giving, and the skill asks for it: it guides pyannote when it splits the voices. `3` when you know it; `2-4` or `4+` when you only know roughly; `1` for a lecture or a monologue (pyannote does not run, and every cue is `SPEAKER_00`); `auto` when nobody knows. The numbers go from 1 to 20: for more people than that, give a minimum (`20+`, or `5+` when only some of them speak). The form's `Não sei` gives a range instead: an agent counts the people in 12 screenshots of the video ([`speaker-count.md`](speaker-count.md)): the ones seen speaking are the minimum, the ones in the meeting the maximum (with more than 20 in the meeting, only the minimum: `4+`) | on a transcribed video, another count redoes only the speakers, not the speech: on a CPU, about the length of the video (40% of the whole) |
 | `whisper_model` | `large-v3` on a CPU when `large-v3-turbo` gets names or technical terms wrong; `medium` or `small` for a quicker, rougher pass; `large-v3-turbo` on an NVIDIA GPU that runs out of memory | another model transcribes the video again; on a CPU, `large-v3` takes two to three times as long as `large-v3-turbo` |
 | `audio_language` | the language came out wrong (a warning says when the detection was not confident), or the video mixes languages and one of them should prevail | transcribes the video again |
 
@@ -160,6 +160,13 @@ video-analysis: {"asr":"…","content_sha1":"…","diar":"…","diarized":true,"
 SPEAKER_00: Bom dia, vamos começar pela pauta de hoje.
 ```
 
+In the text of a cue, `&`, `<` and `>` are written as `&amp;`, `&lt;` and `&gt;`, as WebVTT asks, and the
+parser turns them back: a sentence such as "a nota < 5 ou a nota > 9" reaches the batches whole, instead of
+losing what looks like a tag. The `NOTE` also keeps the revision of this format (`render`). Subtitles the
+skill generated with another revision are written again by the next `prepare.py` of that video, from the
+transcription in the cache: nothing is transcribed, and it takes about a second. When the cache cannot give
+them back (`--gc` removed the transcription, for one), or the person edited the file, they stay as they are.
+
 The whole video is transcribed, even with `range`, once: every later run of that video, with any range,
 reuses it. The estimate counts it (`videos[].transcript.estimate_s`) with the cost model in
 `TRANSCRIBE_DEFAULTS["cost"]`: a fixed start plus seconds of work per second of audio, per phase (speech,
@@ -201,6 +208,14 @@ NVIDIA figures are not measured.
 Each frame stores `start` (when the change began), `captured_at` (the instant of the image) and `end` (the
 start of the next one). The intervals are contiguous and cover the whole video; a cue belongs to the frame
 whose interval it crosses.
+
+The end of the video is the end of its picture, or of its audio when the audio goes on for 1 s or more
+after the picture: the last frame then covers that tail, and the speech in it is kept. When the picture
+stops 1 s or more before the end that the file announces for it, the video fails (exit code 4) if ffmpeg
+reported a read or decode error or if the file holds fewer video packets than its header announces: the
+file was cut short (a download, a copy or a recording that did not finish). Otherwise the track just ends
+early, and the last frame covers the rest, with a warning. A WebM or MKV without a duration in its header
+(written live, by a browser or a recorder) is measured from its packets.
 
 ## Comparison and sensitivity
 
@@ -253,7 +268,7 @@ shape is detected.
 | parameter | value | what it is | on the command line |
 |---|---|---|---|
 | frames per batch | up to 20 (preferred cut from 12 on) | analyst reliability: in windows of 50 it skipped 17 to 38 frames | `--batch-frames` |
-| speech per batch | 8,000 distinct characters | a single frame above that becomes an `over_budget` batch | `--batch-text` |
+| speech per batch | 8,000 distinct characters | a single frame above that becomes an `over_budget` batch; so can the last batch (tail, below) | `--batch-text` |
 | batch duration | 900 s (15 min) | — | `--batch-span` |
 | soft cuts | on | `--no-soft-cuts` always cuts at the limit | `--no-soft-cuts` |
 
@@ -261,7 +276,12 @@ shape is detected.
   change (+3), no cue crossing the cut (+2), silence of ±1 s (+1), previous frame lasting 30 s or more
   (+1). Tie: the latest cut.
 - **Tail.** A last batch with fewer than 8 frames merges into the previous one if the total stays at 25 or
-  fewer; otherwise the two are split down the middle.
+  fewer; otherwise the two are split down the middle. This rule counts frames only, so the batch it leaves
+  at the end can pass the speech limit: it holds at most the speech of the two batches it came from, up to
+  twice the limit (16,000 characters with the default; more only when a single frame is above the limit on
+  its own). Nothing is cut: the batch is marked `over_budget` and the video gets the warning
+  `batches: Bxxx has N characters of speech (limit 8000)`. The duration can pass its limit the same way (up
+  to 30 min); it has no flag and no warning.
 - **`batch_images`.** A revisit counts toward the cap of 20 frames, but is not an image to open when the
   original is in the same batch. That is why the Workflow checks `frames_seen` against `batch_images`, not
   against the number of frames.
@@ -275,7 +295,7 @@ The warnings come out in English, in `videos[].warnings` of the `prepare.py` JSO
 earlier, Portuguese version of the skill stored in the cache stay in Portuguese until the frames or
 subtitles they come from are redone):
 
-- **Density**, above 12 frames/min in the video or 30 in any one minute:
+- **Density**, in a video or segment of 60 s or more, above 12 frames/min or 30 in any one minute:
   `high density: 14.2 frames/min in the video (limit 12); suggested region to ignore: 0.80,0.75,0.20,0.25
   (explains 45% of the frames)`, or, without a region,
   `…; no recurring region to ignore (if there are redundant frames: sensitivity low)`.
@@ -289,7 +309,14 @@ subtitles they come from are redone):
   if a panel of the screen dropped out of the comparison, use --hot-mode off`.
 - **Cost**, more than 600 frames: `N frames: high image cost (~Nk tokens for images alone)`.
 - **Subtitles**, with the prefix `subtitles:`: cues that cover less than 50% of the video, cues after the
-  end (you may need `--vtt-offset SEC`, on the command line), invalid times, empty subtitles.
+  end (`you may need --vtt-offset` when one starts 1 s or more after it; `--vtt-offset SEC` is on the
+  command line), invalid times, empty subtitles.
+- **End of the video**: `the video track ends at …, N s before the end that the file announces (…); the
+  last frame covers the rest`. A video cut short fails instead: `the video stops at … of …: … (a
+  truncated, incomplete or damaged file)`.
+- **Recording in progress**, a file without a duration in its header that grew while the frames were
+  extracted: `the file grew while it was being read (…): only the first … were analysed; run again when
+  the recording is finished`.
 
 ## What each change redoes
 
@@ -301,6 +328,7 @@ subtitles they come from are redone):
 | another `num_speakers`, on a video the skill transcribed | the speakers (on a CPU, about the length of the video), the `.vtt`, subtitles and batches | the speech and the times of its words, frames |
 | `whisper_model`, `audio_language`, on a video the skill transcribed (the one not given, and the `num_speakers`, stay as the `.vtt` was made: no new question about the speakers) | the transcription, the `.vtt`, subtitles and batches | frames |
 | the `.vtt` the skill generated, edited by the person | subtitles and batches; the skill never replaces it again (a call with `num_speakers`, `whisper_model` or `audio_language` keeps it and warns) | frames, the transcription |
+| a version of the skill that writes its `.vtt` another way (the `render` of its `NOTE`), on a video the skill transcribed | the `.vtt`, written again from the transcription in the cache (about a second), subtitles and batches | the transcription, frames |
 | `sensitivity`, `ignore_region`, `ignore_timeline`, a webcam timeline with spans (made, or turned `off`) | frames and batches | subtitles |
 | a webcam timeline without spans (no webcam) | nothing | the whole cache |
 | video moved, renamed or edited | everything (another cache key); the transcription too, if its `.vtt` stayed behind | — |

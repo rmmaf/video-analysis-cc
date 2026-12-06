@@ -59,8 +59,8 @@ Skill folder, `C:\Users\joana\.claude\skills\video-analysis\` (my layer, plus `s
 | `workflow\video-analysis.js` | the Workflow script |
 | `reference\without-workflow.md`, `reference\troubleshooting.md`, `reference\contracts.md` | fallback loop, troubleshooting, contracts |
 | `scripts\prepare.py` | deterministic layer |
-| `scripts\environment.py` | shared checks, used by `prepare.py` and `check_environment.py` |
-| `tests\harness.mjs`, `tests\fixtures\*.json`, `tests\check_run.py` | tests |
+| `scripts\va\environment.py` | shared checks, used by `prepare.py` and `check_environment.py` |
+| `tests\harness.mjs`, `tests\data\workflow\*.json`, `tests\check_run.py` | tests |
 
 Workspace, `C:\Users\joana\video-analysis\`:
 
@@ -170,7 +170,7 @@ On error: `{"status":"erro","erro":"video_nao_encontrado","detalhe":"…"}`.
   - `final_exists` is true only when `report.md` exists and `start_batch > last`.
   - `start_prompt_exists` means `prompts/batch_{start}.md` exists.
 - **DL-12. Size guard.** Compute `estimate.agents = Σ(R+2) + (videos>1)` (R+1 when resuming with a ledger: no INIT; with `curation: batches`, `Σ(2·R+1)`), where R is the number of batches left to analyse for that video. Refuse above 800 (`erro: run_grande_demais`) unless `--forcar` is given.
-- **DL-13. `env.permissions_ok`.** Parse `~/.claude/settings.json` for allow rules that cover the workspace, through `scripts/environment.py`.
+- **DL-13. `env.permissions_ok`.** Parse `~/.claude/settings.json` for allow rules that cover the workspace, through `scripts/va/environment.py`.
 - **DL-14. Missing `.vtt`.** Warn and continue.
 - **DL-15. Optional `trecho`.** Keep only batches that overlap the time range, with frame ids unchanged.
 
@@ -710,7 +710,7 @@ allowed-tools:
 
      "If the file exists, read it first (Write requires it)."
    - Step 4: "with the **Bash** tool (it is the one the skill pre-approves)", then `python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --pedido "C:/Users/joana/video-analysis/pedidos/pedido.md"`, followed by the checks (erro, permissions, more than 80 agents, warnings).
-   - Step 5: "Call the Workflow tool with `scriptPath` = `script_path` and `args` = the `workflow_args` object, as a JSON object, not as a string, without editing. Without the tool in this session (not even through `ToolSearch select:Workflow`): follow [reference/without-workflow.md](reference/without-workflow.md)."
+   - Step 5: "Call the Workflow tool with `scriptPath` = `script_path` and `args` = the `workflow_args` object, as a JSON object, not as a string, without editing. Without the tool in this session (not even through `ToolSearch select:Workflow`): follow [reference/without-workflow.md](../reference/without-workflow.md)."
    - Step 6 gives the presentation template:
 
      ```
@@ -790,7 +790,7 @@ Follows the `modelo-skill` style, with each step tagged "you run it" or "the per
 | `ffmpeg` and `ffprobe` on PATH | [FALTA] (`winget install Gyan.FFmpeg`) |
 | imports from the deterministic layer's requirements | [FALTA] (`python -m pip install -r …` after a yes) |
 | workspace folders exist and are writable | created on demand |
-| **permission rules** (via `scripts/environment.py`) | [FALTA], because otherwise every frame read prompts |
+| **permission rules** (via `scripts/va/environment.py`) | [FALTA], because otherwise every frame read prompts |
 | **agents**: `~/.claude/agents/video-analysis-*.md` identical to the skill copies | [AVISO] only, since inline mode works |
 
 - Exit 0 means ready.
@@ -847,11 +847,11 @@ Give each package the relevant sections of this spec verbatim.
 
 | WP | Deliverables | Inputs | Acceptance |
 |---|---|---|---|
-| A | `workflow\video-analysis.js`, `tests\harness.mjs`, `tests\fixtures\args_{happy,resume,multi}.json` | §1.1, §3 | harness all PASS; constraint lint clean |
+| A | `workflow\video-analysis.js`, `tests\harness.mjs`, `tests\data\workflow\args_{happy,resume,multi}.json` | §1.1, §3 | harness all PASS; constraint lint clean |
 | B | `agents\video-analysis-curator.md` | §4 + per-call prompt formats in §3.2 | ≈ 3k tokens or less; 4 modes; ledger and prompt templates; JSON fields equal the schemas |
 | C | `agents\video-analysis-analyst.md` | §5 | ≈ 2k tokens or less; contract; JSON fields equal `S_ANALYST` |
 | D | `SKILL.md`, `reference\without-workflow.md`, `reference\troubleshooting.md`, `reference\contracts.md` | §1, §2, §3.2 templates, §6 | ≤ 180 lines; description ≤ 1,024 chars; fallback templates byte-equal to WP-A's builders |
-| E | `setup.md`, `check_environment.py`, `scripts\environment.py` | §7 + deterministic deps | follows `modelo-skill` conventions; `--json`, `--instalar-agentes`, `--aplicar-permissoes` with backup |
+| E | `setup.md`, `check_environment.py`, `scripts\va\environment.py` | §7 + deterministic deps | follows `modelo-skill` conventions; `--json`, `--instalar-agentes`, `--aplicar-permissoes` with backup |
 | F (last) | `tests\check_run.py`, then test steps 2 to 6 | everything, plus the finished deterministic layer | checks pass; findings fed back to B and C |
 
 A through E can run in parallel; this spec freezes the interfaces. F must wait for them and for the deterministic layer.

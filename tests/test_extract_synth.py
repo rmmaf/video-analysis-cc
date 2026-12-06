@@ -19,8 +19,11 @@ from va.dedup import effective_frame_params, frame_params_for_output
 from va.extract import analysis_size, output_size, run_frames_stage
 from va.probe import ProbeError, probe_video
 
-pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                                reason="needs ffmpeg and ffprobe on PATH")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+                       reason="needs ffmpeg and ffprobe on PATH"),
+    pytest.mark.skipif(not synth.has_x264(), reason=synth.X264_MISSING),   # Fedora's ffmpeg-free, for one
+]
 
 VARIANTS = [(name, 28, 0, False) for name in synth.SCENARIOS] + [
     ("static_text", 32, 0, False),     # zero false changes on static content at CRF 32
@@ -225,6 +228,47 @@ def test_errors(tmp_path, rendered):
         run_frames_stage(mp4, info, {"range": [30, 40]}, tmp_path / "frames-err")
     with pytest.raises(ValueError):
         run_frames_stage(mp4, info, {"bogus_param": 1}, tmp_path / "frames-err2")
+
+
+def test_spool_is_removed_the_way_python_3_11_can(rendered, tmp_path, monkeypatch):
+    """The spool folder goes away with cache.rmtree_robust: the one an interrupted run left (here with a
+    read-only file in it, which Windows does not delete as it is) before the extraction starts, and its own
+    when it ends. shutil.rmtree only got ``onexc`` with Python 3.12: here va.cache and va.extract see the
+    rmtree of 3.10 and 3.11, which takes ``onerror``, and va.cache a sys.version_info that says 3.11,
+    whatever Python runs the test."""
+    import stat
+    import sys
+    from va import cache, extract
+
+    class Seen:                             # a module as another one sees it, with some names replaced
+        def __init__(self, module, **replaced):
+            self.__dict__.update(replaced, module=module)
+
+        def __getattr__(self, name):
+            return getattr(self.module, name)
+
+    calls = []
+
+    def rmtree(path, ignore_errors=False, onerror=None):
+        calls.append(Path(path))
+        if sys.version_info >= (3, 12):     # the real one, which now wants the same handler as onexc
+            handler = onerror and (lambda func, p, exc: onerror(func, p, (type(exc), exc, exc.__traceback__)))
+            return shutil.rmtree(path, ignore_errors, onexc=handler)
+        return shutil.rmtree(path, ignore_errors, onerror)
+
+    monkeypatch.setattr(cache, "sys", Seen(sys, version_info=(3, 11, 9, "final", 0)))
+    for module in (cache, extract):         # extract.py too, should it call shutil.rmtree itself again
+        monkeypatch.setattr(module, "shutil", Seen(shutil, rmtree=rmtree), raising=False)
+    out = tmp_path / "frames-spool"
+    left = out / "_spool" / "0000007.jpg"
+    left.parent.mkdir(parents=True)
+    left.write_bytes(b"half a frame")
+    left.chmod(stat.S_IREAD)
+    mp4, truth = rendered("cursor_only")
+    doc = run_frames_stage(mp4, probe_video(mp4), {}, out)
+    assert not (out / "_spool").exists()
+    assert doc["frames"] and {f.name for f in out.glob("*.jpg")} == {f["file"] for f in doc["frames"]}
+    assert len(calls) >= 2 and set(calls) == {out / "_spool"}      # before the extraction and after it
 
 
 # --- determinism ------------------------------------------------------------------------------

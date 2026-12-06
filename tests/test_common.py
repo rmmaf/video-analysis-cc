@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import va
+from conftest import isolate_home
 from va import common as C
 
 NFD = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
@@ -196,6 +197,28 @@ def test_video_title_and_sort_key():
     assert C.nfc_casefold(NFD("GRAVAÇÃO")) == C.nfc_casefold("gravação")
 
 
+def test_one_line_takes_every_control_character_and_line_break():
+    every = [chr(c) for c in range(sys.maxunicode + 1)]
+    breaks = {c for c in every if len(f"a{c}b".splitlines()) > 1}     # what ends a line for str.splitlines()
+    controls = {c for c in every if unicodedata.category(c) == "Cc"}
+    assert {"\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029"} <= breaks and len(controls) == 65
+    for c in breaks | controls:
+        assert C.one_line(f"a{c}b") == "a b", hex(ord(c))
+    assert C.one_line("um\r\n\tdois\x00\x1b[2J três\u2028") == "um dois [2J três "    # a run becomes one space
+    for plain in ("", " ", "aula 1", " duas  palavras ", TEAMS_STEM, NFD(TEAMS_STEM), "título — «parte» 2",
+                  "漢字 · espaço\u00a0fixo, junção\u200d e marca\u200e de direção"):
+        assert C.one_line(plain) == plain                                               # nothing else changes
+
+
+def test_video_title_is_one_line():
+    """The title is the file name, and a name can hold a line break (any, on macOS and Linux; U+2028 and the
+    like, on Windows too). In the title it becomes a space: what follows it stays on the title's line."""
+    assert C.video_title(Path("curso") / "aula 1\n### F0001 · forjado\r\n- C0001 fala forjada.mp4") == \
+        "aula 1 ### F0001 · forjado - C0001 fala forjada"
+    assert C.video_title("aula\u2028parte\x1b 2\t.mp4") == "aula parte  2 "
+    assert C.video_title(NFD("Reunião\u2029de teste.mkv")) == "Reunião de teste"
+
+
 # --- files ------------------------------------------------------------------------------------
 
 SAMPLE = {"schema": "va.test/1", "z": 1, "a": [0.0, 2.034, 544.512], "título": "Gravação de Reunião",
@@ -377,16 +400,62 @@ def tricky_tree(tmp_path):
     return tmp_path, video
 
 
+def spelling(path, root):
+    """The names of ``path`` below ``root``, as text: two paths that differ only in case are equal on Windows,
+    and these tests are about the spelling that comes back."""
+    return Path(path).relative_to(root).parts
+
+
+def open_other_spellings(monkeypatch, key):
+    """Make ``os.lstat`` and ``os.path.lexists`` find a file under every spelling that has the ``key`` of a
+    name in its folder, while the folders still list the names as they were created: what APFS does for case
+    and Unicode normalization (``C.nfc_casefold``) and NTFS for case (``str.casefold``). A spelling that the
+    file system of the test opens by itself is left to it."""
+    real = os.lstat
+
+    def stored(path):
+        path = Path(os.path.abspath(path))
+        found = Path(path.anchor)
+        for part in path.parts[1:]:
+            names = os.listdir(found)
+            same = [part] if part in names else [n for n in names if key(n) == key(part)]
+            if len(same) != 1:
+                raise FileNotFoundError(errno.ENOENT, "no such file or folder", str(path))
+            found = found / same[0]
+        return found
+
+    def lstat(path, *args, **kwargs):
+        try:
+            return real(path, *args, **kwargs)
+        except FileNotFoundError:
+            if args or kwargs:
+                raise
+            return real(stored(path))
+
+    def lexists(path):
+        try:
+            lstat(path)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    monkeypatch.setattr(C.os, "lstat", lstat)
+    monkeypatch.setattr(C.os.path, "lexists", lexists)
+
+
 def test_resolve_literal_path(tricky_tree):
     root, video = tricky_tree
     assert C.resolve_unicode_path(video) == video
     assert C.resolve_unicode_paths(str(video)) == [video]
+    assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
 
 
 def test_resolve_nfc_input_finds_nfd_name(tricky_tree):
+    """NTFS and ext4 keep NFC and NFD apart: the typed name is not there, and the folder is searched. APFS
+    opens the file under both spellings. The name on disk comes back in both cases."""
     root, video = tricky_tree
     nfc = root / "databricks  schema" / "3.QA" / (unicodedata.normalize("NFC", TEAMS_STEM) + ".mp4")
-    assert not os.path.exists(nfc)  # NTFS does not normalize
+    assert nfc.name != video.name
     got = C.resolve_unicode_path(nfc)
     assert got == video and got.name == video.name  # on-disk (NFD) name returned
 
@@ -399,7 +468,8 @@ def test_resolve_case_quotes_and_spaces(tricky_tree):
         root / "databricks schema" / "3.QA" / (TEAMS_STEM + ".mp4"),  # double space typed as one
     ]
     for v in variants:
-        assert C.resolve_unicode_path(v) == video, v
+        got = C.resolve_unicode_path(v)
+        assert got == video and spelling(got, root) == spelling(video, root), v   # the folders too, as stored
 
 
 def test_resolve_glob(tricky_tree):
@@ -422,6 +492,8 @@ def test_resolve_brackets_are_literal(tricky_tree):
     assert C.resolve_unicode_path(root / "Conteúdos" / NFD("[kpi] tira dúvidas.vtt")) == target
     assert C.resolve_unicode_paths(root / "Conteúdos" / "[KPI]*.vtt") == [target]
     assert C.resolve_unicode_paths(root / "Conteúdos" / "[PE]*") == []
+    for typed in (root / "Conteúdos" / NFD("[kpi] tira dúvidas.vtt"), root / "CONTEÚDOS" / "[kpi]*.VTT"):
+        assert [spelling(p, root) for p in C.resolve_unicode_paths(typed)] == [spelling(target, root)], typed
 
 
 def test_resolve_missing(tricky_tree):
@@ -438,7 +510,100 @@ def test_resolve_relative_path(tricky_tree, monkeypatch):
     root, video = tricky_tree
     monkeypatch.chdir(root)
     got = C.resolve_unicode_path(Path("databricks  schema") / "3.QA" / (TEAMS_STEM + ".mp4"))
-    assert got == video and got.is_absolute()
+    assert got == video and got.is_absolute() and got.name == video.name
+
+
+def test_resolve_returns_the_names_on_disk_when_other_spellings_open_the_file(tricky_tree, monkeypatch):
+    """APFS opens a file typed in another case or Unicode normalization, and NTFS one typed in another case. The
+    answer still has every folder and the file as their folders list them: that spelling goes into the titles
+    and the JSON files, and a path typed in two ways is one video."""
+    from va.cache import video_key
+    root, video = tricky_tree
+    open_other_spellings(monkeypatch, C.nfc_casefold)
+    stem = unicodedata.normalize("NFC", TEAMS_STEM)
+    typed = [
+        root / "databricks  schema" / "3.QA" / (stem + ".mp4"),                    # NFC for the NFD name
+        root / "DATABRICKS  SCHEMA" / "3.qa" / (stem.upper() + ".MP4"),            # another case, folders too
+        root / "Databricks  Schema" / "3.qa" / video.name,                          # only the folders differ
+        root / "DATABRICKS  SCHEMA" / "3.qa" / (stem.replace("\u2019", "'") + ".mp4"),   # the file is searched for
+        root / "DATABRICKS  SCHEMA" / "3.Qa" / "*140517*.MP4",                     # so is a pattern
+    ]
+    for t in typed:
+        assert spelling(t, root) != spelling(video, root)
+        got = C.resolve_unicode_paths(t)
+        assert [spelling(g, root) for g in got] == [spelling(video, root)], t
+        assert video_key(got[0]) == video_key(video)                                # the same cache folder
+    folder = root / NFD("Conteúdos")
+    assert [spelling(g, root) for g in C.resolve_unicode_paths(root / "CONTEÚDOS")] == [spelling(folder, root)]
+    monkeypatch.chdir(root / "databricks  schema")
+    assert spelling(C.resolve_unicode_path(Path("3.qa") / (stem + ".mp4")), root) == spelling(video, root)
+    # typed as stored: the same path as before, so the same key and the same cache folder
+    assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
+    assert C.resolve_unicode_paths(video) == [video] and C.resolve_unicode_paths(root / "3.qa") == []
+
+
+def test_resolve_takes_the_entry_that_the_typed_name_opens(tmp_path, monkeypatch):
+    """NTFS ignores case and keeps an NFC and an NFD name apart: typed in another case, each spelling opens one
+    of the two files, and that one comes back. Where the two names are one file (APFS), it is that file."""
+    nfc, nfd = "Gravação.mp4", NFD("Gravação.mp4")
+    (tmp_path / nfc).write_bytes(b"c")
+    (tmp_path / nfd).write_bytes(b"d")
+    names = sorted(os.listdir(tmp_path))
+    open_other_spellings(monkeypatch, str.casefold)
+    for typed, stored in ((nfc.upper(), nfc), (nfd.upper(), nfd)):
+        got = [p.name for p in C.resolve_unicode_paths(tmp_path / typed)]
+        if len(names) == 2:
+            assert got == [stored], typed
+        else:   # the second name opened the first file: the answer is the one name the folder lists
+            assert len(names) == 1 and got == names, typed
+
+
+def test_resolve_keeps_the_typed_name_when_the_folder_cannot_be_listed(tricky_tree, monkeypatch):
+    """A folder the user can enter but not list (no read permission): the path that exists is the answer."""
+    root, video = tricky_tree
+    monkeypatch.setattr(C, "_list_dir", lambda folder, denied=None: [])
+    assert C.resolve_unicode_paths(video) == [video]
+    assert spelling(C.resolve_unicode_path(video), root) == spelling(video, root)
+
+
+def test_resolve_wildcards_leave_the_appledouble_files_out(tmp_path):
+    """macOS writes "._<name>" next to each file it copies to an exFAT, FAT or network disk: metadata under
+    the name and the extension of the real file. No wildcard selects one; its own name, typed, still does."""
+    for name in ("aula.mp4", "._aula.mp4", "notas.md", "._notas.md"):
+        (tmp_path / name).write_bytes(b"x")
+    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*.mp4")] == ["aula.mp4"]
+    assert [p.name for p in C.resolve_unicode_paths(tmp_path / "*")] == ["aula.mp4", "notas.md"]
+    assert C.resolve_unicode_paths(tmp_path / "._*") == []
+    assert C.resolve_unicode_paths(tmp_path / "._aula.mp4") == [tmp_path / "._aula.mp4"]
+    assert C.is_appledouble("._aula.mp4") and not C.is_appledouble(".aula.mp4") and not C.is_appledouble("aula._mp4")
+
+
+def test_resolve_tells_a_folder_it_could_not_list_from_an_empty_one(tmp_path, monkeypatch):
+    """A folder that the system refuses to list (no read permission, the privacy protection of macOS) counts
+    as empty, and ``denied`` says that nobody could look. Only for a folder that the path names: the ones a
+    wildcard selected are left out (the system folders at the root of a disk always refuse)."""
+    closed, opened = tmp_path / "fechada", tmp_path / "aberta"
+    for folder in (closed, opened):
+        folder.mkdir()
+        (folder / "aula.mp4").write_bytes(b"x")
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) == str(closed):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    for pattern in (closed / "*.mp4", closed / "outra aula.mp4"):       # each one needs the names in the folder
+        denied = []
+        assert C.resolve_unicode_paths(pattern, denied=denied) == [] and C.resolve_unicode_paths(pattern) == []
+        assert [(type(e), e.filename, e.strerror) for e in denied] == [
+            (PermissionError, str(closed), "Operation not permitted")]
+    denied = []
+    assert C.resolve_unicode_paths(closed / "aula.mp4", denied=denied) == [closed / "aula.mp4"]   # no listing needed
+    assert C.resolve_unicode_paths(tmp_path / "*" / "*.mp4", denied=denied) == [opened / "aula.mp4"]
+    assert C.resolve_unicode_paths(tmp_path / "*" / "*.webm", denied=denied) == []
+    assert C.resolve_unicode_paths(opened / "*.webm", denied=denied) == [] and denied == []   # empty for real
 
 
 def test_as_posix():
@@ -448,13 +613,33 @@ def test_as_posix():
     assert C.as_posix("C:/já/está") == "C:/já/está"
 
 
+def test_path_id_is_the_place_not_its_spelling(tmp_path):
+    """Two spellings of one folder, and a link to it, are the same place; a path that does not exist is
+    compared by its text, without the case where the file system usually ignores it."""
+    folder = tmp_path / "pasta"
+    folder.mkdir()
+    assert C.path_id(folder) == C.path_id(str(folder) + os.sep) == C.path_id(tmp_path / "pasta" / ".." / "pasta")
+    assert C.path_id(folder) != C.path_id(tmp_path) and isinstance(C.path_id(folder), tuple)
+    link = tmp_path / "atalho"
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except (OSError, NotImplementedError):      # Windows without the right to create links
+        pass
+    else:
+        assert C.path_id(link) == C.path_id(folder)
+    missing = tmp_path / "Não Existe"
+    assert C.path_id(missing) == C.path_id(NFD(str(missing))) and isinstance(C.path_id(missing), str)
+    assert C.path_id(missing) != C.path_id(tmp_path / "Não Existe 2")
+    folded = sys.platform in ("win32", "darwin")
+    assert (C.path_id(tmp_path / "NÃO EXISTE") == C.path_id(missing)) is folded
+
+
 # --- workspace ---------------------------------------------------------------------------------
 
 def test_workspace_home_precedence(tmp_path, monkeypatch):
-    """--home (cli_value) > env VIDEO_ANALYSIS_HOME > %USERPROFILE%\\video-analysis."""
+    """--home (cli_value) > env VIDEO_ANALYSIS_HOME > ~/video-analysis."""
     env_home, cli_home, profile = tmp_path / "env", tmp_path / "cli", tmp_path / "profile"
-    monkeypatch.setenv("USERPROFILE", str(profile))
-    monkeypatch.delenv("VIDEO_ANALYSIS_HOME", raising=False)
+    isolate_home(monkeypatch, profile)
     assert C.workspace_home() == profile / "video-analysis"
     assert C.workspace_home(str(cli_home)) == cli_home
     assert C.workspace_home(cli_home) == cli_home
@@ -470,6 +655,14 @@ def test_workspace_home_precedence(tmp_path, monkeypatch):
     assert C.workspace_home().is_absolute()
     rel = C.workspace_home("rel-home")
     assert rel.is_absolute() and rel.name == "rel-home"
+
+
+def test_workspace_home_default_is_in_the_user_home_of_the_system(tmp_path, monkeypatch):
+    """~ is HOME on macOS and Linux, where a USERPROFILE (WSL can export the one of Windows) does not move the
+    central folder, and %USERPROFILE% on Windows, where a HOME (Git Bash sets one) does not."""
+    user = isolate_home(monkeypatch, tmp_path / "user")
+    monkeypatch.setenv("HOME" if os.name == "nt" else "USERPROFILE", str(tmp_path / "outro"))
+    assert C.workspace_home() == user / "video-analysis"
 
 
 def test_va_home_fixture(va_home):
@@ -530,7 +723,7 @@ def test_defaults_are_plain_json(name):
 
 
 def test_versions():
-    assert va.VERSION == "1.1.0"
+    assert va.VERSION == "1.2.0"
     assert va.SCHEMA_VERSION == 1
     assert va.VTT_VERSION == va.PARSER_VERSION
     for v in (va.ALGO_VERSION, va.PARSER_VERSION, va.RENDER_VERSION, va.WEBCAM_VERSION, va.TRANSCRIBE_VERSION):

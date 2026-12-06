@@ -5,9 +5,11 @@ default; its concrete path is the `home` of the `prepare.py` JSON) and its state
 `runs/<run_id>/status.json`. Its errors come out as `{"ok": false, "error": {"code", "detail"}}`, with exit
 code `2` (input), `3` (environment), `4` (a video failed), `130` (interrupted) or `1` (internal error);
 the table of the `error.code` values is in [`contracts.md`](contracts.md), section 2. An error in the
-prepare renames the request to `request.error.md` (`--estimate` does not touch it). The commands cited here
-are those of `SKILL.md`, with the same pre-approved prefix: `python` on Windows, `python3` on macOS and
-Linux.
+prepare renames the request file to `<name>.error.md` (`request-<…>.error.md`; `--estimate` does not touch
+it). The exception is an error found before any video is looked at, in the request itself, in an option,
+in the command or in the central folder: the request was not consumed and stays where it was. The commands
+cited here are those of `SKILL.md`, with the same pre-approved prefix (the script, then `--skill`):
+`python` on Windows, `python3` on macOS and Linux.
 
 ## Preparation (`prepare.py`)
 
@@ -35,8 +37,8 @@ Linux.
 - **What to do:** show the candidates and the suggested command (also in `missing_vtt`). Rename only after
   the user's "yes" (the answer `Usar a legenda existente` of the form in step 4 of `SKILL.md` is one), or let
   the user run it. Then repeat: if the error came from
-  the prepare, write the request again (the previous one became `request.error.md`); if it came from
-  `--estimate`, `request.md` is still there.
+  the prepare, write the request again (the previous one became `<name>.error.md`); if it came from
+  `--estimate`, the request file is still there.
   - Rename the `.vtt`, not the video: a renamed video gets another cache key and is extracted again.
   - In PowerShell, use `-LiteralPath`: with `-Path`, brackets in the name (`[KPI] …`) become wildcards.
   - In PowerShell, `’` and `‘` also close a single-quoted string: inside it, double them (`’’`).
@@ -54,13 +56,24 @@ Linux.
   drives, are ignored, as videos and as subtitles.
 - **What to do:** confirm the path with the user and write the request again. The search in a folder does
   not go into subfolders: list each subfolder on its own line of `# videos`.
+- **A `\` in the name, on macOS and Linux:** there a `\` is an ordinary character of a file or folder
+  name, but the skill writes every path with `/` only and cannot name such a file. The video is refused,
+  also with `video_not_found`, before anything is extracted: the `detail` starts with `on macOS and Linux`
+  and lists each path. The person renames the file or the folder (the `.vtt` subtitles get the same new
+  name as the video); then write the request again. Subtitles given with `--vtt` follow the same rule
+  (`missing_vtt`). Nothing changes on Windows, where `\` separates folders.
 
 ### macOS: "Operation not permitted", or a folder that cannot be read
 
 - **Cause:** the privacy protection of macOS. The Desktop, Documents and Downloads folders, iCloud Drive,
   external drives and network volumes can only be read by an app the person allowed: the terminal, or the
   Claude app, that runs Claude Code. Without that permission, reading the folder fails with "Operation not
-  permitted", and `prepare.py` says that it cannot read the folder.
+  permitted", and `prepare.py` says that it cannot read the folder: `permission_denied` (exit code 2), with
+  the folder in the `detail` and in `folders`. It is never reported as a folder without videos, nor as a
+  video without subtitles. Subtitles with the name of the video are still found in a folder that lets its
+  files be read and only refuses to be listed.
+- **On Windows and Linux:** a folder without read permission for the user gives the same error, and the
+  `detail` asks for that permission instead.
 - **What to do:** the person allows the app in System Settings → Privacy & Security → Files & Folders (or
   Full Disk Access) and reopens it; or moves the videos to a folder outside the protected ones, such as a
   new folder in the home. Then repeat the call.
@@ -69,16 +82,52 @@ Linux.
 
 - **Cause:** `invalid_request` (a missing or repeated section, text before `# videos`, an option line
   without `:`), `missing_objective`, `invalid_option` (an unknown key or a value outside the accepted ones)
-  or `invalid_usage` (command options that do not go together). The `detail` says which.
+  or `invalid_usage` (command options that do not go together, or `--resume does not accept …`: an option
+  a resume would ignore, such as `--language` or `--range`). The `detail` says which. A `detail` that ends
+  with `write the request in the order '# videos', '# options', '# objective'` comes from a request with
+  the objective before `# options` and a line of the objective that looks like a heading (`# Opções`).
 - **What to do:** fix it and write the request again, in the format of [`contracts.md`](contracts.md),
-  section 1.
+  section 1: the objective last, never edited. An error found in the request itself did not consume it:
+  the request file is still there, so read it before the Write. For a refused resume, run it again without
+  that option (it changed nothing); another language or range is a new analysis. An `invalid_usage` that
+  starts with `--skill:` is the next entry.
+
+### `--skill: … is not accepted`, or `--skill: --request takes only …` (exit code 2)
+
+- **Cause:** the command is not one that `SKILL.md` writes. With `--skill` right after the script (the
+  restricted mode, the only form the skill pre-approves), `prepare.py` accepts only the options of the
+  flow, each in full and once (`--request`, `--estimate`, `--speaker-shots`, `--resume` with its six
+  options, `--jobs`, `--quiet`, `--ascii`); `--request` must be the file that `check_environment.py --skill
+  --paths` named (`<home>/requests/request-<…>.md`, not a link, not a file elsewhere) and `--resume` a
+  run_id, not `latest` or a path. `--skill` anywhere but first is refused too. Nothing was created, moved
+  or deleted. The full list: [`contracts.md`](contracts.md), section 2.
+- **What to do:** write the command as in `SKILL.md`. For a new analysis, get a new request path with
+  `check_environment.py --skill --paths`. For a resume, give the run_id (the name of the run's folder).
+  What the restricted mode refuses (`--home`, `--json-out`, `--gc`, `--force`, videos on the command line,
+  the setup actions) runs without `--skill`, only when the person asked for it: Claude Code asks them
+  before it runs.
+
+### The central folder cannot be used (`workspace_not_writable`, exit code 3; `central-folder` `[MISSING]`)
+
+- **Cause:** `the central folder cannot be used: … is the user's folder …` (or `is a hidden folder of the
+  user's folder`, `is inside … the Library of the user's folder`, `is the skill's own folder`, `is Claude
+  Code's folder`, `has … inside it`, `is the root of a disk`). `VIDEO_ANALYSIS_HOME` (or `--home`) points at
+  a folder the skill must not use: it deletes whole folders in the central folder, and the setup lets
+  Claude Code read and edit everything under it without asking. The real path counts, so a link to such a
+  folder is refused too. Nothing was created, and the request stays where it was.
+- **What to do:** point `VIDEO_ANALYSIS_HOME` to a folder of its own, such as `~/video-analysis` (the
+  default, without the variable) or a folder on another disk, reopen Claude Code and run the setup's
+  verifier again (step 3 of the setup).
 
 ### ffmpeg, ffprobe, Python, numpy or Pillow missing or too old (exit code 3)
 
 - **What to do:** `/video-analysis setup`. Right after installing something, the new PATH only applies in
   a reopened Claude Code. A version older than the minimums (Python 3.10, ffmpeg 5.1, Pillow 9.1) counts
   as missing: "Python, ffmpeg or Pillow older than the skill needs", under "Setup", below.
-  `workspace_not_writable` is the central folder without write access (step 3 of the setup);
+  `workspace_not_writable` is the central folder without write access (step 3 of the setup), or, on macOS
+  and Linux, a central folder with a `\` in its path, a path the skill cannot write with `/` only (the
+  `detail` says so: choose another folder with `VIDEO_ANALYSIS_HOME`). It stops the call before any video
+  is looked at, and the request stays where it was (the entry above covers the folders the skill refuses);
   `incomplete_install` is the skill folder without the whole of `scripts/va`: reinstall the skill.
   `missing_dependency` starting with `webcam_timeline: on` is the DeepFace environment, which only `on`
   requires: step 8 of the setup creates it, or run without the option (`auto` goes on without it).
@@ -89,10 +138,13 @@ Linux.
 
 - **Cause:** a corrupted file, one without a video track, or one still being downloaded or recorded. The
   reason is in `errors` and in the log. A `detail` that starts with `transcription:` is the local
-  transcription of that video ("Local transcription", below).
+  transcription of that video ("Local transcription", below). One with `the video stops at … of …` is a
+  file cut short (a download, a copy or a recording that did not finish): its picture stops before the
+  end that the file announces, and ffmpeg reported a read or decode error or the file lacks video
+  packets that its header announces. A complete copy of the file fixes it.
 - **What to do:** say which video and why, in one sentence, and ask whether to go on with the others.
   Their run is ready: `run.json` written and `workflow_args` in the JSON (step 6 of `SKILL.md`, with that
-  JSON). The request became `request.error.md`, with a copy in the run folder.
+  JSON). The request file became `<name>.error.md`, with a copy in the run folder.
 
 ### Internal error (exit code 1)
 
@@ -104,7 +156,10 @@ Linux.
 
 - **Cause:** Ctrl+C, Claude Code closed, a background task stopped, or a long extraction running in the
   foreground. On macOS and Linux, the end of a task (`SIGTERM`) or of its terminal (`SIGHUP`) counts as a
-  Ctrl+C: the prepare writes its JSON and releases its locks.
+  Ctrl+C, also when it reaches only the extraction workers (`--jobs`): the prepare stops its workers,
+  writes its JSON, releases its locks and marks the request (`request.error.md`). On Windows, Ctrl+Break
+  counts as a Ctrl+C too; a stopped task or the task manager ends the process at once instead, without
+  its JSON, and the locks it leaves are taken at once by the next `prepare.py` (its process has ended).
 - **What to do:** run it again, in the background (`run_in_background`). Completed stages stay in the
   cache; an interrupted frame extraction starts over from scratch, because there is no resume point in
   the middle of it. At 1080p60, count on ~0.15× the duration of the video; for Teams at 1080p, ~0.06×. An
@@ -113,19 +168,33 @@ Linux.
 ### The last line of stdout did not come through whole
 
 - **What to do:** read `<run_dir>/prepare.json`, which has the same JSON. The `run_dir` is the first line
-  of stderr (`run_dir: …`).
+  of stderr (`run_dir: …`). A refused `--resume` does not write it (the file there is the previous call's):
+  its JSON is the newest `<home>/logs/resume-<…>-<run_id>.json`.
 
-### "File has not been read yet" when writing `request.md`
+### "File has not been read yet" when writing the request
 
-- **Cause:** a `request.md` was left over, for example after an `--estimate` not followed by the prepare.
-- **What to do:** read the file and write it again.
+- **Cause:** the request file already exists: written in step 3, then estimated (`--estimate` and
+  `--speaker-shots` leave it), or left after a prepare that stopped before looking at any video (an invalid
+  request or option, the central folder).
+- **What to do:** read the file and write it again, at the same path. A new analysis gets a new path from
+  `check_environment.py --skill --paths` instead: never the file of another analysis.
+
+### Warning `the request file … changed after it was read: it was left as it is`
+
+- **Cause:** the request file was written again while its prepare ran (an edit after step 5 started, by
+  this session or by hand). The prepare used the request as it read it at the start, keeps that content in
+  the run as `request.md`, and did not delete or rename the newer file.
+- **What to do:** nothing for this run. If the newer content is a request to run, run its prepare;
+  otherwise delete the file, or leave it: generated request files older than 7 days are deleted by the
+  next prepare.
 
 ### The prepare seems stuck right at the start
 
 - **Cause:** another `prepare.py` is using the same video (cache lock). It waits up to 30 min (4 h for
-  the webcam timeline, 6 h for the transcription); a lock with no sign of life for 10 min is discarded,
-  like the one a `prepare.py` killed in the task manager leaves (the `webcam_mask.py` or `transcribe.py`
-  it ran stops with it). Or a video is being transcribed (the log says `local transcription with
+  the webcam timeline, 6 h for the transcription). A lock whose process has ended on this machine, like
+  the one a `prepare.py` killed in the task manager leaves, is taken at once (the `webcam_mask.py` or
+  `transcribe.py` it ran stops with it); a lock with no sign of life for 10 min is discarded, like one
+  left by another computer on a shared folder. Or a video is being transcribed (the log says `local transcription with
   WhisperX`), on a CPU for 2 to 3 times the length of the video. Or the webcam timeline is being made: with the
   DeepFace environment, a video without one in the cache gets it before the extraction (the log says
   `webcam timeline with DeepFace`), up to about 24 min per hour of 1080p video when a face shows up.
@@ -150,7 +219,9 @@ Linux.
 - **Cause:** a long video, several videos in the same run, or `--curation batches`, which almost doubles
   the count. Per video, there is 1 agent per batch plus 2 (with `batches`, 2 per batch plus 1); with two or
   more videos, the run has 1 more. A 55 min meeting gives ≈ 50 batches, ≈ 52 agents (≈ 100 with `batches`)
-  and hours in series.
+  and hours in series. The estimate counts first attempts only: an agent that falls short gets a second
+  one, outside the count, and the Workflow keeps room under its cap for the final reports (`agent cap
+  close`, below). On resume, only the batches without a report count.
 - **What to do:** above 80, confirm with the user before launching. Above 800, the prepare exits with
   `run_too_large` and the Workflow refuses (its cap is 1000); `--ignore-agent-limit` only makes the prepare
   accept it. Split into smaller runs, use `--range` on what matters, or `--max-batches` to test the
@@ -163,7 +234,9 @@ Linux.
 ### Python, ffmpeg or Pillow older than the skill needs
 
 - **Symptom:** the verifier shows `python`, `ffmpeg`, `ffprobe` or `pillow` as `[MISSING]` although it is
-  installed, and `prepare.py` stops with exit code 3.
+  installed, and `prepare.py` stops with exit code 3. With a Python older than 3.10, that `python` line is
+  all the verifier prints, and `prepare.py` prints the same line before its JSON (`missing_dependency`):
+  nothing else of the skill runs on that Python.
 - **Cause:** the minimums are Python 3.10, ffmpeg 5.1 and Pillow 9.1. Older ones come with Apple's own
   `/usr/bin/python3` (3.9), with apt on Ubuntu 22.04 (ffmpeg 4.4, Pillow 9.0) and with older releases
   (Debian 11: Python 3.9 and ffmpeg 4.3; Ubuntu 20.04: Python 3.8). An ffmpeg older than 5.1 lacks an
@@ -244,8 +317,9 @@ Linux.
 
 ### High-density warning: too many frames per minute
 
-- **Cause:** more than 12 frames/min in the video, or more than 30 in any one minute. Usually a region
-  that changes by itself escaped the automatic mask: webcam, clock, animation, notification.
+- **Cause:** more than 12 frames/min in the video, or more than 30 in any one minute (only in a video or
+  segment of 60 s or more). Usually a region that changes by itself escaped the automatic mask: webcam,
+  clock, animation, notification.
 - **What to do:** if the warning brings a suggested region to ignore, offer to repeat with
   `--ignore-region x,y,w,h` (in the request, `ignore_region`). Without a suggestion,
   `--sensitivity low`. The subtitles come from the cache; the frames are extracted again. Details in
@@ -293,9 +367,24 @@ Linux.
 - **Cause:** the hot-region mask caught a long animation of the screen itself; it shows in the warnings.
 - **What to do:** manual only: `--hot-mode off` on the prepare command line.
 
+### `the video track ends at …` warning
+
+- **Cause:** the picture ends cleanly before the end that the file announces for it: a container whose
+  tracks do not tell their own duration gives the longer audio's.
+- **What to do:** nothing: the last frame covers the rest, and the speech there is kept. If the video
+  should be longer, the file was cut short: copy it again.
+
+### `the file grew while it was being read` warning
+
+- **Cause:** a WebM or MKV without a duration in its header (written live, by a browser or a recorder)
+  that was still being recorded: only the part that existed when it was probed was analysed.
+- **What to do:** run again when the recording is finished.
+
 ### The subtitles cover less than half of the video, or go past the end
 
-- **Cause:** subtitles of another video, or a Teams transcript that started after the recording.
+- **Cause:** subtitles of another video, or a Teams transcript that started after the recording. (When
+  the audio goes on for 1 s or more after the picture, the video ends with the audio: its last speech is
+  not past the end.)
 - **What to do:** check that it is the right `.vtt`. To shift all the cues: `--vtt-offset SEC` on the
   prepare command line (manual use).
 
@@ -350,6 +439,9 @@ Linux.
 - **Cause:** the environment was changed by hand, a package went missing, or an update broke a native
   library (a DLL, `.so` or `.dylib`).
 - **What to do:** `/video-analysis setup`: step 6 repairs it, reinstalling whisperx when its import fails.
+- **With a `[MISSING] python` line in the message:** the environment's own Python is older than 3.10,
+  which only happens to an environment made by hand (the setup makes it with Python 3.12). Remove the
+  environment's folder and run the setup again.
 
 ### The setup's download stalls or fails (proxy, SSL)
 
@@ -359,8 +451,9 @@ Linux.
   `UV_NATIVE_TLS=1`, so that uv uses the system's certificates. For Hugging Face behind such a proxy,
   `REQUESTS_CA_BUNDLE` pointing to the proxy's certificate, and `HTTPS_PROXY` when the proxy is not
   automatic.
-- **NLTK's punkt:** the error gives the address of the zip and the folder: the person downloads it in a
-  browser and extracts it there, then the setup runs again.
+- **NLTK's punkt:** the error gives the address of the zip, its SHA-256 and the folder: the person
+  downloads that exact file in a browser and extracts it there, then the setup runs again. A download
+  with another SHA-256 is refused before anything is extracted.
 - **uv not installed**, with `externally-managed-environment`: "pip refuses", under "Setup", above.
 
 ### The transcription runs on the CPU although the machine has a GPU
@@ -406,7 +499,10 @@ Linux.
   Claude Code has not reread `settings.json` yet. `prepare.py` flags it with `env.permissions_ok: false`.
 - **What to do:** `/video-analysis setup` and, afterwards, a reopened Claude Code. If it continues with the
   rules written, it is the spelling. On Windows, both forms (`~/…` and `//c/…`) stay until the first
-  analysis shows which one works; on macOS and Linux, see the next entry.
+  analysis shows which one works; on macOS and Linux, see the next entry. A central folder that no rule
+  can name (a network path such as `\\server\share\…` on Windows) gets none, and `--apply-permissions`
+  says so (`no permission rule can name …`): point `VIDEO_ANALYSIS_HOME` to a folder on a local disk. Nor
+  does one the skill refuses ("The central folder cannot be used", above).
 
 ### Permission rules on macOS and Linux
 
@@ -421,11 +517,14 @@ Linux.
 
 ### Permission prompt for `prepare.py` itself or for the verifier
 
-- **Cause:** the command did not match the skill's pre-approval: PowerShell instead of Bash, `python3` on
-  Windows or `python` on macOS and Linux, another path, or the way `${CLAUDE_SKILL_DIR}` is substituted on
-  Windows.
+- **Cause:** the command did not match the skill's pre-approval: no `--skill` right after the script,
+  PowerShell instead of Bash, `python3` on Windows or `python` on macOS and Linux, another path, or the way
+  `${CLAUDE_SKILL_DIR}` is substituted on Windows. The four setup actions (`--install-agents`,
+  `--apply-permissions`, `--install-transcription`, `--install-deepface`) always ask: they run without
+  `--skill`, on purpose, so that the person confirms each one.
 - **What to do:** use the command exactly as in `SKILL.md`. If it still asks, the user approves it once,
-  with "don't ask again".
+  with "don't ask again" (never for the setup actions, or for a command without `--skill`, which the
+  restricted mode exists to keep out of the pre-approval).
 
 ### Agent type not found (`video-analysis-curator`, `video-analysis-analyst`)
 
@@ -505,9 +604,14 @@ Linux.
 ### Run interrupted: Claude Code closed, quota, error
 
 - **What to do:** `/video-analysis resume`, for the most recent one, or `resume <run_id>`. Resuming
-  works from the files: it restarts at the 1st batch without a report (`reports/batch_NNN.md`). If the
-  cache has been deleted (`--gc`), `--resume` rebuilds the stages with the same parameters and may take
-  as long as a new extraction.
+  works from the files: it analyses only the batches without a finished report, wherever they are, and
+  nothing finished is redone. A report is finished when `reports/batch_NNN.md` ends with the analyst's
+  coverage line, `Coverage: full` or `Coverage: partial (…)`; one without it was cut short and runs again
+  (the resume's log says `has no coverage line: analysed again`). A batch that an earlier run saw only in
+  part stays `partial`, and the final report lists it. If the cache has been deleted (`--gc`), `--resume` rebuilds the stages with the same parameters and may take
+  as long as a new extraction; `--gc` names those runs in a warning (`gc.unfinished_runs`). It never
+  deletes a folder in use (`gc.skipped`) or a folder of `cache/` not named like a video's cache
+  (`gc.foreign`).
 
 ### Rate limit or quota
 
@@ -519,6 +623,24 @@ Linux.
 - **Cause:** the conversation's token target (a `+500k`, for example) ran out, and the video stopped
   before a batch.
 - **What to do:** `resume` with a larger target, or without one.
+
+### "agent cap close (1000 per run): stopped before batch N" warning
+
+- **Cause:** the Workflow tool runs at most 1000 agents per run, and the estimate counts first attempts
+  only. Many second attempts (analysts that fell short, curations that failed) brought the run near the
+  cap, so the Workflow stopped the video before batch N to keep room for the final report of each video
+  and the synthesis, which still came out. The video ends `partial`, and the final report says what it
+  covers. Before the 1st batch, the warning is `plan (INIT) not done: agent cap close …` and the video is
+  `failed`.
+- **What to do:** `/video-analysis resume`: it analyses only the batches without a report. If the second
+  attempts were many, find the cause first (`Batch partial or failed`, above), or split the run.
+
+### "coverage of batches … unknown" warning
+
+- **Cause:** the run was made before the analysts ended each report with a coverage line, so the resume
+  counts its existing reports as done without knowing whether each one saw every image.
+- **What to do:** nothing, if the final report reads well. A batch that matters and may have gaps: start a
+  run with `--range` covering it; the cache is reused.
 
 ### `inline` mode more expensive than expected
 
