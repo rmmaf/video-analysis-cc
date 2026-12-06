@@ -2,7 +2,7 @@
 
 Every `.vtt` in this folder is synthetic and committed. The sentences, the speaker names and the cue ids were invented for the tests: none of them comes from a recording.
 
-**Real subtitles never go into this folder.** It is committed, so a `git add` would publish them. Excerpts of your own subtitles go to `tests/local/`, which git ignores: with `--run-real`, the tests parse every `.vtt` there and check the result against the cues contract (see [Tests](../../../README.md#tests)). `tests/test_data_files.py` fails when this folder holds a `.vtt` that `manifest.json` does not list, or one with another size.
+**Real subtitles never go into this folder.** It is committed, so a `git add` would publish them. Excerpts of your own subtitles go to `tests/local/`, which git ignores: with `--run-real`, the tests parse every `.vtt` there and check the result against the cues contract (see [Tests](../../../docs/development.md#tests)). `tests/test_data_files.py` fails when this folder holds a `.vtt` that `manifest.json` does not list, or one with another size.
 
 Each snippet reproduces one structure of real subtitle files: what WhisperX, Teams and other tools write, and the defects their files have. The snippets are byte-exact: `.gitattributes` turns off line-ending conversion for `*.vtt`, so the line endings (LF, CRLF or bare CR), the BOM and the cp1252 bytes are the same in every checkout. `manifest.json` holds the same list in machine-readable form, with byte sizes, timing-line counts, newline and BOM status.
 

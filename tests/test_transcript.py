@@ -883,10 +883,34 @@ def test_rendering_again_keeps_how_the_speakers_came_out_and_runs_nothing(tmp_pa
 
 
 def test_driver_env(monkeypatch, tmp_path):
+    from va import ffmpeg_io
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
     monkeypatch.setenv("PYTHONPATH", "C:/vazamento")
     ff = tmp_path / "ff" / "ffmpeg.exe"
+    ff.parent.mkdir()
+    ff.write_bytes(b"")                                                        # find_tool takes a file that exists
     monkeypatch.setenv("VA_FFMPEG", str(ff))
     env = T.driver_env("C:/env/nltk_data")
     assert "PYTHONPATH" not in env and env["NLTK_DATA"] == "C:/env/nltk_data" and env["PYTHONIOENCODING"] == "utf-8"
     assert env["PATH"].split(os.pathsep)[0] == str(ff.parent)                 # the same ffmpeg as the skill's
     assert env["MPLBACKEND"] == "Agg" and env["CUDA_CACHE_MAXSIZE"]
+
+
+def test_driver_env_finds_homebrew_off_path(monkeypatch, tmp_path):
+    """A Mac whose Claude Code never ran ``brew shellenv`` (simulated): the skill finds ffmpeg in Homebrew's bin
+    folder, and WhisperX, which runs ``ffmpeg`` by name, gets that folder first on its PATH."""
+    from va import environment, ffmpeg_io
+    brew = tmp_path / "usr-local-bin"
+    brew.mkdir()
+    (brew / "ffmpeg").write_bytes(b"")
+    os.chmod(brew / "ffmpeg", 0o755)
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    monkeypatch.setattr(environment, "BREW_BIN_DIRS", (str(tmp_path / "opt-homebrew-bin"), str(brew)))
+    monkeypatch.setattr(environment.sys, "platform", "darwin")
+    monkeypatch.setattr(ffmpeg_io.shutil, "which", lambda name: None)         # not on PATH
+    monkeypatch.delenv("VA_FFMPEG", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    assert T.driver_env(None)["PATH"].split(os.pathsep) == [str(brew), "/usr/bin"]
+    monkeypatch.setattr(ffmpeg_io, "_TOOLS", {})
+    monkeypatch.setattr(environment, "BREW_BIN_DIRS", ())                     # no ffmpeg anywhere
+    assert T.driver_env(None)["PATH"] == "/usr/bin"                            # the PATH as it is
