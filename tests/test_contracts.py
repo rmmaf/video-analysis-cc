@@ -82,6 +82,7 @@ def workflow_args():
             "out_dir": f"{RUN}/prazo-real-entregas",
             "batch_images": [20, 22, 21, 23], "start_batch": 1,
             "ledger_exists": False, "start_prompt_exists": False, "final_exists": False,
+            "todo_batches": [1, 2], "earlier_partial": [],
         }],
     }
 
@@ -241,9 +242,11 @@ def test_workflow_args_variants_still_valid():
                             curation="batches")
         a["combined_exists"] = True
         v = a["videos"][0]
-        v.update(start_batch=5, ledger_exists=True, start_prompt_exists=True, final_exists=True)
+        v.update(start_batch=5, ledger_exists=True, start_prompt_exists=True, final_exists=True, todo_batches=[],
+                 earlier_partial=[2, 4])
         a["videos"].append({**copy.deepcopy(v), "slug": "meta-entrega", "out_dir": f"{RUN}/meta-entrega",
-                            "n_frames": 20, "batch_images": [12, 8], "start_batch": 1})
+                            "n_frames": 20, "batch_images": [12, 8], "start_batch": 2, "todo_batches": [2],
+                            "earlier_partial": [1]})
     assert K.check_workflow_args(mutated(workflow_args(), resumed)) == []
     unc = mutated(workflow_args(), lambda a: a["videos"][0].update(batches_dir="//server/share/cache/b"))
     assert K.check_workflow_args(unc) == []
@@ -273,6 +276,17 @@ def test_workflow_typeddicts_match_example():
     (lambda a: a["videos"][0].update(start_batch=0), ["start_batch"]),
     (lambda a: a["videos"][0].update(start_batch=6), ["start_batch 6 > number of batches + 1"]),
     (lambda a: a["videos"][0].update(ledger_exists="no"), ["ledger_exists"]),
+    (lambda a: a["videos"][0].update(todo_batches=[2, 1]), ["todo_batches must be a list of increasing ints"]),
+    (lambda a: a["videos"][0].update(todo_batches=[1, 1]), ["todo_batches must be a list of increasing ints"]),
+    (lambda a: a["videos"][0].update(todo_batches=[0, 1]), ["todo_batches must be a list of increasing ints"]),
+    (lambda a: a["videos"][0].update(todo_batches="1,2"), ["todo_batches must be a list of increasing ints"]),
+    (lambda a: a["videos"][0].update(todo_batches=[1, 5]), ["todo_batches has batch 5 > number of batches (4)"]),
+    (lambda a: a["videos"][0].update(earlier_partial=[True]), ["earlier_partial must be a list of increasing ints"]),
+    (lambda a: a["videos"][0].update(earlier_partial=[2.0]), ["earlier_partial must be a list of increasing ints"]),
+    (lambda a: a["videos"][0].update(earlier_partial=[2, 3]), ["todo_batches and earlier_partial have batches in common"]),
+    (lambda a: a["videos"][0].update(start_batch=2), ["start_batch 2 is not the first of todo_batches (1)"]),
+    (lambda a: a["videos"][0].pop("todo_batches"), ["missing key 'todo_batches'"]),
+    (lambda a: a["videos"][0].pop("earlier_partial"), ["missing key 'earlier_partial'"]),
     (lambda a: a["videos"][0].update(duration="7:21"), ["duration"]),
     (lambda a: a["videos"][0].update(slug="Prazo Real"), ["slug"]),
     (lambda a: a["videos"].append(copy.deepcopy(a["videos"][0])), ["duplicate slug", "duplicate out_dir"]),

@@ -1630,13 +1630,17 @@ def test_workflow_current_tracks_the_saved_copy(sb, capsys, skill_dir, monkeypat
 
 # --- resume -------------------------------------------------------------------------------------------------
 
+# a finished batch report: it ends with the analyst's coverage line (agents/video-analysis-analyst.md)
+REPORT = b"# Lote\n\nr\n\nCoverage: full\n"
+
+
 def test_resume_cases(sb, capsys):
     code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], options={"roles": "inline", "max_batches": "2"}))
     assert code == 0
     run_dir = Path(env["run_dir"])
     out = Path(env["workflow_args"]["videos"][0]["out_dir"])
     (out / "ledger.md").write_text("Integrado até o lote: 001 de 003", encoding="utf-8")
-    (out / "reports" / "batch_001.md").write_text("r1", encoding="utf-8")
+    (out / "reports" / "batch_001.md").write_bytes(REPORT)
     (out / "prompts" / "batch_002.md").write_text("p2", encoding="utf-8")
     reset_calls(sb)
     code, env, err = run_cli(capsys, "--resume", "latest")
@@ -1653,7 +1657,7 @@ def test_resume_cases(sb, capsys):
     assert env["workflow_args"]["options"]["curation"] == "batches" and env["estimate"]["agents"] == 5
     assert env["workflow_args"]["roles_mode"] == "inline" and any("roles: agents requested" in w for w in env["warnings"])
     for n in (2, 3):
-        (out / "reports" / f"batch_{n:03d}.md").write_text("r", encoding="utf-8")
+        (out / "reports" / f"batch_{n:03d}.md").write_bytes(REPORT)
     (out / "relatorio.md").write_text("final", encoding="utf-8")
     code, env, _ = run_cli(capsys, "--resume", as_posix(run_dir), "--max-batches", "0")
     v = env["workflow_args"]["videos"][0]
@@ -1674,6 +1678,55 @@ def test_resume_cases(sb, capsys):
     assert read_json(run_dir / "prepare.json") == env
 
 
+def test_resume_analyses_only_the_batches_without_a_report(sb, capsys):
+    """A batch without a finished report in the middle (here batch 2 of 3) runs again alone: its neighbours, whose
+    reports end with the coverage line, are not redone, and the estimate counts only it, the same count as the
+    Workflow's. A report whose coverage line says partial goes to earlier_partial."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], options={"roles": "inline"}))
+    run_dir = Path(env["run_dir"])
+    assert code == 0 and read_json(run_dir / "run.json")["coverage_line"] is True
+    out = Path(env["workflow_args"]["videos"][0]["out_dir"])
+    assert env["workflow_args"]["videos"][0]["todo_batches"] == [1, 2, 3]
+    (out / "ledger.md").write_text("Integrado até o lote: 000 de 003", encoding="utf-8")
+    (out / "reports" / "batch_001.md").write_bytes(b"r\n\nCoverage: partial (2 images not opened: F0003, F0007)\n")
+    (out / "reports" / "batch_003.md").write_bytes(REPORT)
+    code, env, _ = run_cli(capsys, "--resume", run_dir.name)
+    v = env["workflow_args"]["videos"][0]
+    assert code == 0 and (v["start_batch"], v["todo_batches"], v["earlier_partial"]) == (2, [2], [1]), v
+    assert env["estimate"]["batches"] == 1 and env["estimate"]["agents"] == 2          # A2 + FINAL
+    assert read_json(run_dir / "run.json")["resumes"][-1]["todo_batches"] == [[2]]
+    assert contracts.check_workflow_args(env["workflow_args"]) == []
+    assert f"~{env['estimate']['agents']} agents" in node_validate(sb.tmp, env["workflow_args"])["log"]
+    # a report that does not end with the coverage line was not finished: it runs again, and the log says why
+    (out / "reports" / "batch_003.md").write_bytes(b"r\n\nCoverage: full\n\nP.S.\n")
+    code, env, _ = run_cli(capsys, "--resume", run_dir.name, "--curation", "batches")
+    v = env["workflow_args"]["videos"][0]
+    assert code == 0 and (v["todo_batches"], v["earlier_partial"], env["estimate"]["agents"]) == ([2, 3], [1], 5)
+    assert f"~{env['estimate']['agents']} agents" in node_validate(sb.tmp, env["workflow_args"])["log"]
+    actions = read_json(run_dir / "run.json")["resumes"][-1]["actions"]
+    assert f"{v['slug']}: reports/batch_003.md has no coverage line: analysed again" in actions, actions
+    assert not any("coverage" in w for w in env["videos"][0]["warnings"])
+
+
+def test_resume_of_a_run_made_before_the_coverage_line(sb, capsys):
+    """A run older than the coverage line (its run.json has no "coverage_line"): a report counts when it is not
+    empty, and the resume warns that the coverage of those batches is unknown."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], options={"roles": "inline"}))
+    run_dir = Path(env["run_dir"])
+    rj = read_json(run_dir / "run.json")
+    del rj["coverage_line"]
+    write_json(run_dir / "run.json", rj)
+    out = Path(env["workflow_args"]["videos"][0]["out_dir"])
+    (out / "ledger.md").write_text("Integrado até o lote: 000 de 003", encoding="utf-8")
+    for n, text in ((1, b"r\n"), (2, b""), (3, b"r\n\nCoverage: partial (F0040 ilegivel)\n")):
+        (out / "reports" / f"batch_{n:03d}.md").write_bytes(text)
+    code, env, _ = run_cli(capsys, "--resume", run_dir.name)
+    v = env["workflow_args"]["videos"][0]
+    assert code == 0 and (v["todo_batches"], v["earlier_partial"], env["estimate"]["agents"]) == ([2], [3], 2), v
+    assert [w for w in env["videos"][0]["warnings"] if "coverage" in w] == [runs.coverage_warning([1])]
+    assert "coverage_line" not in read_json(run_dir / "run.json")                     # still a run of before
+
+
 def test_resume_old_run_slug_folder(sb, capsys):
     code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], options={"roles": "inline", "max_batches": "2"}))
     assert code == 0
@@ -1687,7 +1740,7 @@ def test_resume_old_run_slug_folder(sb, capsys):
     del wa["options"]["curation"]
     (run_dir / "run.json").write_text(json.dumps(rj, ensure_ascii=False), encoding="utf-8")
     (old / "ledger.md").write_text("Integrado até o lote: 001 de 003", encoding="utf-8")
-    (old / "reports" / "batch_001.md").write_text("r1", encoding="utf-8")
+    (old / "reports" / "batch_001.md").write_bytes(REPORT)
     code, env, _ = run_cli(capsys, "--resume", "latest")
     assert code == 0
     v = env["workflow_args"]["videos"][0]
@@ -1704,7 +1757,7 @@ def test_resume_combined_report_two_videos(sb, capsys):
         out = Path(v["out_dir"])
         (out / "ledger.md").write_text("L", encoding="utf-8")
         for n in range(1, len(v["batch_images"]) + 1):
-            (out / "reports" / f"batch_{n:03d}.md").write_text("r", encoding="utf-8")
+            (out / "reports" / f"batch_{n:03d}.md").write_bytes(REPORT)
         (out / "relatorio.md").write_text("final", encoding="utf-8")
     code, env, _ = run_cli(capsys, "--resume", "latest")
     assert env["workflow_args"]["combined_exists"] is True and env["estimate"]["agents"] == 1  # only the CROSS slot
@@ -1724,7 +1777,7 @@ def test_resume_legacy_report_md_counts_as_final(sb, capsys):
         out = Path(v["out_dir"])
         (out / "ledger.md").write_text("L", encoding="utf-8")
         for n in range(1, len(v["batch_images"]) + 1):
-            (out / "reports" / f"batch_{n:03d}.md").write_text("r", encoding="utf-8")
+            (out / "reports" / f"batch_{n:03d}.md").write_bytes(REPORT)
         (out / "report.md").write_text("final", encoding="utf-8")
     code, env, _ = run_cli(capsys, "--resume", "latest")
     wa = env["workflow_args"]
@@ -1766,7 +1819,7 @@ def finish_run(env, combined: bool = True) -> Path:
         (out / "ledger.md").write_text(f"Integrado até o lote: {last:03d} de {last:03d}", encoding="utf-8")
         for n in range(1, last + 1):
             (out / "prompts" / f"batch_{n:03d}.md").write_text("p", encoding="utf-8")
-            (out / "reports" / f"batch_{n:03d}.md").write_text("r", encoding="utf-8")
+            (out / "reports" / f"batch_{n:03d}.md").write_bytes(REPORT)
         (out / "relatorio.md").write_text("final", encoding="utf-8")
     return run_dir
 

@@ -13,7 +13,8 @@ same prompts, word for word (the script keeps them mirrored here). The values co
   batch, state (`ok`, `partial`, `failed`), images seen/expected and warnings.
 - Do not show prompts or JSON to the user. At the end, present as in step 7 of `SKILL.md`.
 - The manual loop spends your context, about 1k tokens per batch. Long video: prefer a session with the
-  Workflow tool, or split with `--range`. Above 800 estimated agents, do not run it: split.
+  Workflow tool, or split with `--range`. Above 800 estimated agents, do not run it: split. The estimate
+  counts first attempts only; the reserve of step 1 keeps room for the second ones that matter most.
 
 ## How to call the Agent tool
 
@@ -48,17 +49,34 @@ For each video in `videos`:
 0. **Already done** (`final_exists: true`): no call. Status `skipped`, report
    `{out_dir}/relatorio.md`.
 1. **Counts.** `B` = number of items in `batch_images`. `last` = `B`, or `options.max_batches` if it is
-   smaller and greater than 0 (test mode). `start` = `start_batch` if `ledger_exists`, else 1. `pending` =
-   empty list (analysed batches that no curation has integrated yet). `resumed` = `ledger_exists` and
-   `start` > 1. Counters of consecutive failures of the curator and of the analyst at 0.
+   smaller and greater than 0 (test mode). `todo` = the batches this run analyses: with `ledger_exists`
+   and `todo_batches`, the items of `todo_batches` up to `last` (a resume analyses only the batches
+   without a report); otherwise every batch from `start_batch` (1 without a ledger) to `last`. `start` =
+   the first of `todo`; with `todo` empty, the larger of `start_batch` (1 without a ledger) and `last` + 1.
+   `planned` = `last`. `earlier` = with `ledger_exists`, the items of `earlier_partial` up to `last` that
+   are not in `todo` (batches an earlier run saw only in part): they count as `partial` batches from the
+   start. `pending` = empty list (analysed batches that no curation has integrated yet). `resumed` =
+   `ledger_exists` and `start` > 1. Counters of consecutive failures of the curator and of the analyst
+   at 0.
+   - **Reserve** (the Workflow tool runs at most 1000 agents per run): `owed` = videos of the run without
+     `final_exists`, one less each time a video ends, however it ends. There is **room** while the agents
+     called so far in the run are fewer than 1000 − (2 × `owed` + 2). The INIT, the NEXT and the analysts,
+     first and second attempts, run only with room; the FINAL and the CROSS always run. **Stop for the
+     cap** before batch `n`: warning `agent cap close (1000 per run): stopped before batch {n}, to leave
+     room for the final reports`, `planned` = `n` − 1, and go to step 4.
 2. **Plan.** Without a ledger (`ledger_exists: false`): INIT, which succeeds with `status: "ok"`; otherwise,
    repeat it once with the curator's 2nd-attempt note. Failed both times → video `failed`, warning
-   `plan (INIT) failed twice{reason}`, end of the video. With a good INIT, batch 1 already has a prompt.
-   With a ledger, batch `start` has a prompt if `start_prompt_exists`.
-3. **Batches**, for `n` from `start` to `last`, in series:
+   `plan (INIT) failed twice{reason}`, end of the video. An attempt without room does not run: video
+   `failed`, warning `plan (INIT) not done{reason}: agent cap close (1000 per run)`, end of the video. With
+   a good INIT, batch 1 already has a prompt. With a ledger, batch `start` has a prompt if
+   `start_prompt_exists`.
+3. **Batches**, for each `n` of `todo`, in order and in series. Without room → stop for the cap. If `n`
+   is not the batch right after the previous one of the loop (a resume skipped batches with a report),
+   `resumed` = true.
    1. **Curation**, only if `options.curation` is `batches` and batch `n` has no prompt yet: NEXT `n`, which
       succeeds with `status: "ok"` (2 attempts, like the INIT). Without `curation` or with `plan`, there is
-      no NEXT: the batch without a prompt goes straight to the contingency analyst (text 4).
+      no NEXT: the batch without a prompt goes straight to the contingency analyst (text 4). A NEXT that
+      did not succeed because an attempt had no room → stop for the cap.
       - Succeeded: `pending` goes back to empty, `resumed` = false, curator failures = 0. For each item of
         `coverage` with a `state` other than `complete`, demote the batch (`incomplete` → `partial`,
         `missing` → `failed`) and warn `batch {batch}: report incomplete` or `… report missing`. If
@@ -73,7 +91,10 @@ For each video in `videos`:
       repeated slashes as one, without spaces at the ends and without telling upper from lower case. It
       succeeds if `status` ≠ `failed`, the path is not wrong, `frames_seen` ≥ expected and `frames_missing`
       is empty. Otherwise, second attempt: the same text + note 5, or 5b if the first came with a wrong
-      path. In the second, `frames_seen` already adds up both attempts.
+      path. In the second, `frames_seen` already adds up both attempts. Without room for the first
+      attempt → stop for the cap. Without room for the second: the first is `partial` if it has
+      `status` ≠ `failed`, the right path and `frames_seen` > 0; otherwise stop for the cap (the batch does
+      not count).
       - Succeeded in either → `ok`. Otherwise, the response with the most `frames_seen` among those with
         `status` ≠ `failed`, the right path and `frames_seen` > 0 → `partial`; none → `failed`, with the
         warning `batch {n}: report written to the wrong path ({where})` if any came with a wrong path
@@ -85,16 +106,18 @@ For each video in `videos`:
       - Second batch in a row `failed` → video `failed`, warning
         `analyst failed in 2 batches in a row: video interrupted`, end of the video. A batch that did not
         fail resets the counter.
-4. **Report:** FINAL, which succeeds with `status` ≠ `failed` (2 attempts). Failed both times → video
+4. **Report:** `planned` < 1 → video `failed`, warning `no batch analysed: final report not generated`.
+   Otherwise FINAL, which succeeds with `status` ≠ `failed` (2 attempts). Failed both times → video
    `failed`, warning `final report failed twice{reason}: run /video-analysis resume`. Succeeded →
    keep `report_path` (empty: `{out_dir}/relatorio.md`), `summary` and `answered`. Status of the video:
-   `partial` if there was a `partial` or `failed` batch, if the FINAL came back `partial` or if `last` <
-   `B`; otherwise `ok`.
+   `partial` if there was a `partial` (`earlier` included) or `failed` batch, if the FINAL came back
+   `partial` or if `planned` < `B`; otherwise `ok`.
 
 After all the videos: **CROSS**, if two or more videos have a report and a status other than `failed`
 (`ok`, `partial` or `skipped`) and `combined_exists` is false. It succeeds with `status` ≠ `failed` (2
 attempts): `combined` = `{report_path, answered, summary}` (empty path: `{run_dir}/relatorio.md`); failed
-both times, `combined` = `{error: "synthesis failed twice{reason}"}`.
+both times, `combined` = `{error: "synthesis failed twice{reason}"}`; the Agent call itself ended in an
+error (no response at all), `combined` = `{error: "synthesis failed: <error>"}`.
 
 Warnings: up to 6 per video; with more, the first 4, `+N warnings omitted` and the last one (in an
 interrupted video, the reason). An interrupted video leaves the
@@ -219,17 +242,20 @@ Language: {language}
 Write the final report to {out_dir}/relatorio.md.
 ```
 
-- `{planned}` = `last`; `{LLL}` = `last` with 3 digits.
-- `{partial_coverage}`: ` (partial coverage: say so in the report)` when `last` < `B`.
+- `{planned}` = `planned`; `{LLL}` = `planned` with 3 digits.
+- `{partial_coverage}`: ` (partial coverage: say so in the report)` when `planned` < `B`.
 - `{not_integrated}`: each batch in `pending` as `{PPP} ({state})`, with state `ok`, `partial` or
   `failed`, separated by `, `; or `none`.
 - `{partial_batches}` and `{failed_batches}`: the numbers of the `partial` and `failed` batches, without
-  zeros, separated by `, `; or `none`.
-- `{images_seen}`, with `{seen}` and `{expected}` added up in this run, `{SSS}` = `start` and `{RRR}` =
-  `start` − 1, both with 3 digits:
-  - `start` = 1: `Images seen: {seen} of {expected}`
-  - 1 < `start` ≤ `last`: `Images seen: {seen} of {expected} in batches {SSS}–{LLL} of this run; batches 001–{RRR}: previous run (see the ledger)`
-  - `start` > `last` (only the FINAL): `Images seen: no new batch in this run; batches 001–{LLL}: previous run (see the ledger)`
+  zeros, in increasing order, separated by `, `; or `none`. A batch of `earlier` goes in as
+  `{n} (previous run)`.
+- `{images_seen}`, with `{seen}` and `{expected}` added up in this run. `{ran}` = the batches of `todo` up
+  to `planned`; `{before}` = the other batches from 1 to `planned` (analysed by an earlier run). Both are
+  written with 3 digits, consecutive batches joined as `{first}–{last}`, separated by `, ` (e.g.
+  `001–003, 005`):
+  - `{before}` empty: `Images seen: {seen} of {expected}`
+  - `{ran}` not empty: `Images seen: {seen} of {expected} in batches {ran} of this run; batches {before}: previous run (see the ledger)`
+  - `{ran}` empty (only the FINAL): `Images seen: no new batch in this run; batches {before}: previous run (see the ledger)`
 
 ### 7. CROSS
 

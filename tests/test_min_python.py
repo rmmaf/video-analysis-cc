@@ -81,7 +81,7 @@ FROZEN = {
                    "schema"),
     "WorkflowOptions": ("max_batches max_parallel_videos analyst_effort curator_effort curation", "curation"),
     "WorkflowVideo": ("slug title duration n_frames batches_dir out_dir batch_images start_batch ledger_exists "
-                      "start_prompt_exists final_exists",
+                      "start_prompt_exists final_exists todo_batches earlier_partial",
                       ""),
     "WorkflowArgs": ("schema_version run_id run_dir objective_path roles_dir roles_mode language options "
                      "combined_exists videos",

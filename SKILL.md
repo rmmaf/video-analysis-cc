@@ -81,7 +81,9 @@ still work, as do `num_falantes`, `modelo_whisper` and `idioma_audio`: map them 
   batch report, only if the user names it. To go deeper into a segment, start a new run with `--range`.
 - Invoking this skill **is** the explicit request for a Workflow with many agents: 1 per batch plus 2 per
   video (with `--curation batches`, 2 per batch plus 1), plus 1 with two or more videos. Do not merge or
-  skip batches to fit a 10-agent guideline.
+  skip batches to fit a 10-agent guideline. The count is of first attempts only; second attempts come on
+  top, and the Workflow stops a video early (`agent cap close`) to keep room for the final reports under
+  its cap of 1000.
 
 ## Flow
 
@@ -288,8 +290,9 @@ python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --resume <run_id> --role
 Replace `inline` with the mode from step 2 and add `--max-batches N` and `--curation plan|batches` only if
 the user asked for each one; without `--curation`, the run's curation applies (a run older than the
 option comes back with `batches`). The videos, the objective, the language and the range stay the run's:
-for others, a new analysis, which reuses the cache. Then, steps 5 to 7. The Workflow restarts at the 1st batch without a
-report; a video with a finished `relatorio.md` is left out.
+for others, a new analysis, which reuses the cache. Then, steps 5 to 7. The Workflow analyses only the
+batches without a finished report (one that ends with the analyst's coverage line) and redoes nothing
+finished; a video with a finished `relatorio.md` is left out.
 
 ## Setup
 

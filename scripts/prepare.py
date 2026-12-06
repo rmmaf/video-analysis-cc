@@ -1280,7 +1280,7 @@ def run_prepare(ctx: Ctx, args) -> int:
         n_frames = int(b.get("n_frames") or sum(images))
         remaining = min(len(images), wopts["max_batches"]) if wopts["max_batches"] else len(images)
         state = {"start_batch": 1, "ledger_exists": False, "start_prompt_exists": False, "final_exists": False,
-                 "remaining": remaining}
+                 "remaining": remaining, "todo_batches": list(range(1, remaining + 1)), "earlier_partial": []}
         states.append(state)
         videos_out.append({**video_entry(it["vid"], it["slug"], it["title"], res, it["warn"]),
                            "webcam_timeline": webcam_view(it["webcam"]), "transcript": transcript.view(it["transcript"])})
@@ -1332,6 +1332,9 @@ def run_prepare(ctx: Ctx, args) -> int:
         "overrides": overrides, "params": params,
         "versions": {"algo": va.ALGO_VERSION, "vtt": va.VTT_VERSION, "render": va.RENDER_VERSION,
                      "transcript": va.TRANSCRIBE_VERSION},
+        # the analysts of this run end each report with a coverage line: a resume counts a report only with it
+        # (an older run, without this key, counts every non-empty report: runs.plan_video)
+        "coverage_line": True,
         "videos": [{"vid": v["_it"]["vid"], "slug": v["slug"], "title": v["title"],
                     "video_path": as_posix(v["_it"]["video"]), "vtt_path": as_posix(v["_it"]["vtt"]),
                     "video_key": v["_it"]["video_key"], "out_dir": as_posix(v["out_dir"]),
@@ -1577,7 +1580,10 @@ def run_resume(ctx: Ctx, args) -> int:
         raise Fail("video_failed", "could not resume: " + "; ".join(f"{e['slug']}: {e['detail']}" for e in errors),
                    errors=errors)
 
-    # the state each video will have, and the moves that give it (plan_video): made only after the checks below
+    # the state each video will have, and the moves that give it (plan_video): made only after the checks below.
+    # Only the batches without a report run again (todo_batches); a run made before the coverage line counts
+    # its reports by their existence
+    legacy = not rj.get("coverage_line")
     states, videos_out, wvideos = [], [], []
     for i, (v, ov) in enumerate(zip(vids, old["videos"])):
         res = results[i]
@@ -1588,14 +1594,16 @@ def run_resume(ctx: Ctx, args) -> int:
         if images != list(ov["batch_images"]):
             warn.append("the rebuilt batches differ from the original run's: old reports may not match")
         out_dir = run_dir / Path(ov["out_dir"]).name  # recomputed: still valid if the central folder was moved
-        st = runs.plan_video(out_dir, len(images), wopts["max_batches"], stamp)
+        st = runs.plan_video(out_dir, len(images), wopts["max_batches"], stamp, legacy)
+        if st["unknown_coverage"] and not st["final_exists"]:
+            warn.append(runs.coverage_warning(st["unknown_coverage"]))
         states.append(st)
         videos_out.append(video_entry(v.get("vid") or f"v{i + 1}", v["slug"], v["title"], res, warn))
         wvideos.append({"slug": ov["slug"], "title": ov["title"], "n_frames": n_frames, "batch_images": images,
                         "duration_s": _hms_seconds(ov["duration"]),
                         "batches_dir": (res.get("dirs") or {}).get("batches") or ov["batches_dir"],
-                        "out_dir": out_dir, **{k: st[k] for k in ("start_batch", "ledger_exists",
-                                                                  "start_prompt_exists", "final_exists")}})
+                        "out_dir": out_dir, **{k: st[k] for k in ("start_batch", "ledger_exists", "start_prompt_exists",
+                                                                  "final_exists", "todo_batches", "earlier_partial")}})
     combined_exists, combined_actions, combined_moves = runs.plan_combined(run_dir, states)
     roles_mode, env_info = roles_and_env(ctx, requested)
     agents = runs.estimate_agents(states, wopts["curation"])
@@ -1633,7 +1641,8 @@ def run_resume(ctx: Ctx, args) -> int:
     rj["workflow_args"] = wargs
     rj["options"] = {**stored, **wopts, "roles_mode_requested": requested, "roles_mode": roles_mode}
     rj.setdefault("resumes", []).append({"at": cache.iso_now(), "argv": sys.argv[1:], "actions": actions,
-                                         "start_batches": [s["start_batch"] for s in states]})
+                                         "start_batches": [s["start_batch"] for s in states],
+                                         "todo_batches": [s["todo_batches"] for s in states]})
     write_json(run_dir / "run.json", cache.plain(rj))
     ctx.log(f"resume ready: {n_batches} batch(es) to analyse, ~{agents} agent(s), roles {roles_mode}")
     env = envelope(ctx, True, videos=videos_out, estimate=estimate, env=env_info, workflow_args=wargs)

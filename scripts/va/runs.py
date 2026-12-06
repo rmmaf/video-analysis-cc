@@ -13,7 +13,10 @@ contract items 1-4; design-agentic DL-2, DL-5, DL-6, DL-11, DL-12).
   timeline prepare.py makes with DeepFace: va/webcam.py).
 - ``new_run``: ``runs/<YYYYMMDD-HHMMSS>-<slug24>`` (``-2``... on a collision in the same second).
 - ``resume_video``: DL-11. No ledger -> prompts/ and reports/ go to ``_descartado/<stamp>/`` and the
-  video starts at batch 1; ``relatorio.md`` becomes ``relatorio.anterior.md`` when work remains. The
+  video starts at batch 1; with one, only the batches without a report are analysed again
+  (``todo_batches``; a report ends with the analyst's coverage line, ``report_coverage``, which also
+  gives the batches an earlier run saw only in part, ``earlier_partial``);
+  ``relatorio.md`` becomes ``relatorio.anterior.md`` when work remains. The
   final report is never ``report.md`` (Claude Code blocks subagents from writing report.md, summary.md
   and findings.md); a legacy ``report.md`` of an older run still counts as the final (``_settle_final``).
   ``plan_video`` and ``plan_combined`` give the same state without touching anything, with the moves that
@@ -54,7 +57,7 @@ __all__ = [
     "FINAL_MD", "LEGACY_FINAL_MD", "OPTION_KEYS", "OPTION_NAMES", "REQUEST_MD", "RunError", "build_workflow_args",
     "consume_request", "copy_roles", "estimate_agents", "find_run", "new_run", "normalize_options",
     "objective_markdown", "objective_options", "parse_range", "parse_request", "read_request", "resume_combined",
-    "resume_video", "plan_combined", "plan_video", "apply_moves",
+    "resume_video", "plan_combined", "plan_video", "apply_moves", "report_coverage", "coverage_warning",
     "run_slug",
     "scaffold_video",
     "REQUEST_MAX_AGE_DAYS", "check_run_names", "in_requests", "is_generated_request", "is_run_id", "load_request",
@@ -859,41 +862,101 @@ def apply_moves(moves: list[tuple[Path, Path]]) -> None:
         _move(src, dst)
 
 
-def plan_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str) -> dict:
+# The last non-empty line of a batch report (agents/video-analysis-analyst.md): "Coverage: full" or
+# "Coverage: partial (<reason>)", in English whatever the language of the report. Case and the Markdown
+# marks a model may put around it (**, _, `, a bullet) do not matter.
+_COVERAGE_RE = re.compile(r"coverage\s*:\s*(full|partial)(?:\s*\(.*\))?\s*\.?", re.I | re.S)
+
+
+def report_coverage(path: str | os.PathLike) -> str | None:
+    """What a batch report says of its coverage: ``"full"`` or ``"partial"`` (its coverage line), ``""``
+    (a report without that line) or None (no report: missing, empty or unreadable)."""
+    try:
+        text = Path(path).read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return None
+    lines = [line for line in text.splitlines() if line.strip()]   # "\r\n" as well
+    if not lines:
+        return None
+    m = _COVERAGE_RE.fullmatch(re.sub(r"[*_`]", "", lines[-1]).strip().lstrip(">-+ \t"))
+    return m.group(1).lower() if m else ""
+
+
+def _spans(batches: list[int]) -> str:
+    """[1, 2, 3, 5] -> "1-3, 5"."""
+    out: list[list[int]] = []
+    for n in batches:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
+def coverage_warning(batches: list[int]) -> str:
+    """The warning of a resume whose earlier reports have no coverage line (a run made before it)."""
+    return (f"coverage of batches {_spans(batches)} unknown: their reports were written before the coverage line "
+            "existed, so whether they saw every image is not known")
+
+
+def plan_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str,
+               legacy: bool = False) -> dict:
     """``resume_video`` without touching anything: the state the video will have once the moves under
     ``"moves"`` (``[(src, dst)]``, for ``apply_moves``) are made and its folder is scaffolded, which the
-    caller does only after its own checks passed."""
+    caller does only after its own checks passed.
+
+    With a ledger, a batch has a report when ``reports/batch_NNN.md`` is not empty and ends with the
+    analyst's coverage line (``report_coverage``); in a run made before that line (``legacy``: run.json
+    without ``coverage_line``), when it is not empty. ``todo_batches`` lists the others, up to ``last``: the
+    batches the Workflow analyses, and only those. ``earlier_partial`` lists the batches whose report says
+    ``Coverage: partial``; ``unknown_coverage``, those of a legacy run without the line."""
     out = Path(out_dir)
     last = min(n_batches, max_batches) if max_batches else n_batches
     actions: list[str] = []
     ledger = (out / "ledger.md").is_file()
+    todo: list[int] = []
+    partial: list[int] = []
+    unknown: list[int] = []
     if not ledger:
         moves = _discard(out, stamp)
         actions += [f"no ledger: moved to {as_posix(dst)}" for _, dst in moves]
-        start = 1
+        todo = list(range(1, last + 1))
     else:
         moves = []
-        start = next((n for n in range(1, last + 1) if not (out / "reports" / f"batch_{n:03d}.md").is_file()), last + 1)
-    remains = start <= last
+        for n in range(1, last + 1):
+            coverage = report_coverage(out / "reports" / f"batch_{n:03d}.md")
+            if coverage == "partial":
+                partial.append(n)
+            elif coverage == "" and legacy:
+                unknown.append(n)
+            elif coverage != "full":
+                todo.append(n)
+                if coverage == "":
+                    actions.append(f"reports/batch_{n:03d}.md has no coverage line: analysed again")
+    start = todo[0] if todo else last + 1
+    remains = bool(todo)
     final_exists, settled, final_moves = _settle_final(out, remains)
     actions += settled
     # without a ledger, a prompts/ with files goes to _descartado/: no prompt is left
     prompt = remains and ledger and (out / "prompts" / f"batch_{start:03d}.md").is_file()
     return {"start_batch": start, "last": last, "ledger_exists": ledger, "start_prompt_exists": bool(prompt),
-            "final_exists": final_exists, "remaining": 0 if final_exists else max(0, last - start + 1),
+            "final_exists": final_exists, "remaining": 0 if final_exists else len(todo),
+            "todo_batches": todo, "earlier_partial": partial, "unknown_coverage": unknown,
             "actions": actions, "moves": moves + final_moves}
 
 
-def resume_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str) -> dict:
+def resume_video(out_dir: str | os.PathLike, n_batches: int, max_batches: int | None, stamp: str,
+                 legacy: bool = False) -> dict:
     """Resume state of one video (DL-11), applying the file moves it implies (``plan_video``, then
     ``apply_moves`` and ``scaffold_video``).
 
     Returns ``{"start_batch", "last", "ledger_exists", "start_prompt_exists", "final_exists",
-    "remaining", "actions"}``: ``start_batch`` is the first batch up to ``last`` without
-    ``reports/batch_NNN.md`` (``last + 1`` when none is missing); ``final_exists`` only when
+    "remaining", "todo_batches", "earlier_partial", "unknown_coverage", "actions"}``: ``todo_batches`` are
+    the batches up to ``last`` without a report (``plan_video``), ``start_batch`` the first of them
+    (``last + 1`` when none is missing) and ``remaining`` how many; ``final_exists`` only when
     ``relatorio.md`` (or a legacy ``report.md``, renamed to it) exists and no batch remains.
     """
-    st = plan_video(out_dir, n_batches, max_batches, stamp)
+    st = plan_video(out_dir, n_batches, max_batches, stamp, legacy)
     apply_moves(st.pop("moves"))
     scaffold_video(out_dir)
     return st
@@ -915,10 +978,10 @@ def resume_combined(run_dir: str | os.PathLike, states: list[dict]) -> tuple[boo
 
 
 def estimate_agents(states: list[dict], curation: str = WORKFLOW_DEFAULTS["curation"]) -> int:
-    """DL-12: Σ(R + 2) over the videos that will run (R = batches left to analyse: INIT, analysts,
-    FINAL; R + 1 on resume, when the ledger exists and there is no INIT), or Σ(2·R + 1) with curation
-    "batches" (a NEXT before each batch but the first), plus 1 for the CROSS when the run has more than
-    one video. Same count as the Workflow's guard."""
+    """DL-12: Σ(R + 2) over the videos that will run (R = batches left to analyse, ``todo_batches``: INIT,
+    analysts, FINAL; R + 1 on resume, when the ledger exists and there is no INIT), or Σ(2·R + 1) with
+    curation "batches" (a NEXT before each batch but the first), plus 1 for the CROSS when the run has more
+    than one video. First attempts only. Same count as the Workflow's guard."""
     def per(s: dict) -> int:
         r = int(s.get("remaining") or 0)
         return 2 * r + 1 if curation == "batches" else r + (1 if s.get("ledger_exists") else 2)
@@ -933,8 +996,15 @@ def build_workflow_args(*, run_id: str, run_dir: str | os.PathLike, roles_dir: s
     """workflow_args v1 (plan, unified contract item 1); every path absolute with "/".
 
     ``videos`` items: slug, title, duration_s, n_frames, batches_dir, out_dir, batch_images and
-    the resume fields (start_batch, ledger_exists, start_prompt_exists, final_exists).
+    the resume fields (start_batch, ledger_exists, start_prompt_exists, final_exists, todo_batches,
+    earlier_partial; without todo_batches, from start_batch to the last batch of the run).
     """
+    def todo(v: dict) -> list[int]:
+        if "todo_batches" in v:
+            return [int(n) for n in v["todo_batches"]]
+        n, mb = len(v["batch_images"]), options.get("max_batches")
+        return [] if v.get("final_exists") else list(range(int(v.get("start_batch", 1)), (min(n, mb) if mb else n) + 1))
+
     run_dir = as_posix(os.path.abspath(run_dir))
     return {
         "schema_version": SCHEMA_VERSION,
@@ -960,5 +1030,7 @@ def build_workflow_args(*, run_id: str, run_dir: str | os.PathLike, roles_dir: s
             "ledger_exists": bool(v.get("ledger_exists", False)),
             "start_prompt_exists": bool(v.get("start_prompt_exists", False)),
             "final_exists": bool(v.get("final_exists", False)),
+            "todo_batches": todo(v),
+            "earlier_partial": [int(n) for n in v.get("earlier_partial", [])],
         } for v in videos],
     }

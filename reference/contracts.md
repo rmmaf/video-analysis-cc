@@ -274,7 +274,9 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 
 - `estimate.agents` = Σ per video (batches to analyse + 2, or + 1 on a resume with a ledger, which has
   no INIT; with `curation: batches`, 2 × batches + 1; a video already finished, with `final_exists`,
-  counts 0) + 1 if there is more than one video (the CROSS, counted even with `combined_exists`).
+  counts 0) + 1 if there is more than one video (the CROSS, counted even with `combined_exists`). On a
+  resume, the batches to analyse are those of `todo_batches`. First attempts only: an agent that falls
+  short gets a second one, outside the count (the Workflow keeps room for the final reports, section 6).
 - With `--estimate`, the envelope is the same, with `"mode": "estimate"`: ffprobe only, so `estimate.seconds`
   is the estimate of the extraction and the batch fields may come null with a cold cache.
 - With `--speaker-shots [v1,v3]` (the form's `Não sei`, step 4 of `SKILL.md`), `"mode": "speaker_shots"`: like
@@ -309,7 +311,9 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
     "start_batch": 1,
     "ledger_exists": false,
     "start_prompt_exists": false,
-    "final_exists": false
+    "final_exists": false,
+    "todo_batches": [1, 2],
+    "earlier_partial": []
   }]
 }
 ```
@@ -331,16 +335,20 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 | `videos[].batches_dir` | the cache's `batches-<h8>` folder (read-only for the agents) |
 | `videos[].out_dir` | `<run_dir>/v<N>`, with `v<N>` = the video's `vid` in the `prepare.py` JSON, numbered in the order of the inputs (folder and wildcard by name; without the ones skipped by `--skip-missing`). A video that fails in the prepare (exit code 4) gets no folder and does not renumber the others: the run may have `v1` and `v3`, or only `v2`. Old runs: `<run_dir>/<slug>`. The name does not repeat the run's slug: with `<run_id>/<slug>`, the analyst would join the two and write outside |
 | `videos[].batch_images` | images to open in each batch; a revisit within the same batch does not count. The length of the list is the total number of batches |
-| `videos[].start_batch` | first batch, up to the last of this run, without `reports/batch_NNN.md` |
+| `videos[].start_batch` | first batch, up to the last of this run, without a report: the first of `todo_batches` (last + 1 when none is left) |
 | `videos[].ledger_exists` | `ledger.md` exists |
 | `videos[].start_prompt_exists` | `prompts/batch_{start}.md` exists |
 | `videos[].final_exists` | `relatorio.md` exists and no batch is left: the video is skipped (`skipped`) |
+| `videos[].todo_batches` | the batches this run analyses, in increasing order, and only those: all of them up to the last of this run, or, on a resume with a ledger, those without a report (**Resume**, below) |
+| `videos[].earlier_partial` | batches an earlier run saw only in part: their report ends with `Coverage: partial (…)`. The Workflow counts them as `partial`, lists them to the FINAL and ends the video `partial` |
 
 **Validation in the Workflow.** Required: `schema_version: 1`, `run_id`, `run_dir`, `objective_path`,
 `roles_dir`, `language` and, per video, `slug` (no repeats), `title`, `batches_dir`, `out_dir` and
 `batch_images` (non-empty list of positive integers). Optional, if present, with the right type:
 `roles_mode`, `combined_exists`, `options.*`, `start_batch`, `ledger_exists`, `start_prompt_exists`,
-`final_exists`. The script replaces `\` with `/` in the paths and caps `max_parallel_videos` at 6. If the
+`final_exists`, `todo_batches` and `earlier_partial` (lists of increasing positive integers; without
+`todo_batches`, a video with a ledger runs from `start_batch` to its last batch). The script replaces `\`
+with `/` in the paths and caps `max_parallel_videos` at 6. If the
 validation fails: `invalid workflow_args (<fields>): run prepare.py and pass workflow_args as a JSON object,
 without editing`; the old names `cache_dir` and `batch_frames` are pointed out in the message.
 
@@ -410,7 +418,18 @@ and their values, the cache (rebuilt when it is missing), the size (`run_too_lar
 `workflow_args` it builds. Only then does it change the run folder, as below; a refused resume leaves
 every file of the folder as it was, so a later resume finds the run as before.
 
-- without `ledger.md`: `prompts/` and `reports/` go to `_descartado/`, and `start_batch` = 1;
+Nothing finished is redone: with `ledger.md`, `todo_batches` lists only the batches, up to the last of
+this run, without a report, and the Workflow analyses those alone. A batch has a report when
+`reports/batch_NNN.md` is not empty and its last non-empty line is the analyst's coverage line,
+`Coverage: full` or `Coverage: partial (<reason>)` (in English whatever the language of the reports; case and
+Markdown marks around it do not matter); with `partial`, the batch goes to `earlier_partial`. A report
+without that line was not finished and runs again (the run's log says so). A run made before the line
+existed (its `run.json` has no `"coverage_line": true`) counts every non-empty report, and the resume warns
+in the video's `warnings`: `coverage of batches 1-3, 5 unknown: …`. `run.json` keeps each resume's
+`todo_batches` in `resumes`.
+
+- without `ledger.md`: `prompts/` and `reports/` go to `_descartado/`, `start_batch` = 1 and
+  `todo_batches` = every batch of the run;
 - with `relatorio.md` and pending work: it becomes `relatorio.anterior.md`; the same holds for the
   combined `relatorio.md` when some video is going to run;
 - `report.md` from a run older than the renaming counts as the final report (in the video and in the
@@ -428,7 +447,10 @@ every file of the folder as it was, so a later resume finds the run as before.
 | yes | k | no | `batches`: NEXT k ("check Integrado até"), then analyst k; `plan`: the contingency analyst k |
 | yes | last + 1 | — | only the FINAL |
 
-`final_exists: true` skips the video.
+After batch k, the Workflow goes to the next batch of `todo_batches`, skipping those with a report. With
+`batches`, the NEXT of a batch that comes after skipped ones is told to check `Integrado até` against the
+reports up to the batch before it, and integrates the redone batch in the place of its gap (curator role,
+MODE NEXT); with `plan`, each one is a contingency analyst. `final_exists: true` skips the video.
 
 ## 5. Schemas of the agents' returns
 
@@ -503,17 +525,25 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
 }
 ```
 
-- `videos[].status`: `ok` · `partial` (a partial or failed batch, FINAL `partial`, or test mode with
-  `planned` < `total`) · `failed` (video interrupted; the files stay for `resume`) · `skipped`
-  (already finished).
-- `batches`: `ok` is a count; `partial` and `failed` are lists of batches; `from` is the starting batch
-  (> 1 on a resume; greater than `planned` when only the FINAL was missing); `planned` is the last batch of
-  this run (smaller only if the token budget ran out). `batches` is `null` for a video not run. `frames`:
+- `videos[].status`: `ok` · `partial` (a partial or failed batch, also one of `earlier_partial`, FINAL
+  `partial`, or test mode with `planned` < `total`) · `failed` (video interrupted; the files stay for
+  `resume`) · `skipped` (already finished).
+- `batches`: `ok` is a count; `partial` and `failed` are lists of batches, in increasing order (`partial`
+  includes the `earlier_partial` of a resume); `from` is the starting batch (> 1 on a resume; greater than
+  `planned` when only the FINAL was missing); `planned` is the last batch of this run (smaller only if the
+  token budget ran out or the agent cap came close). `batches` is `null` for a video not run. `frames`:
   images seen/expected in this run (`null` without a new batch or in `skipped`). `warnings`: up to 6; with
   more, the first 4, `+N warnings omitted` and the last one (in a `failed` video, the reason for the
   interruption).
 - `combined`: `null` (one video, fewer than 2 reports, or a combined report that already exists),
-  `{report_path, answered, summary}`, or `{error: "synthesis failed twice (reason)"}`.
+  `{report_path, answered, summary}`, `{error: "synthesis failed twice (reason)"}`, or
+  `{error: "synthesis failed: <error>"}` when the agent call itself failed.
+- Agent cap: the Workflow tool runs at most 1000 agents per run, and the estimate counts first attempts
+  only. So the INIT, the NEXT and the analysts, second attempts included, run only while the run has made
+  fewer than 1000 − (2 × videos still without their final report + 2) calls: past that, a video stops before its
+  next batch, with the warning `agent cap close (1000 per run): stopped before batch N, to leave room for
+  the final reports` (`partial` coverage), and its FINAL and the CROSS still run. `/video-analysis resume`
+  continues from there.
 - `agents`: agent calls made in this run. The return does not count tokens: the Workflow's
   `budget.spent()` adds up the whole session, not the run (in a 5-agent run, it came to 2.77 M).
 
