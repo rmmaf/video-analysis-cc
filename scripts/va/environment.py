@@ -56,7 +56,6 @@ from .common import as_posix, atomic_write_bytes, is_appledouble, path_id
 
 __all__ = [
     "CLAUDE_CONFIG_ENV", "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError",
-    "AmbienteError",
     "agents_status", "claude_home", "deepface_env_dir", "deepface_python", "deepface_status", "install_agents",
     "install_deepface", "install_workflow", "merge_permissions",
     "module_status", "permissions_status", "python_status", "role_files", "runtime_problems",
@@ -84,9 +83,6 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 class SetupError(RuntimeError):
     """A setup action could not be done safely (nothing was written)."""
-
-
-AmbienteError = SetupError  # the name of before the rename, kept for scripts that import it
 
 
 # --- homes ----------------------------------------------------------------------------------------
@@ -372,7 +368,7 @@ def workspace_status(home: str | os.PathLike, create: bool = True, chome: str | 
                 (home / sub).mkdir(parents=True, exist_ok=True)
         if not home.is_dir():
             return {"id": "central-folder", "ok": False, "detail": f"{as_posix(home)} does not exist (it is created on first use)"}
-        probe = home / WORKSPACE_DIRS["tmp"] / f".escrita-{os.getpid()}"
+        probe = home / WORKSPACE_DIRS["tmp"] / f".write-test-{os.getpid()}"
         probe.parent.mkdir(parents=True, exist_ok=True)
         probe.write_bytes(b"ok")
         probe.unlink()
@@ -1182,12 +1178,12 @@ def transcription_status(env_dir: str | os.PathLike | None = None, python: str |
                          timeout: float = 90.0, gpu: dict | None | bool = False) -> dict:
     """The transcription environment, in about a second and offline. ``ok``: its Python runs and has whisperx
     in the version the setup installs, the modules it needs and NLTK's punkt; ``ready``: also the default
-    Whisper model and the Portuguese alignment model in the Hugging Face cache (the setup downloads them, so
-    the first analysis does not). ``state``: ok, absent, unsupported (an Intel Mac) or broken (``problem``:
-    python, modules, version or punkt). ``device`` (cuda or cpu), ``default_model`` (large-v3 on a GPU with
-    enough memory, large-v3-turbo otherwise), ``token`` (a Hugging Face token is saved: needed to separate
-    the speakers) and ``models`` (repo -> in the cache). ``python`` replaces the environment's (tests);
-    ``gpu`` replaces nvidia-smi's answer (tests)."""
+    Whisper model and the alignment models of TRANSCRIBE_DEFAULTS["align_models"] (today Portuguese's) in the
+    Hugging Face cache (the setup downloads them, so the first analysis does not). ``state``: ok, absent,
+    unsupported (an Intel Mac) or broken (``problem``: python, modules, version or punkt). ``device`` (cuda or
+    cpu), ``default_model`` (large-v3 on a GPU with enough memory, large-v3-turbo otherwise), ``token`` (a
+    Hugging Face token is saved: needed to separate the speakers) and ``models`` (repo -> in the cache).
+    ``python`` replaces the environment's (tests); ``gpu`` replaces nvidia-smi's answer (tests)."""
     d = whisperx_env_dir(env_dir)
     py = Path(python) if python is not None else whisperx_python(d)
     expected = TRANSCRIBE_DEFAULTS["whisperx_version"]
@@ -1303,12 +1299,11 @@ def _fetch(url: str, opener=None, attempts: int = 6, pause_s: float = 2.0, timeo
 
 def prepare_punkt(nltk_data: str | os.PathLike, languages: list[str] | None = None, opener=None,
                   force: bool = False) -> str:
-    """NLTK's punkt_tab in ``<nltk_data>/tokenizers/punkt_tab``, whole for each language (the notebook's
-    preparar_punkt). NLTK's own downloader refuses to run behind some proxies, so the package comes straight
-    from NLTK's repository, at the commit of TRANSCRIBE_DEFAULTS["punkt_url"], and nothing is written before its
-    SHA-256 is the expected one. The rule is the languages being whole, not the folder existing: an extraction
-    cut short stops in alphabetical order. Published by a rename, so the folder is never half there. Returns
-    what it did; raises SetupError."""
+    """NLTK's punkt_tab in ``<nltk_data>/tokenizers/punkt_tab``, whole for each language. NLTK's own downloader
+    refuses to run behind some proxies, so the package comes straight from NLTK's repository, at the commit of
+    TRANSCRIBE_DEFAULTS["punkt_url"], and nothing is written before its SHA-256 is the expected one. The rule
+    is the languages being whole, not the folder existing: an extraction cut short stops in alphabetical order.
+    Published by a rename, so the folder is never half there. Returns what it did; raises SetupError."""
     import io
     import zipfile
     tokenizers = Path(nltk_data) / "tokenizers"

@@ -117,7 +117,7 @@ below are in `TRANSCRIBE_DEFAULTS` (`scripts/va/__init__.py`).
 
 | option | when to use | what it costs |
 |---|---|---|
-| `num_speakers` | always worth giving, and the skill asks for it: it guides pyannote when it splits the voices. `3` when you know it; `2-4` or `4+` when you only know roughly; `1` for a lecture or a monologue (pyannote does not run, and every cue is `SPEAKER_00`); `auto` when nobody knows. The numbers go from 1 to 20: for more people than that, give a minimum (`20+`, or `5+` when only some of them speak). The form's `Não sei` gives a range instead: an agent counts the people in 12 screenshots of the video ([`speaker-count.md`](speaker-count.md)): the ones seen speaking are the minimum, the ones in the meeting the maximum (with more than 20 in the meeting, only the minimum: `4+`) | on a transcribed video, another count redoes only the speakers, not the speech: on a CPU, about the length of the video (40% of the whole) |
+| `num_speakers` | always worth giving, and the skill asks for it: it guides pyannote when it splits the voices. `3` when you know it; `2-4` or `4+` when you only know roughly; `1` for a lecture or a monologue (pyannote does not run, and every cue is `SPEAKER_00`); `auto` when nobody knows. The numbers go from 1 to 20: for more people than that, give a minimum (`20+`, or `5+` when only some of them speak). The form's `Not sure` gives a range instead: an agent counts the people in 12 screenshots of the video ([`speaker-count.md`](speaker-count.md)): the ones seen speaking are the minimum, the ones in the meeting the maximum (with more than 20 in the meeting, only the minimum: `4+`) | on a transcribed video, another count redoes only the speakers, not the speech: on a CPU, about the length of the video (40% of the whole) |
 | `whisper_model` | `large-v3` on a CPU when `large-v3-turbo` gets names or technical terms wrong; `medium` or `small` for a quicker, rougher pass; `large-v3-turbo` on an NVIDIA GPU that runs out of memory | another model transcribes the video again; on a CPU, `large-v3` takes two to three times as long as `large-v3-turbo` |
 | `audio_language` | the language came out wrong (a warning says when the detection was not confident), or the video mixes languages and one of them should prevail | transcribes the video again |
 
@@ -143,25 +143,25 @@ How a video is transcribed:
    model, the subtitles come out without speakers, with a warning.
 6. **Cues.** A new cue at each sentence, at each change of speaker, at a pause of 0.8 s or more, and before
    going past 8 s or 160 characters: short cues, which the subtitle parser does not need to repair. A
-   word whose speaker was not found is labelled `FALANTE_?`.
+   word whose speaker was not found is labelled `SPEAKER_?`.
 
 The `.vtt` follows the WhisperX style the parser already reads, with the language in its header and a
 `NOTE` that says how it was made (the skill reads the last line of the `NOTE` back):
 
 ```text
 WEBVTT
-Language: pt
+Language: en
 
 NOTE
-Legenda gerada automaticamente pela skill video-analysis (WhisperX 3.8.6, large-v3-turbo, idioma pt, falantes: 3). Se você editar este arquivo, a skill não o substitui mais.
-video-analysis: {"asr":"…","content_sha1":"…","diar":"…","diarized":true,"language":"pt","mode":"pyannote","model":"large-v3-turbo",…}
+Subtitles generated automatically by the video-analysis skill (WhisperX 3.8.6, large-v3-turbo, language en, 3 speakers (requested: 3)). If you edit this file, the skill no longer replaces it.
+video-analysis: {"asr":"…","content_sha1":"…","diar":"…","diarized":true,"language":"en","mode":"pyannote","model":"large-v3-turbo",…}
 
 00:00:01.020 --> 00:00:04.310
-SPEAKER_00: Bom dia, vamos começar pela pauta de hoje.
+SPEAKER_00: Good morning, let's start with today's agenda.
 ```
 
 In the text of a cue, `&`, `<` and `>` are written as `&amp;`, `&lt;` and `&gt;`, as WebVTT asks, and the
-parser turns them back: a sentence such as "a nota < 5 ou a nota > 9" reaches the batches whole, instead of
+parser turns them back: a sentence such as "a grade < 5 or a grade > 9" reaches the batches whole, instead of
 losing what looks like a tag. The `NOTE` also keeps the revision of this format (`render`). Subtitles the
 skill generated with another revision are written again by the next `prepare.py` of that video, from the
 transcription in the cache: nothing is transcribed, and it takes about a second. When the cache cannot give
@@ -285,9 +285,9 @@ shape is detected.
 - **`batch_images`.** A revisit counts toward the cap of 20 frames, but is not an image to open when the
   original is in the same batch. That is why the Workflow checks `frames_seen` against `batch_images`, not
   against the number of frames.
-- **Labels** of `batch_NNN.md` come out in the language detected in the subtitles (pt-BR or English); the
-  suffix of a revisit's image line is always ` (revisita de Fxxxx)`. The reports come out in the
-  request's `language`. Full format in [`contracts.md`](contracts.md), section 4.
+- **Labels** of `batch_NNN.md` are in English, whatever the language of the subtitles; the suffix of a
+  revisit's image line is ` (revisit of Fxxxx)`. The reports come out in the request's `language`. Full format
+  in [`contracts.md`](contracts.md), section 4.
 
 ## Density warnings and the suggested region
 

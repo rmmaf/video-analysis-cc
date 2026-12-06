@@ -1000,7 +1000,7 @@ def prepare_video(job: dict) -> dict:
     out: dict[str, Any] = {"vid": job.get("vid"), "ok": False, "error": None,
                            "cache_hit": {s: False for s in STAGES}, "timing_s": {}, "warnings": [],
                            "summary": None, "batches": None, "dirs": {}, "info": None, "language": None}
-    stage_now = "início"
+    stage_now = "start"
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries only prepare.py's JSON line
         try:
             vdir = Path(job["video_dir"])
@@ -1037,7 +1037,7 @@ def prepare_video(job: dict) -> dict:
                 cues_doc = frames_doc = None
 
                 if "cues" in rebuild:
-                    stage_now = "legenda"
+                    stage_now = "subtitles"
                     if not os.path.isfile(vtt_path):
                         raise FileNotFoundError(f"subtitles missing: {vtt_path}")
                     # --resume: keys stored by the run; other bytes would be cached under them (as for the video)
@@ -1084,7 +1084,7 @@ def prepare_video(job: dict) -> dict:
                     out["cache_hit"]["frames"] = True
 
                 if "batches" in rebuild:
-                    stage_now = "lotes"
+                    stage_now = "batches"
                     sdir = fresh_dir(dirs["batches"])
                     if cues_doc is None:
                         cues_doc = read_json(dirs["cues"] / "cues.json")
@@ -1096,7 +1096,7 @@ def prepare_video(job: dict) -> dict:
                             "frames_dir": as_posix(dirs["frames"]), "frames_json": as_posix(dirs["frames"] / "frames.json"),
                             "cues_json": as_posix(dirs["cues"] / "cues.json")}
                     if language:
-                        meta["language"] = language  # labels follow the language detected in the subtitle
+                        meta["language"] = language  # the language detected in the subtitles, recorded by the render
                     log.state("batches", "processing")
                     t0 = time.perf_counter()
                     res = stage_fn("run_batches_stage")(frames_doc, cues_doc, params["batches"], sdir, meta)
@@ -1120,7 +1120,7 @@ def prepare_video(job: dict) -> dict:
                 else:
                     out["cache_hit"]["batches"] = True
 
-                stage_now = "resumo"
+                stage_now = "summary"
                 sdoc = read_stage(dirs["batches"]) or {}
                 out["batches"] = sdoc.get("result")
                 out["language"] = sdoc.get("language")

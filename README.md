@@ -6,7 +6,7 @@ A Claude Code skill that analyses videos frame by frame against their subtitles:
 meetings (Teams, Zoom) and lectures with slides. You give an objective, such as "list the decisions and who
 is responsible", and get a report per video in which each finding cites the frame and the time behind it.
 
-**Version 1.2.0** · Windows, macOS and Linux · Python 3.10+ · ffmpeg 5.1+ · Claude Code with the Workflow
+**Version 2.0.0** · Windows, macOS and Linux · Python 3.10+ · ffmpeg 5.1+ · Claude Code with the Workflow
 tool
 
 ## Overview
@@ -19,15 +19,14 @@ tool
 - **Local transcription.** A video without subtitles is transcribed on the machine with WhisperX, speakers
   included with a free Hugging Face token. The `.vtt` stays next to the video. No Docker.
 - **Batched analysis.** Batches of up to 20 frames: an Opus curator plans, a Sonnet analyst examines each
-  batch. One `relatorio.md` per video, plus a combined one for two or more videos.
+  batch. One `final.md` per video, plus a combined one for two or more videos.
 - **Cache.** A new question about the same video extracts nothing again.
 - **Webcam masking (optional).** With DeepFace, each webcam is left out of the comparison only while it is
   on screen.
 
-Options, the request file and the `resume` keyword are in English; the Portuguese names of the earlier
-version still work (`--max-lotes`, `--papeis`, `retomar`, `pedido.md`, `# objetivo`,
-`verificar_ambiente.py`…). Reports are written in the language of the objective (`--language` overrides
-it; pt-BR when in doubt), on Portuguese templates.
+Reports are written in the language of the objective (`--language` overrides it; `en` when in doubt).
+**2.0** is English-only: the Portuguese names of 1.x are gone, a run made by 1.x cannot be resumed (start a
+new analysis: the cache is reused), and after updating the setup must run again.
 
 ## How it works
 
@@ -54,8 +53,8 @@ flowchart TD
     G -->|"next batch"| G
     G -.->|"per-batch curation"| H["Opus curator<br/>prompt of the next batch"]
     H -.-> G
-    G --> I["Opus curator<br/>relatorio.md of the video"]
-    I --> J["Opus curator<br/>combined relatorio.md, with 2+ videos"]
+    G --> I["Opus curator<br/>final.md of the video"]
+    I --> J["Opus curator<br/>combined final.md, with 2+ videos"]
 ```
 
 The main agent never opens frames or batch reports, only the JSON from `prepare.py` and the final
@@ -109,28 +108,31 @@ Then, in Claude Code:
 
 **To update:** `git -C ~/.claude/skills/video-analysis pull` (on Windows,
 `git -C "$env:USERPROFILE\.claude\skills\video-analysis" pull`), then run the setup again, which copies
-the agents and the workflow again when they changed.
+the agents and the workflow again when they changed. From 1.x to 2.0 this is required: the workflow saved
+by 1.x refuses the arguments of 2.0.
 
 ## Usage
 
 ```text
-/video-analysis "C:\Videos\reuniao.mp4" Liste as decisões tomadas e quem ficou responsável por cada uma
-/video-analysis "~/Movies/aulas" Resuma cada aula em passos numerados --max-batches 2
-/video-analysis "~/Videos/demo.mp4" Que erro aparece na tela quando falam do deploy? --range 00:10:00-00:20:00
+/video-analysis "C:\Videos\meeting.mp4" List the decisions made and who is responsible for each one
+/video-analysis "~/Movies/lectures" Summarize each lecture in numbered steps --max-batches 2
+/video-analysis "~/Videos/demo.mp4" What error shows on screen when they talk about the deploy? --range 00:10:00-00:20:00
 /video-analysis resume
 ```
 
 - **Paths in quotes**, so folders and names with spaces are recognized.
-- **Subtitles:** `reuniao.mp4` uses `reuniao.vtt` from the same folder. Without it, the skill asks how many
-  people speak and transcribes the video. Say it in the call (`são 3 pessoas`, `--num-speakers 3`) and
-  nobody is asked; answer `Não sei` and an agent counts the people in 12 screenshots.
+- **Subtitles:** `meeting.mp4` uses `meeting.vtt` from the same folder. Without it, the skill asks how many
+  people speak and transcribes the video. Say it in the call ("3 people speak", `--num-speakers 3`) and
+  nobody is asked; answer "Not sure" and an agent counts the people in 12 screenshots.
 - **Formats:** `.mp4`, `.mkv`, `.mov`, `.webm`, `.m4v`, `.avi`, `.wmv`, `.mpg`, `.mpeg`, `.ts`, `.m2ts`,
   `.flv`.
 - **Flow:** the skill writes the request and estimates the time; `prepare.py` transcribes, extracts and
   batches, or reuses the cache; the Workflow runs in the background, about 4 minutes per batch, and the
   skill shows each video's summary and the path of the reports.
-- **`resume`** (also `retomar`) continues an interrupted run (Claude Code closed, quota, error): only the
-  batches without a finished report run again.
+- **`resume`** continues an interrupted run (Claude Code closed, quota, error): only the batches without a
+  finished report run again.
+- **Any language:** the objective, and the conversation, can be in any language; the skill answers in it.
+  The options and the keywords are always the English ones.
 
 ### Options
 
@@ -161,8 +163,8 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
 ~/video-analysis/
 ├── cache/<slug>-<fp8>/              subtitles, frames, batches, webcam timeline and transcription of each video, reused across runs
 ├── runs/<YYYYMMDD-HHMMSS>-<slug>/
-│   ├── relatorio.md                 combined report, with 2+ videos
-│   └── v1/                          the video's relatorio.md, ledger.md, prompts/ and reports/
+│   ├── final.md                     combined report, with 2+ videos
+│   └── v1/                          the video's final.md, ledger.md, prompts/ and reports/
 ├── requests/                        one request file per analysis in progress
 ├── roles/                           copy of the roles for inline mode
 └── logs/
@@ -173,7 +175,7 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
 - The agents only read the cache and only write to `runs/`.
 - Moving, renaming or editing a video extracts it again (and transcribes it again if its `.vtt` stays
   behind). Changing the objective does not.
-- A generated `.vtt` goes next to the video, with a copy in the run (`v1/legenda.vtt`), and never over a
+- A generated `.vtt` goes next to the video, with a copy in the run (`v1/subtitles.vtt`), and never over a
   file of yours.
 
 ## Data and privacy
@@ -184,9 +186,9 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
   first use.
 - **One optional secret:** the Hugging Face token. You save it in your own terminal (`hf auth login`);
   Claude never sees it.
-- **Sensitive values** on screen or in the speech (passwords, tokens, keys, connection strings, CPF, phone
-  numbers, personal e-mails) are not copied by the agents: they record only that one appeared, in which
-  frame and when.
+- **Sensitive values** on screen or in the speech (passwords, tokens, keys, connection strings, national ID
+  numbers (such as Brazil's CPF), phone numbers, personal e-mails) are not copied by the agents: they
+  record only that one appeared, in which frame and when.
 - **Generated subtitles** say so in a `NOTE` at the top. The skill writes one only where there was none,
   and replaces it only while nobody has edited it.
 

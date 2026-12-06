@@ -47,7 +47,7 @@ same prompts, word for word (the script keeps them mirrored here). The values co
 For each video in `videos`:
 
 0. **Already done** (`final_exists: true`): no call. Status `skipped`, report
-   `{out_dir}/relatorio.md`.
+   `{out_dir}/final.md`.
 1. **Counts.** `B` = number of items in `batch_images`. `last` = `B`, or `options.max_batches` if it is
    smaller and greater than 0 (test mode). `todo` = the batches this run analyses: with `ledger_exists`
    and `todo_batches`, the items of `todo_batches` up to `last` (a resume analyses only the batches
@@ -109,13 +109,13 @@ For each video in `videos`:
 4. **Report:** `planned` < 1 → video `failed`, warning `no batch analysed: final report not generated`.
    Otherwise FINAL, which succeeds with `status` ≠ `failed` (2 attempts). Failed both times → video
    `failed`, warning `final report failed twice{reason}: run /video-analysis resume`. Succeeded →
-   keep `report_path` (empty: `{out_dir}/relatorio.md`), `summary` and `answered`. Status of the video:
+   keep `report_path` (empty: `{out_dir}/final.md`), `summary` and `answered`. Status of the video:
    `partial` if there was a `partial` (`earlier` included) or `failed` batch, if the FINAL came back
    `partial` or if `planned` < `B`; otherwise `ok`.
 
 After all the videos: **CROSS**, if two or more videos have a report and a status other than `failed`
 (`ok`, `partial` or `skipped`) and `combined_exists` is false. It succeeds with `status` ≠ `failed` (2
-attempts): `combined` = `{report_path, answered, summary}` (empty path: `{run_dir}/relatorio.md`); failed
+attempts): `combined` = `{report_path, answered, summary}` (empty path: `{run_dir}/final.md`); failed
 both times, `combined` = `{error: "synthesis failed twice{reason}"}`; the Agent call itself ended in an
 error (no response at all), `combined` = `{error: "synthesis failed: <error>"}`.
 
@@ -171,7 +171,7 @@ Objective: {objective_path}
 Ledger: {out_dir}/ledger.md
 Reports to integrate:
 - batch {PPP}: {state} → {out_dir}/reports/batch_{PPP}.md{speech}
-Check "Integrado até" in the ledger and integrate the existing reports in {out_dir}/reports up to batch {MMM}.
+Check "Integrated through batch" in the ledger and integrate the existing reports in {out_dir}/reports up to batch {MMM}.
 Next batch: timeline {batches_dir}/batch_{NNN}.md · contact sheet {batches_dir}/sheet_{NNN}.jpg · {batch_images[n-1]} images
 Write: the updated ledger to {out_dir}/ledger.md; then the prompt to {out_dir}/prompts/batch_{NNN}.md.
 ```
@@ -182,7 +182,7 @@ Write: the updated ledger to {out_dir}/ledger.md; then the prompt to {out_dir}/p
   - `{state}`: `ok, {seen}/{expected} images`, `PARTIAL, {seen}/{expected} images` or
     `FAILED, no reliable report`.
   - `{speech}`: ` (speech of the segment: {batches_dir}/batch_{PPP}.md)` only for a batch that failed.
-- The line `Check "Integrado até"…` goes in only when `n` > 1 and (`resumed` or `pending` empty).
+- The line `Check "Integrated through batch"…` goes in only when `n` > 1 and (`resumed` or `pending` empty).
   `{MMM}` = `n` − 1 with 3 digits.
 
 ### 3. Analyst, with a curator prompt
@@ -234,12 +234,12 @@ Video: {slug} · batches analysed: {planned} of {B}{partial_coverage}
 Objective: {objective_path}
 Ledger: {out_dir}/ledger.md
 Batch reports: {out_dir}/reports/batch_001.md … batch_{LLL}.md
-Not yet integrated into the ledger (in this run): {not_integrated}; also check "Integrado até".
+Not yet integrated into the ledger (in this run): {not_integrated}; also check "Integrated through batch".
 Partial: {partial_batches} · Failed: {failed_batches}
 {images_seen}
 Transcript (for spot checks): {batches_dir}/transcript.md
 Language: {language}
-Write the final report to {out_dir}/relatorio.md.
+Write the final report to {out_dir}/final.md.
 ```
 
 - `{planned}` = `planned`; `{LLL}` = `planned` with 3 digits.
@@ -266,7 +266,7 @@ Objective: {objective_path}
 Reports per video:
 - {slug}: {report_path} ({status})
 Language: {language}
-Write the combined report to {run_dir}/relatorio.md.
+Write the combined report to {run_dir}/final.md.
 ```
 
 - One `- …` line per video with a report and a status other than `failed`, in the order of `videos`.

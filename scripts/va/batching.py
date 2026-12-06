@@ -24,7 +24,6 @@ _BATCH_ALIASES = {
     "batch_text": "max_text_chars",
     "batch_span": "max_span_s",
     "batch_span_s": "max_span_s",
-    "trecho": "range",
 }
 _INT_KEYS = ("max_frames", "soft_min", "max_text_chars", "score_scene", "score_no_cue_span", "score_quiet",
              "score_long_prev", "tail_min_frames", "tail_merge_max", "image_token_px", "transcript_max_chars",
@@ -44,7 +43,7 @@ def effective_batch_params(overrides: dict | None = None) -> dict:
     """BATCH_DEFAULTS updated with ``overrides`` (None values are ignored), validated.
 
     Aliases: batch_frames -> max_frames, batch_text -> max_text_chars, batch_span(_s) ->
-    max_span_s, trecho -> range, no_soft_cuts=True -> soft_cuts=False. Unknown keys raise
+    max_span_s, no_soft_cuts=True -> soft_cuts=False. Unknown keys raise
     ValueError. When max_frames is overridden alone, soft_min / tail_min_frames /
     tail_merge_max follow it (0.6x, 0.4x, 1.25x). ``range`` is None or [t0, t1] in seconds
     (3 decimals). Types are normalized so the dict hashes stably; idempotent.

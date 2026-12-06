@@ -1,9 +1,10 @@
 """va.render: the batches stage end to end on a hand-written fixture (no ffmpeg).
 
 Golden files: batch_001.md, batch_002.md and transcript.md must match byte for byte. The fixture
-covers motion, an in-batch revisit (no path line), a revisit of an earlier batch ("(revisita de
-F0001)", the same marker in every language), a cue spanning the batch boundary ("(cont.)"), an
-approximate cue, overlapping cues of two speakers, a frame without speech and a cue without speaker.
+covers motion, an in-batch revisit (no path line), a revisit of an earlier batch ("(revisit of
+F0001)"), a cue spanning the batch boundary ("(cont.)"), an approximate cue, overlapping cues of two
+speakers, a frame without speech and a cue without speaker. The labels are English whatever the
+language of the subtitles.
 """
 import importlib.util
 import json
@@ -17,18 +18,18 @@ from PIL import Image
 
 from conftest import TESTS_DIR
 from va.contracts import is_abs_posix
-from va.render import LABELS, REVISIT_MARK, label_language, run_batches_stage
+from va.render import LABELS, REVISIT_MARK, run_batches_stage
 
 _spec = importlib.util.spec_from_file_location("va_check_run_for_render", TESTS_DIR / "check_run.py")
 check_run = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = check_run
 _spec.loader.exec_module(check_run)
 
-IMAGE_LINE = re.compile(r"^(?:[A-Za-z]:/|//?(?!/))[^\n]*\.jpg(?: \(revisita de F\d{4,5}\))?$")   # every language
+IMAGE_LINE = re.compile(r"^(?:[A-Za-z]:/|//?(?!/))[^\n]*\.jpg(?: \(revisit of F\d{4,5}\))?$")
 PARAMS = {"max_frames": 4, "soft_min": 2, "tail_min_frames": 2, "tail_merge_max": 5}
 # The video and the subtitles of the fixture (never opened): absolute paths of the system the tests run on,
 # because the stage writes absolute paths.
-VIDEO = "C:/videos/Reunião de teste.mp4" if os.name == "nt" else "/home/ana/videos/Reunião de teste.mp4"
+VIDEO = "C:/videos/Test meeting.mp4" if os.name == "nt" else "/home/ana/videos/Test meeting.mp4"
 VTT = VIDEO[:-len(".mp4")] + ".vtt"
 COLORS = {"F0001_000000.jpg": (200, 40, 40), "F0002_000011.jpg": (40, 200, 40), "F0003_000025.jpg": (40, 40, 200),
           "F0005_000041.jpg": (200, 200, 40), "F0007_000081.jpg": (40, 200, 200), "F0008_000096.jpg": (200, 40, 200)}
@@ -45,14 +46,14 @@ def _cue(n, start, end, spk, text, approx=False):
             "src": [n], "utt": None}
 
 
-def make_fixture(root, language="pt"):
+def make_fixture(root, language="en"):
     fdir, bdir = root / "frames-0a0b0c0d", root / "batches-1a2b3c4d"
     fdir.mkdir(parents=True, exist_ok=True)
     for name, color in COLORS.items():
         Image.new("RGB", (160, 90), color).save(fdir / name, quality=90)
     frames = {
         "schema": "va.frames/1", "algo_version": "dedup-1.0",
-        "video": {"path": VIDEO, "title": "Reunião de teste", "key": "reuniao-de-teste-1a2b3c4d",
+        "video": {"path": VIDEO, "title": "Test meeting", "key": "test-meeting-1a2b3c4d",
                   "duration_s": 120.0, "width": 1920, "height": 1080, "fps_avg": 16.0, "vfr": True, "codec": "h264"},
         "range": [0.0, 120.0], "sample_fps": 2.0, "n_samples": 240, "analysis_size": [640, 360],
         "output_size": [1568, 882], "frames_dir": fdir.as_posix(), "params": {},
@@ -67,7 +68,7 @@ def make_fixture(root, language="pt"):
             _frame(8, 95.0, 120.0, 96.0, "final", "F0008_000096.jpg"),
         ],
         "n_unique": 6, "hot_segments": [], "density": {"frames_per_min": 4.0, "max_per_min": 2, "max_window": [0.0, 60.0]},
-        "suggested_ignore": [], "warnings": ["frames: aviso de teste"],
+        "suggested_ignore": [], "warnings": ["frames: test warning"],
     }
     cues = {
         "schema": "va.cues/1", "parser_version": "vtt-1.0",
@@ -76,24 +77,24 @@ def make_fixture(root, language="pt"):
         "speakers": [{"tag": "S1", "name": "Ana", "cues": 5, "talk_s": 27.6},
                      {"tag": "S2", "name": "SPEAKER_01", "cues": 3, "talk_s": 7.5}],
         "cues": [
-            _cue(1, 1.2, 4.0, "S1", "Bom dia, vamos abrir o painel de vendas."),
-            _cue(2, 4.5, 12.3, "S1", "Aqui em cima fica o filtro de região e o período do relatório."),
-            _cue(3, 12.5, 13.0, "S2", "Certo."),
-            _cue(4, 26.0, 30.0, "S1", "Agora eu rolo a tabela até o fim para mostrar os totais.", approx=True),
-            _cue(5, 38.0, 44.0, "S2", "E esse número vem de onde?"),
-            _cue(6, 45.0, 52.0, "S1", "Vem da base de pedidos que o processo noturno atualiza."),
-            _cue(7, 50.0, 51.0, "S2", "Entendi."),
-            _cue(8, 72.0, 78.0, "S1", "Voltando para a tela inicial."),
-            _cue(9, 100.0, 104.0, None, "(aplausos)"),
+            _cue(1, 1.2, 4.0, "S1", "Good morning, let's open the sales dashboard."),
+            _cue(2, 4.5, 12.3, "S1", "Up here is the region filter and the report period."),
+            _cue(3, 12.5, 13.0, "S2", "Right."),
+            _cue(4, 26.0, 30.0, "S1", "Now I scroll the table to the end to show the totals.", approx=True),
+            _cue(5, 38.0, 44.0, "S2", "And where does this number come from?"),
+            _cue(6, 45.0, 52.0, "S1", "From the orders database the nightly job updates."),
+            _cue(7, 50.0, 51.0, "S2", "Got it."),
+            _cue(8, 72.0, 78.0, "S1", "Back to the home screen."),
+            _cue(9, 100.0, 104.0, None, "(applause)"),
         ],
-        "warnings": ["legenda: aviso de teste"],
+        "warnings": ["subtitles: test warning"],
     }
-    meta = {"title": "Reunião de teste", "video_path": VIDEO, "vtt_path": VTT, "video_key": "reuniao-de-teste-1a2b3c4d",
+    meta = {"title": "Test meeting", "video_path": VIDEO, "vtt_path": VTT, "video_key": "test-meeting-1a2b3c4d",
             "frames_dir": fdir, "frames_json": fdir / "frames.json", "cues_json": root / "cues-9f8e7d6c" / "cues.json"}
     return frames, cues, meta, fdir, bdir
 
 
-def run(tmp_path, params=None, language="pt", meta_extra=None, frames_fn=None, cues_fn=None):
+def run(tmp_path, params=None, language="en", meta_extra=None, frames_fn=None, cues_fn=None):
     frames, cues, meta, fdir, bdir = make_fixture(tmp_path, language)
     if frames_fn:
         frames_fn(frames)
@@ -105,70 +106,70 @@ def run(tmp_path, params=None, language="pt", meta_extra=None, frames_fn=None, c
 
 
 GOLDEN_B001 = """\
-# Lote B001 de 2 · F0001–F0004 · 00:00:00.0–00:00:40.0
-Vídeo: Reunião de teste · 00:02:00.0 · 1568×882
-Falantes: S1 = Ana · S2 = SPEAKER_01
-Folha de contato: {B}/sheet_001.jpg
-Anterior: — · Próximo: B002 (00:00:40.0–00:02:00.0)
-Leitura: frame vale de início a fim; img = instante da imagem; fala completa na 1ª vez no lote, depois ↳ id; ≈ horário aproximado; (cont.) começou antes do lote.
+# Batch B001 of 2 · F0001–F0004 · 00:00:00.0–00:00:40.0
+Video: Test meeting · 00:02:00.0 · 1568×882
+Speakers: S1 = Ana · S2 = SPEAKER_01
+Contact sheet: {B}/sheet_001.jpg
+Previous: — · Next: B002 (00:00:40.0–00:02:00.0)
+Reading: a frame holds from start to end; img = image instant; a cue is printed in full the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch.
 
 ### F0001 · 00:00:00.0–00:00:10.0 · img 00:00:00.5
 {F}/F0001_000000.jpg
-- C0001 00:00:01.2–00:00:04.0 S1: Bom dia, vamos abrir o painel de vendas.
-- C0002 00:00:04.5–00:00:12.3 S1: Aqui em cima fica o filtro de região e o período do relatório.
+- C0001 00:00:01.2–00:00:04.0 S1: Good morning, let's open the sales dashboard.
+- C0002 00:00:04.5–00:00:12.3 S1: Up here is the region filter and the report period.
 
 ### F0002 · 00:00:10.0–00:00:25.0 · img 00:00:11.0
 {F}/F0002_000011.jpg
 - ↳ C0002
-- C0003 00:00:12.5–00:00:13.0 S2: Certo.
+- C0003 00:00:12.5–00:00:13.0 S2: Right.
 
-### F0003 · 00:00:25.0–00:00:31.5 · img 00:00:25.5 · movimento
+### F0003 · 00:00:25.0–00:00:31.5 · img 00:00:25.5 · motion
 {F}/F0003_000025.jpg
-- C0004 ≈00:00:26.0–00:00:30.0 S1: Agora eu rolo a tabela até o fim para mostrar os totais.
+- C0004 ≈00:00:26.0–00:00:30.0 S1: Now I scroll the table to the end to show the totals.
 
-### F0004 · 00:00:31.5–00:00:40.0 · img 00:00:32.0 · = F0002 (mesma tela, acima)
-- C0005 00:00:38.0–00:00:44.0 S2: E esse número vem de onde?
+### F0004 · 00:00:31.5–00:00:40.0 · img 00:00:32.0 · = F0002 (same screen, above)
+- C0005 00:00:38.0–00:00:44.0 S2: And where does this number come from?
 """
 
 GOLDEN_B002 = """\
-# Lote B002 de 2 · F0005–F0008 · 00:00:40.0–00:02:00.0
-Vídeo: Reunião de teste · 00:02:00.0 · 1568×882
-Falantes: S1 = Ana · S2 = SPEAKER_01
-Folha de contato: {B}/sheet_002.jpg
-Anterior: B001 (00:00:00.0–00:00:40.0) · Próximo: —
-Leitura: frame vale de início a fim; img = instante da imagem; fala completa na 1ª vez no lote, depois ↳ id; ≈ horário aproximado; (cont.) começou antes do lote.
+# Batch B002 of 2 · F0005–F0008 · 00:00:40.0–00:02:00.0
+Video: Test meeting · 00:02:00.0 · 1568×882
+Speakers: S1 = Ana · S2 = SPEAKER_01
+Contact sheet: {B}/sheet_002.jpg
+Previous: B001 (00:00:00.0–00:00:40.0) · Next: —
+Reading: a frame holds from start to end; img = image instant; a cue is printed in full the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch.
 
 ### F0005 · 00:00:40.0–00:01:10.0 · img 00:00:41.0
 {F}/F0005_000041.jpg
-- C0005 00:00:38.0–00:00:44.0 (cont.) S2: E esse número vem de onde?
-- C0006 00:00:45.0–00:00:52.0 S1: Vem da base de pedidos que o processo noturno atualiza.
-- C0007 00:00:50.0–00:00:51.0 S2: Entendi.
+- C0005 00:00:38.0–00:00:44.0 (cont.) S2: And where does this number come from?
+- C0006 00:00:45.0–00:00:52.0 S1: From the orders database the nightly job updates.
+- C0007 00:00:50.0–00:00:51.0 S2: Got it.
 
 ### F0006 · 00:01:10.0–00:01:20.0 · img 00:01:10.5 · = F0001
-{F}/F0001_000000.jpg (revisita de F0001)
-- C0008 00:01:12.0–00:01:18.0 S1: Voltando para a tela inicial.
+{F}/F0001_000000.jpg (revisit of F0001)
+- C0008 00:01:12.0–00:01:18.0 S1: Back to the home screen.
 
 ### F0007 · 00:01:20.0–00:01:35.0 · img 00:01:21.0
 {F}/F0007_000081.jpg
-- (sem fala)
+- (no speech)
 
 ### F0008 · 00:01:35.0–00:02:00.0 · img 00:01:36.0
 {F}/F0008_000096.jpg
-- C0009 00:01:40.0–00:01:44.0 (aplausos)
+- C0009 00:01:40.0–00:01:44.0 (applause)
 """
 
 GOLDEN_TRANSCRIPT = """\
-# Transcrição · Reunião de teste
-Duração 00:02:00.0 · 9 falas · Falantes: S1 = Ana (79%) · S2 = SPEAKER_01 (21%)
+# Transcript · Test meeting
+Duration 00:02:00.0 · 9 cues · Speakers: S1 = Ana (79%) · S2 = SPEAKER_01 (21%)
 
-[00:00:01.2 · F0001–F0002 · B001] S1: Bom dia, vamos abrir o painel de vendas. Aqui em cima fica o filtro de região e o período do relatório. (C0001–C0002)
-[00:00:12.5 · F0002 · B001] S2: Certo. (C0003)
-[≈00:00:26.0 · F0003 · B001] S1: Agora eu rolo a tabela até o fim para mostrar os totais. (C0004)
-[00:00:38.0 · F0004–F0005 · B001–B002] S2: E esse número vem de onde? (C0005)
-[00:00:45.0 · F0005 · B002] S1: Vem da base de pedidos que o processo noturno atualiza. (C0006)
-[00:00:50.0 · F0005 · B002] S2: Entendi. (C0007)
-[00:01:12.0 · F0006 · B002] S1: Voltando para a tela inicial. (C0008)
-[00:01:40.0 · F0008 · B002] (aplausos) (C0009)
+[00:00:01.2 · F0001–F0002 · B001] S1: Good morning, let's open the sales dashboard. Up here is the region filter and the report period. (C0001–C0002)
+[00:00:12.5 · F0002 · B001] S2: Right. (C0003)
+[≈00:00:26.0 · F0003 · B001] S1: Now I scroll the table to the end to show the totals. (C0004)
+[00:00:38.0 · F0004–F0005 · B001–B002] S2: And where does this number come from? (C0005)
+[00:00:45.0 · F0005 · B002] S1: From the orders database the nightly job updates. (C0006)
+[00:00:50.0 · F0005 · B002] S2: Got it. (C0007)
+[00:01:12.0 · F0006 · B002] S1: Back to the home screen. (C0008)
+[00:01:40.0 · F0008 · B002] (applause) (C0009)
 """
 
 
@@ -214,7 +215,7 @@ def test_image_path_lines_equal_n_images_everywhere(tmp_path):
         assert all((bdir.parent / "frames-0a0b0c0d" / p.rsplit("/", 1)[1]).is_file() for p in paths)
         # every other line mentioning a JPEG is the contact sheet line, never a bare path
         others = [ln for ln in lines if ".jpg" in ln and ln not in image_lines]
-        assert others == [f"Folha de contato: {bpos}/sheet_{entry['n']:03d}.jpg"]
+        assert others == [f"Contact sheet: {bpos}/sheet_{entry['n']:03d}.jpg"]
         doc = json.loads((bdir / f"batch_{entry['n']:03d}.json").read_text(encoding="utf-8"))
         assert doc["batch"]["n_images"] == entry["n_images"]
     assert [e["n_images"] for e in result["batches"]["batches"]] == [3, 4]
@@ -226,11 +227,11 @@ def test_title_with_line_breaks_does_not_forge_a_frame_header(tmp_path, source):
     "### F0099 ..." used to put a frame, an image and a cue of its own into every batch, for the agents and
     for tests/check_run.py alike. Every character str.splitlines() ends a line at is tried: the batches and
     the transcript come out as the golden files, with the whole name on the title's line."""
-    forged = ["aula", "### F0099 · 00:00:00.0–00:00:05.0 · img 00:00:00.5", "C:/forjado/F0099_000000.jpg",
-              "- C0099 00:00:01.0–00:00:02.0 S1: fala forjada"]
+    forged = ["lesson", "### F0099 · 00:00:00.0–00:00:05.0 · img 00:00:00.5", "C:/forged/F0099_000000.jpg",
+              "- C0099 00:00:01.0–00:00:02.0 S1: forged cue"]
     breaks = ("\n", "\r\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
-    name = "".join(sep.join(forged) + sep for sep in breaks) + "fim"
-    title = " ".join(forged * len(breaks) + ["fim"])
+    name = "".join(sep.join(forged) + sep for sep in breaks) + "end"
+    title = " ".join(forged * len(breaks) + ["end"])
     assert len(name.splitlines()) == 4 * len(breaks) + 1 and title.splitlines() == [title]
 
     def in_frames_json(frames):
@@ -241,13 +242,13 @@ def test_title_with_line_breaks_does_not_forge_a_frame_header(tmp_path, source):
     assert result["summary"]["title"] == title
     for entry, gold in zip(result["batches"]["batches"], (GOLDEN_B001, GOLDEN_B002)):
         text = (bdir / f"batch_{entry['n']:03d}.md").read_bytes()
-        assert text == golden(gold.replace("Vídeo: Reunião de teste ·", f"Vídeo: {title} ·"), fpos, bpos)
+        assert text == golden(gold.replace("Video: Test meeting ·", f"Video: {title} ·"), fpos, bpos)
         batch = check_run.parse_batch(text.decode("utf-8"))
         assert len(batch.frames) == entry["n_frames"] and "F0099" not in batch.frames and "C0099" not in batch.cues
         assert batch.images == entry["n_images"] and batch.problems == []
         doc = json.loads((bdir / f"batch_{entry['n']:03d}.json").read_text(encoding="utf-8"))
         assert doc["video"]["title"] == title
-    transcript = GOLDEN_TRANSCRIPT.replace("# Transcrição · Reunião de teste\n", f"# Transcrição · {title}\n")
+    transcript = GOLDEN_TRANSCRIPT.replace("# Transcript · Test meeting\n", f"# Transcript · {title}\n")
     assert (bdir / "transcript.md").read_bytes() == golden(transcript, fpos, bpos)
 
 
@@ -268,8 +269,8 @@ def test_json_documents(tmp_path):
     result, fpos, bpos, bdir = run(tmp_path)
     batches = json.loads((bdir / "batches.json").read_text(encoding="utf-8"))
     assert batches == result["batches"]
-    assert list(batches) == ["schema", "render_version", "language", "n_batches", "params", "batches"]
-    assert batches["schema"] == "va.batches/1" and batches["n_batches"] == 2 and batches["language"] == "pt"
+    assert list(batches) == ["schema", "render_version", "n_batches", "params", "batches"]
+    assert batches["schema"] == "va.batches/1" and batches["n_batches"] == 2
     assert batches["params"]["max_frames"] == 4 and batches["params"]["range"] is None
     e1, e2 = batches["batches"]
     assert list(e1) == ["n", "id", "frames", "t", "n_frames", "n_images", "cues", "chars", "over_budget",
@@ -285,7 +286,7 @@ def test_json_documents(tmp_path):
     b2 = json.loads((bdir / "batch_002.json").read_text(encoding="utf-8"))
     assert list(b2) == ["schema", "video", "batch", "prev", "next", "speakers", "frames", "cues"]
     assert b2["prev"] == {"id": "B001", "t": [0.0, 40.0]} and b2["next"] is None
-    assert b2["video"] == {"title": "Reunião de teste", "key": "reuniao-de-teste-1a2b3c4d", "duration_s": 120.0}
+    assert b2["video"] == {"title": "Test meeting", "key": "test-meeting-1a2b3c4d", "duration_s": 120.0}
     assert b2["speakers"] == [{"tag": "S1", "name": "Ana"}, {"tag": "S2", "name": "SPEAKER_01"}]
     f5, f6 = b2["frames"][0], b2["frames"][1]
     assert f5["cues"] == ["C0005", "C0006", "C0007"] and f5["new_cues"] == ["C0005", "C0006", "C0007"]
@@ -312,83 +313,61 @@ def test_summary_fields(tmp_path):
                        "fps_avg", "vfr", "output_size", "sample_fps", "n_samples", "n_frames", "n_unique",
                        "frames_per_min", "kinds", "n_cues", "n_speakers", "language", "cue_style", "n_batches",
                        "batches", "est_tokens", "paths", "warnings"]
-    assert (s["title"], s["video_path"], s["video_key"]) == ("Reunião de teste", VIDEO, "reuniao-de-teste-1a2b3c4d")
+    assert (s["title"], s["video_path"], s["video_key"]) == ("Test meeting", VIDEO, "test-meeting-1a2b3c4d")
     assert s["vtt_path"] == VTT
     assert (s["duration_s"], s["range"], s["resolution"], s["output_size"]) == (120.0, [0.0, 120.0], [1920, 1080], [1568, 882])
     assert (s["n_frames"], s["n_unique"], s["frames_per_min"], s["n_cues"], s["n_speakers"]) == (8, 6, 4.0, 9, 2)
     assert s["kinds"] == {"first": 1, "settled": 5, "motion": 1, "heartbeat": 0, "final": 1}
-    assert (s["language"], s["cue_style"], s["n_batches"]) == ("pt", "whisperx", 2)
+    assert (s["language"], s["cue_style"], s["n_batches"]) == ("en", "whisperx", 2)
     assert s["batches"] == [[1, "F0001", "F0004", 0.0, 40.0, 4, 3], [2, "F0005", "F0008", 40.0, 120.0, 4, 4]]
     assert s["est_tokens"]["frames"] == 7 * 1792 and s["est_tokens"]["sheets"] > 0 and s["est_tokens"]["text"] > 0
     assert s["paths"] == {
         "frames_dir": fpos, "batches_dir": bpos, "frames_json": f"{fpos}/frames.json",
         "cues_json": f"{bpos.rsplit('/', 1)[0]}/cues-9f8e7d6c/cues.json", "timeline_json": f"{bpos}/timeline.json",
         "transcript_md": f"{bpos}/transcript.md", "batches_json": f"{bpos}/batches.json"}
-    assert s["warnings"] == ["frames: aviso de teste", "legenda: aviso de teste"]
+    assert s["warnings"] == ["frames: test warning", "subtitles: test warning"]
 
 
 # --- variants ----------------------------------------------------------------------------------------
 
-def test_english_labels(tmp_path):
-    result, fpos, bpos, bdir = run(tmp_path, language="en")
-    b1 = (bdir / "batch_001.md").read_text(encoding="utf-8")
-    b2 = (bdir / "batch_002.md").read_text(encoding="utf-8")
-    assert b1.startswith("# Batch B001 of 2 · F0001–F0004 · 00:00:00.0–00:00:40.0\nVideo: Reunião de teste")
-    assert "\nSpeakers: S1 = Ana · S2 = SPEAKER_01\n" in b1 and f"\nContact sheet: {bpos}/sheet_001.jpg\n" in b1
-    assert "\nPrevious: — · Next: B002 (00:00:40.0–00:02:00.0)\n" in b1 and "\nReading: a frame holds" in b1
-    assert " · motion\n" in b1 and " · = F0002 (same screen, above)\n" in b1   # in-batch revisit: localized
-    # the path marker of a revisit from an earlier batch is language-independent
-    assert f"\n### F0006 · 00:01:10.0–00:01:20.0 · img 00:01:10.5 · = F0001\n{fpos}/F0001_000000.jpg (revisita de F0001)\n" in b2
-    assert "revisit of" not in b1 + b2 and "\n- (no speech)\n" in b2
-    assert "(cont.) S2:" in b2
-    tr = (bdir / "transcript.md").read_text(encoding="utf-8")
-    assert tr.startswith("# Transcript · Reunião de teste\nDuration 00:02:00.0 · 9 cues · Speakers: S1 = Ana (79%)")
-    assert result["batches"]["language"] == "en" and [e["n_images"] for e in result["batches"]["batches"]] == [3, 4]
-    assert check_run.parse_batch(b2).images == 4
-
-
 @pytest.mark.parametrize("language", ["pt", "en", "es", "und"])
-def test_revisit_path_marker_is_language_independent(tmp_path, language):
-    """The suffix of an image path line is always " (revisita de Fxxxx)": the analyst role and
-    tests/check_run.py match it literally, whatever language the labels follow."""
-    result, fpos, _, bdir = run(tmp_path, language=language)
+def test_labels_and_revisit_marker_are_english_whatever_the_language(tmp_path, language):
+    """The labels and the suffix of an image path line (" (revisit of Fxxxx)") do not follow the language of
+    the subtitles: the roles and tests/check_run.py match them literally. Only summary.json records it."""
+    result, fpos, bpos, bdir = run(tmp_path, language=language)
     b2 = (bdir / "batch_002.md").read_text(encoding="utf-8")
+    assert (bdir / "batch_001.md").read_bytes() == golden(GOLDEN_B001, fpos, bpos)
+    assert b2.encode("utf-8") == golden(GOLDEN_B002, fpos, bpos)
+    assert (bdir / "transcript.md").read_bytes() == golden(GOLDEN_TRANSCRIPT, fpos, bpos)
     marked = [ln for ln in b2.split("\n") if ln.endswith(")") and ln.startswith(fpos)]
-    assert marked == [f"{fpos}/F0001_000000.jpg ({REVISIT_MARK} F0001)"] == [f"{fpos}/F0001_000000.jpg (revisita de F0001)"]
+    assert marked == [f"{fpos}/F0001_000000.jpg ({REVISIT_MARK} F0001)"] == [f"{fpos}/F0001_000000.jpg (revisit of F0001)"]
     assert [e["n_images"] for e in result["batches"]["batches"]] == [3, 4]
     assert check_run.parse_batch(b2).images == 4
-    assert all("revisit_of" not in labels for labels in LABELS.values())
+    assert "revisit_of" not in LABELS and "language" not in result["batches"]
+    assert result["summary"]["language"] == language
 
 
-def test_label_language():
-    assert label_language({"language": "pt-BR"}, {"vtt": {"language": "en"}}) == "pt"
-    assert label_language({}, {"vtt": {"language": "pt"}}) == "pt"
-    assert label_language({"language": None}, {"vtt": {"language": "es"}}) == "en"
-    assert label_language({}, {"vtt": {"language": "und"}}) == "en"
-    assert label_language(None, None) == "en"
-
-
-def test_meta_language_override(tmp_path):
-    result, _, _, bdir = run(tmp_path, language="und", meta_extra={"language": "pt-BR"})
-    assert (bdir / "batch_001.md").read_text(encoding="utf-8").startswith("# Lote B001 de 2")
+def test_meta_language_goes_to_the_summary_only(tmp_path):
+    result, fpos, bpos, bdir = run(tmp_path, language="und", meta_extra={"language": "pt-BR"})
+    assert (bdir / "batch_001.md").read_bytes() == golden(GOLDEN_B001, fpos, bpos)
     assert result["summary"]["language"] == "pt-BR"
 
 
-def test_trecho_restarts_numbering_and_keeps_frame_ids(tmp_path):
+def test_range_restarts_numbering_and_keeps_frame_ids(tmp_path):
     result, fpos, bpos, bdir = run(tmp_path, params={**PARAMS, "range": [30.0, 75.0]})
     s = result["summary"]
     assert s["range"] == [30.0, 75.0] and s["n_frames"] == 4 and s["n_batches"] == 1
     assert s["batches"] == [[1, "F0003", "F0006", 25.0, 80.0, 4, 4]]
     md = (bdir / "batch_001.md").read_text(encoding="utf-8")
-    assert md.startswith("# Lote B001 de 1 · F0003–F0006 · 00:00:25.0–00:01:20.0\n"
-                         "Vídeo: Reunião de teste · 00:02:00.0 · 1568×882 · trecho 00:00:30.0–00:01:15.0\n")
-    assert "\nAnterior: — · Próximo: —\n" in md
-    assert f"\n### F0004 · 00:00:31.5–00:00:40.0 · img 00:00:32.0 · = F0002\n{fpos}/F0002_000011.jpg (revisita de F0002)\n" in md
-    assert f"\n{fpos}/F0001_000000.jpg (revisita de F0001)\n" in md
+    assert md.startswith("# Batch B001 of 1 · F0003–F0006 · 00:00:25.0–00:01:20.0\n"
+                         "Video: Test meeting · 00:02:00.0 · 1568×882 · range 00:00:30.0–00:01:15.0\n")
+    assert "\nPrevious: — · Next: —\n" in md
+    assert f"\n### F0004 · 00:00:31.5–00:00:40.0 · img 00:00:32.0 · = F0002\n{fpos}/F0002_000011.jpg (revisit of F0002)\n" in md
+    assert f"\n{fpos}/F0001_000000.jpg (revisit of F0001)\n" in md
     assert check_run.parse_batch(md).images == 4
     assert not (bdir / "batch_002.md").exists()
     tr = (bdir / "transcript.md").read_text(encoding="utf-8")
-    assert "Duração 00:02:00.0 · trecho 00:00:30.0–00:01:15.0 · 5 falas" in tr
+    assert "Duration 00:02:00.0 · range 00:00:30.0–00:01:15.0 · 5 cues" in tr
     assert "(C0004)" in tr and "(C0008)" in tr and "(C0001" not in tr and "(C0009)" not in tr
     assert result["batches"]["params"]["range"] == [30.0, 75.0]
     with pytest.raises(ValueError, match="no frames"):
@@ -401,9 +380,9 @@ def test_no_cues_and_plain_cues(tmp_path):
 
     _, _, _, bdir = run(tmp_path / "a", cues_fn=no_cues)
     md = (bdir / "batch_001.md").read_text(encoding="utf-8")
-    assert "\nFalantes: (sem fala no lote)\n" in md and md.count("- (sem fala)") == 4
+    assert "\nSpeakers: (no speech in this batch)\n" in md and md.count("- (no speech)") == 4
     tr = (bdir / "transcript.md").read_text(encoding="utf-8")
-    assert tr == "# Transcrição · Reunião de teste\nDuração 00:02:00.0 · 0 falas\n\n(sem legenda)\n"
+    assert tr == "# Transcript · Test meeting\nDuration 00:02:00.0 · 0 cues\n\n(no subtitles)\n"
 
     def plain(c):
         c["speakers"] = []
@@ -412,16 +391,16 @@ def test_no_cues_and_plain_cues(tmp_path):
 
     _, _, _, bdir = run(tmp_path / "b", cues_fn=plain)
     md = (bdir / "batch_001.md").read_text(encoding="utf-8")
-    assert "\nFalantes: (legenda sem rótulos de falante)\n" in md
-    assert "\n- C0001 00:00:01.2–00:00:04.0 Bom dia, vamos abrir o painel de vendas.\n" in md
+    assert "\nSpeakers: (subtitles without speaker labels)\n" in md
+    assert "\n- C0001 00:00:01.2–00:00:04.0 Good morning, let's open the sales dashboard.\n" in md
     tr = (bdir / "transcript.md").read_text(encoding="utf-8").split("\n")
-    assert tr[1] == "Duração 00:02:00.0 · 9 falas"
-    assert tr[3].startswith("[00:00:01.2 · F0001–F0002 · B001] Bom dia,") and tr[3].endswith("(C0001–C0003)")
+    assert tr[1] == "Duration 00:02:00.0 · 9 cues"
+    assert tr[3].startswith("[00:00:01.2 · F0001–F0002 · B001] Good morning,") and tr[3].endswith("(C0001–C0003)")
 
 
 def test_over_budget_warning(tmp_path):
     def long_text(c):
-        c["cues"][5]["text"] = "palavra " * 1200 + "fim."
+        c["cues"][5]["text"] = "words " * 1600 + "end."   # 9,604 characters: above the limit of 8,000
 
     result, _, _, _ = run(tmp_path, params={**PARAMS, "max_text_chars": 8000}, cues_fn=long_text)
     over = [e for e in result["batches"]["batches"] if e["over_budget"]]
@@ -443,11 +422,11 @@ def test_merged_tail_over_the_text_limit_warns(tmp_path):
         return ([(e["id"], e["frames"], e["chars"], e["over_budget"]) for e in result["batches"]["batches"]],
                 [w for w in result["summary"]["warnings"] if w.startswith("batches:")])
 
-    batches, warnings = batches_and_warnings(tmp_path / "cauda")
+    batches, warnings = batches_and_warnings(tmp_path / "tail")
     assert batches == [("B001", ["F0001", "F0004"], 0, False), ("B002", ["F0005", "F0008"], 200, True)]
     assert warnings == ["batches: B002 has 200 characters of speech (limit 100)"]   # not "frame ... alone exceeds"
     # without the tail rule (a last batch of 1 frame is long enough), the same speech stays within the limit
-    batches, warnings = batches_and_warnings(tmp_path / "sem cauda", tail_min_frames=1)
+    batches, warnings = batches_and_warnings(tmp_path / "no tail", tail_min_frames=1)
     assert batches == [("B001", ["F0001", "F0004"], 0, False), ("B002", ["F0005", "F0007"], 100, False),
                        ("B003", ["F0008", "F0008"], 100, False)]
     assert warnings == []
@@ -466,8 +445,8 @@ def test_deterministic_and_stale_files_removed(tmp_path):
     first = {p.name: p.read_bytes() for p in bdir.iterdir()}
     shutil.rmtree(bdir)
     bdir.mkdir()
-    (bdir / "batch_007.md").write_text("velho", encoding="utf-8")
-    (bdir / "sheet_009.jpg").write_bytes(b"velho")
+    (bdir / "batch_007.md").write_text("old", encoding="utf-8")
+    (bdir / "sheet_009.jpg").write_bytes(b"old")
     (bdir / "stage.json").write_text("{}", encoding="utf-8")
     run(tmp_path)
     second = {p.name: p.read_bytes() for p in bdir.iterdir() if p.name != "stage.json"}
@@ -478,17 +457,17 @@ def test_deterministic_and_stale_files_removed(tmp_path):
 # --- real VTT on synthetic frames (no ffmpeg) ------------------------------------------------------
 
 @pytest.mark.real
-def test_real_meta_entrega_md_has_speakers_and_overlaps(real_fixture, tmp_path):
+def test_real_delivery_goal_md_has_speakers_and_overlaps(real_fixture, tmp_path):
     from va.vtt import run_cues_stage
 
-    fx = real_fixture("meta_entrega")
+    fx = real_fixture("delivery_goal")
     duration = fx["expect"]["duration_s"]
     cues = run_cues_stage(fx["vtt"], {}, tmp_path / "cues", duration)
     fdir = tmp_path / "frames"
     fdir.mkdir()
     Image.new("RGB", (160, 90), (90, 90, 90)).save(fdir / "frame.jpg")
     starts = [float(t) for t in range(0, int(duration), 15)]
-    frames = {"video": {"title": "meta_entrega", "duration_s": duration, "width": 1920, "height": 1080},
+    frames = {"video": {"title": "delivery_goal", "duration_s": duration, "width": 1920, "height": 1080},
               "range": [0.0, duration], "output_size": [1568, 882], "frames_dir": fdir.as_posix(),
               "frames": [{"id": f"F{i + 1:04d}", "file": "frame.jpg" if i == 0 else f"F{i + 1:04d}.jpg",
                           "start": t, "end": starts[i + 1] if i + 1 < len(starts) else duration, "captured_at": t,

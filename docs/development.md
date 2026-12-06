@@ -9,20 +9,20 @@ For manual use, without Claude, from the skill folder (on Windows, `python` inst
 Windows paths):
 
 ```bash
-python3 scripts/prepare.py ~/Videos/reuniao.mp4                       # only warms up the cache
+python3 scripts/prepare.py ~/Videos/meeting.mp4                       # only warms up the cache
 python3 scripts/prepare.py --gc 30                                    # deletes from the cache the videos unused for 30 days
 python3 scripts/explain.py --frames-json <frames.json> --frame F0042  # why this frame was kept
-python3 scripts/calibrate.py ~/Videos/reuniao.mp4 --grid "sensitivity=normal,high"   # compares parameters
-python3 scripts/prepare.py ~/Videos/reuniao.mp4 --num-speakers 3      # transcribes it when there is no .vtt, then warms up the cache
+python3 scripts/calibrate.py ~/Videos/meeting.mp4 --grid "sensitivity=normal,high"   # compares parameters
+python3 scripts/prepare.py ~/Videos/meeting.mp4 --num-speakers 3      # transcribes it when there is no .vtt, then warms up the cache
 python3 check_environment.py                                          # checks the environment, without changing anything
-~/deepface-env/bin/python scripts/webcam_mask.py ~/Videos/reuniao.mp4 --timeline webcam.json   # webcam over time by hand (prepare.py already runs it)
+~/deepface-env/bin/python scripts/webcam_mask.py ~/Videos/meeting.mp4 --timeline webcam.json   # webcam over time by hand (prepare.py already runs it)
 ```
 
 On Windows, the Python of the DeepFace environment is in its `Scripts` folder; in PowerShell, the last
 line is:
 
 ```powershell
-& "$env:USERPROFILE\deepface-env\Scripts\python.exe" scripts/webcam_mask.py "C:\Videos\reuniao.mp4" --timeline webcam.json
+& "$env:USERPROFILE\deepface-env\Scripts\python.exe" scripts/webcam_mask.py "C:\Videos\meeting.mp4" --timeline webcam.json
 ```
 
 `python3 scripts/prepare.py --help` lists all the options. The `frames.json` of a video is in
@@ -73,14 +73,13 @@ node tests/harness.mjs                   # optional: the workflow, with simulate
   uses no npm package). It runs `workflow/video-analysis.js`
   with simulated agents: happy path, a batch that skips frames, failures, resume, several videos and the
   two role modes.
-- `check_run.py` checks the ledger, whether the prompts cite the batches without copying cues, whether
-  the reports cover all the frames and whether the final report answers the objective. The ledger and
-  prompt checks follow the run's curation (`options.curation`). With the default `plan`,
-  `Integrado até o lote` can go from `000`, as the INIT writes it, up to the last batch analysed, and only
-  the prompt of batch 1 is required; those of the other batches are checked when they exist. With
-  `--curation batches`, the ledger must be integrated up to the second-to-last or the last batch analysed,
-  and each batch needs its own prompt. A run without `options.curation` predates the option, had the NEXT
-  and is checked as `batches`.
+- `check_run.py` checks the ledger, whether the prompts cite the batches without copying cues, whether the
+  reports cover all the frames and whether the final report answers the objective. The ledger and prompt
+  checks follow the run's curation (`options.curation`). With the default `plan`, `Integrated through batch`
+  can go from `000`, as the INIT writes it, up to the last batch analysed, and only the prompt of batch 1 is
+  required; those of the other batches are checked when they exist. With `--curation batches`, the ledger
+  must be integrated up to the second-to-last or the last batch analysed, and each batch needs its own
+  prompt.
 - The transcription tests (`test_transcript.py`, `test_transcription_env.py`, `test_transcribe_script.py`
   and the transcription part of `test_prepare_cli.py`) need neither WhisperX nor a network: a fake
   `transcribe.py`, fake environments and an in-memory punkt stand in for them.
@@ -102,18 +101,33 @@ recordings stays on your machine, in two places that `.gitignore` covers: the li
 [`tests/data/vtt/README.md`](../tests/data/vtt/README.md), and `tests/test_data_files.py` checks it.
 `.gitattributes` turns off line-ending conversion for the `.vtt` files, which the tests read byte by byte.
 
+### Migration note: fixture ids in 2.0
+
+In 2.0 the ids of the real-video fixtures became English. If you have a `tests/fixtures.local.json`,
+rename its keys as below: a key that is not a known id makes the test session fail at collection, with
+the list of the unknown keys and of the expected ids. `tests/data/baseline/qa_1405.json` keeps its name.
+
+| id up to 1.x | id from 2.0 |
+|---|---|
+| `resenha_qa_1405` | `qa_review_1405` |
+| `prazo_real_entregas` | `delivery_deadline` |
+| `meta_entrega` | `delivery_goal` |
+| `subindo_primeira_vm` | `first_vm_launch` |
+| `painel_demo` | `dashboard_demo` |
+| `aba_pesquisas` | `surveys_tab` |
+
 ## Versions
 
 | component | version | constant in `scripts/va/__init__.py` |
 |---|---|---|
-| skill | `1.2.0` | `VERSION` |
+| skill | `2.0.0` | `VERSION` |
 | frame extraction and deduplication | `dedup-1.2` | `ALGO_VERSION` |
 | subtitle parser | `vtt-1.1` | `PARSER_VERSION` |
-| alignment, batches and rendering | `render-1.2` | `RENDER_VERSION` |
+| alignment, batches and rendering | `render-1.3` | `RENDER_VERSION` |
 | webcam timeline | `webcam-1.1` | `WEBCAM_VERSION` |
 | local transcription (WhisperX 3.8.6) | `transcript-1.0` | `TRANSCRIBE_VERSION` |
 | screenshots for the speaker count (`--speaker-shots`) | `shots-1.1` | `SHOTS_VERSION` |
-| `workflow_args` contract | `1` | `SCHEMA_VERSION` |
+| `workflow_args` contract | `2` | `SCHEMA_VERSION` |
 
 The stage versions go into the cache keys: changing one of them redoes only the affected stage and the
 following ones.
@@ -125,7 +139,6 @@ video-analysis/
 ├── SKILL.md                 the skill's instructions for Claude Code
 ├── setup.md                 setup procedure
 ├── check_environment.py     checks Python, ffmpeg, agents, workflow, permissions, the transcription and the optional DeepFace
-├── verificar_ambiente.py    old name of check_environment.py, kept so that old instructions still work
 ├── agents/                  roles of the curator (Opus) and the analyst (Sonnet)
 ├── workflow/                video-analysis.js, the Workflow script
 ├── scripts/

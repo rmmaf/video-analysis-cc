@@ -3,7 +3,7 @@ Run with --run-slow (or VA_RUN_SLOW=1); skips when tests/fixtures.local.json, an
 fixture video is missing.
 
 - D = reference decode: ffmpeg -skip_frame:v noref -i X -an -vf fps=2,scale=640:360,format=gray -f null -
-- painel_demo (28 min, 1080p60, B-frames): cold run <= 1.8 D + 15 s and <= 0.15 x realtime.
+- dashboard_demo (28 min, 1080p60, B-frames): cold run <= 1.8 D + 15 s and <= 0.15 x realtime.
 - Teams 1080p16 (qa_1405): <= 0.06 x realtime.
 - peak working set of the Python process <= 400 MB (the stage runs in a child process).
 - warm cache: prepare.py end to end on a fully cached video <= 2 s (no ffprobe, no tool check,
@@ -78,12 +78,12 @@ def _stage_in_child(src, out) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def test_painel_demo_1080p60(fixtures_db, tmp_path):
-    src = _video(fixtures_db, "painel_demo")
-    exp = fixture_entry(fixtures_db, "painel_demo")["expect"]
+def test_dashboard_demo_1080p60(fixtures_db, tmp_path):
+    src = _video(fixtures_db, "dashboard_demo")
+    exp = fixture_entry(fixtures_db, "dashboard_demo")["expect"]
     d = _reference_decode(src)
     r = _stage_in_child(src, tmp_path / "frames-metric")
-    print(f"\npainel_demo: D={d:.1f}s stage={r['elapsed']:.1f}s ({r['elapsed'] / r['duration']:.3f}x realtime, "
+    print(f"\ndashboard_demo: D={d:.1f}s stage={r['elapsed']:.1f}s ({r['elapsed'] / r['duration']:.3f}x realtime, "
           f"{r['elapsed'] / d:.2f} D) peak={r['peak_mb']:.0f} MB frames={r['frames']} samples={r['samples']}")
     assert r["elapsed"] <= exp["max_decode_multiple"] * d + exp["max_decode_overhead_s"]
     assert r["elapsed"] <= exp["max_realtime_factor"] * r["duration"]
@@ -91,8 +91,8 @@ def test_painel_demo_1080p60(fixtures_db, tmp_path):
 
 
 def test_teams_1080p16(fixtures_db, tmp_path):
-    src = _video(fixtures_db, "resenha_qa_1405")
-    exp = fixture_entry(fixtures_db, "resenha_qa_1405")["expect"]
+    src = _video(fixtures_db, "qa_review_1405")
+    exp = fixture_entry(fixtures_db, "qa_review_1405")["expect"]
     r = _stage_in_child(src, tmp_path / "frames-teams")
     print(f"\nqa_1405: stage={r['elapsed']:.1f}s ({r['elapsed'] / r['duration']:.3f}x realtime) peak={r['peak_mb']:.0f} MB "
           f"frames={r['frames']}")
@@ -104,8 +104,8 @@ def test_warm_cache_prepare_cli(fixtures_db, tmp_path):
     """design §9: warm cache <= 2 s per video, through the real CLI (cache-only mode, fresh
     workspace): the second run must hit every stage. Measured 0.6 s (was 4.5 s before the
     cached probe.json, the need-based tool check and the numpy-free frame params)."""
-    src = _video(fixtures_db, "prazo_real_entregas")
-    limit = fixture_entry(fixtures_db, "painel_demo")["expect"]["max_warm_cache_s"]
+    src = _video(fixtures_db, "delivery_deadline")
+    limit = fixture_entry(fixtures_db, "dashboard_demo")["expect"]["max_warm_cache_s"]
     home = tmp_path / "h"
     cmd = [sys.executable, "-B", str(SCRIPTS_DIR / "prepare.py"), str(src), "--home", str(home), "--quiet", "--jobs", "2"]
     cold = subprocess.run(cmd, capture_output=True, timeout=600, creationflags=CREATE_NO_WINDOW)

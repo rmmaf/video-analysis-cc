@@ -333,8 +333,9 @@ def slugify(stem: str, max_len: int = 24) -> str:
     NFKD, drop combining marks and quotes (’ ‘ “ ” ' " `), lowercase, runs of [^a-z0-9] -> "-",
     cut to ``max_len`` chars at a "-". A Teams stamp ``yyyymmdd_hhmmss`` (or with a space)
     is appended as "-yyyymmdd-hhmmss"; the base is then the text before the stamp (the text
-    after it is the "Gravação de Reunião" suffix), or the text after it when nothing comes
-    before. Empty result -> "video". At most max_len + 16 chars.
+    after it is the suffix Teams adds in the language of its interface: "Meeting Recording",
+    or "Gravação de Reunião" in Portuguese), or the text after it when nothing comes before.
+    Empty result -> "video". At most max_len + 16 chars.
     """
     text = unicodedata.normalize("NFKD", str(stem))
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
@@ -439,7 +440,7 @@ def _key_spaces(name: str) -> str:
 
 
 # Tried in order, only when the literal name is missing: NFC/NFD difference, then case,
-# then curly vs straight quotes, then runs of spaces ("workfolder  shared").
+# then curly vs straight quotes, then runs of spaces ("team  meetings").
 _NAME_KEYS = (_key_nfc, nfc_casefold, _key_quotes, _key_spaces)
 _GLOB_KEYS = (nfc_casefold, _key_quotes)
 

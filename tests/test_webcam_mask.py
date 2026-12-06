@@ -52,7 +52,7 @@ def test_valid_score_reaches_deepface(run, score, seen):
     number, and the script goes on to open the video."""
     code, err = run(score)
     assert f"deepface score={seen}\n" in err
-    assert code == 1 and "esperava um video, achei 0" in err
+    assert code == 1 and "expected one video, found 0" in err
 
 
 @pytest.mark.parametrize("score", ["", "abc", "0,85", "nan", "inf", "-inf", "-0.85", "0", "0.74", "1", "1.0",
@@ -62,8 +62,8 @@ def test_invalid_score_stops_before_deepface(run, score):
     score lets in false faces, which become ignored regions when they move; at 1 YuNet finds no face."""
     code, err = run(score)
     assert code == 1
-    assert err == f"yunet_score_threshold={score!r}: use um numero com ponto, de 0.75 ate menos de 1" \
-                  " (sem a variavel, 0.85)\n"
+    assert err == f"yunet_score_threshold={score!r}: use a number with a decimal point, from 0.75 to less than 1" \
+                  " (without the variable, 0.85)\n"
 
 
 # --- the probe (--probe) and the video path, with the real numpy -----------------------------------------
@@ -220,13 +220,13 @@ def mask(tmp_path):
 
 def test_probe_without_a_face_skips_the_full_scan(mask, tmp_path):
     """No face in the probe: an empty timeline marked "scan": "probe", and the full scan never starts."""
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
-    out = tmp_path / "linha.json"
+    out = tmp_path / "timeline.json"
     code, stdout, stderr, calls = mask(video, "--probe", 12, "--timeline", out)
     assert code == 0, stderr
-    assert stdout.splitlines() == ["nenhuma webcam achada"]
-    assert "sondagem: 12 de 12 amostras, em " in stderr and "sem a varredura completa" in stderr
+    assert stdout.splitlines() == ["no webcam found"]
+    assert "probe: 12 of 12 samples, in " in stderr and "skipping the full scan" in stderr
     assert calls.count("seek") == 12 and "pass" not in calls
     doc = json.loads(out.read_text(encoding="utf-8"))
     assert doc["scan"] == "probe" and doc["ignore_timeline"] == [] and doc["step_s"] is None
@@ -239,9 +239,9 @@ def test_probe_without_a_face_skips_the_full_scan(mask, tmp_path):
 def test_probe_with_a_face_runs_the_full_scan(mask, tmp_path):
     """A face in the same place in 2 or more probe samples: the full scan runs (from the start of the video)
     and the timeline says "scan": "full"; a still face (a photo) makes no span."""
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
-    out = tmp_path / "linha.json"
+    out = tmp_path / "timeline.json"
     code, stdout, stderr, calls = mask(video, "--probe", 6, "--timeline", out, faces="one")
     assert code == 0, stderr
     assert calls.count("seek") == 6 and calls.count("pass") == 1
@@ -252,9 +252,9 @@ def test_probe_with_a_face_runs_the_full_scan(mask, tmp_path):
 
 
 def test_without_probe_the_timeline_is_a_full_scan(mask, tmp_path):
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
-    out = tmp_path / "linha.json"
+    out = tmp_path / "timeline.json"
     code, _, stderr, calls = mask(video, "--timeline", out)
     assert code == 0, stderr
     assert "seek" not in calls and calls.count("pass") == 1
@@ -272,16 +272,16 @@ def test_variable_frame_rate_keeps_the_time(mask, tmp_path):
     scan times each sample by the frame's timestamp, so the span is the same as at a constant frame rate
     (24-56 s: one 2 s step around the samples 26-54 s). Before, the probe saw the face once (no webcam)
     and frame / average fps put the span after the end of the face."""
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
     cfr, vfr = tmp_path / "cfr.json", tmp_path / "vfr.json"
     code, _, stderr, calls = mask(video, "--probe", 6, "--timeline", cfr, faces="window:25:55")
     assert code == 0, stderr
-    assert calls.count("pass") == 1 and "passada" not in stderr          # the seeks hit: no pass in the probe
+    assert calls.count("pass") == 1 and "a pass from start to end" not in stderr   # the seeks hit: no pass in the probe
     code, _, stderr, calls = mask(video, "--probe", 6, "--timeline", vfr, faces="window:25:55", vfr="burst")
     assert code == 0, stderr
     assert calls.count("seek") == 6 and calls.count("pass") == 2         # the probe's pass, then the full scan
-    assert "sondagem: 6 de 6 amostras, com passada do comeco ao fim" in stderr
+    assert "probe: 6 of 6 samples, with a pass from start to end" in stderr
     doc = json.loads(vfr.read_text(encoding="utf-8"))
     p = doc["probe"]
     assert (p["samples"], p["complete"], p["walked"], p["best_hits"]) == (6, True, True, 3) and doc["scan"] == "full"
@@ -289,18 +289,18 @@ def test_variable_frame_rate_keeps_the_time(mask, tmp_path):
 
 
 @pytest.mark.parametrize("stub, needle, covered", [
-    ({"end": 20}, "sondagem incompleta: 2 de 6 partes do video cobertas", 2),     # stops at 20 s of 60
-    ({"open_fail": "2,3"}, "sondagem incompleta: 0 de 6 partes do video cobertas", 0),   # the probe's captures
+    ({"end": 20}, "incomplete probe: 2 of 6 parts of the video covered", 2),     # stops at 20 s of 60
+    ({"open_fail": "2,3"}, "incomplete probe: 0 of 6 parts of the video covered", 0),   # the probe's captures
 ])
 def test_a_probe_that_does_not_cover_the_video_goes_on_to_the_full_scan(mask, tmp_path, stub, needle, covered):
     """Without samples from the whole video, "no webcam" is not known: the full scan runs instead of an
     empty probe-only timeline that the cache would keep."""
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
-    out = tmp_path / "linha.json"
+    out = tmp_path / "timeline.json"
     code, stdout, stderr, calls = mask(video, "--probe", 6, "--timeline", out, **stub)
     assert code == 0, stderr
-    assert needle in stderr and calls[-1] == "pass" and "sem a varredura completa" not in stderr
+    assert needle in stderr and calls[-1] == "pass" and "skipping the full scan" not in stderr
     doc = json.loads(out.read_text(encoding="utf-8"))
     assert doc["scan"] == "full" and doc["probe"]["complete"] is False and doc["probe"]["covered"] == covered
 
@@ -309,13 +309,13 @@ def test_a_short_video_goes_to_the_full_scan(mask, tmp_path):
     """8 s of video with a face all along: prepare.py asks for a 1-sample probe (one every 10 s), and one
     sample cannot show the face in the 2 the probe needs, so it would always say "no webcam" (and the cache
     would keep that). The script goes straight to the full scan, which finds the face."""
-    video = tmp_path / "curto.mp4"
+    video = tmp_path / "short.mp4"
     video.write_bytes(b"")
-    out = tmp_path / "linha.json"
+    out = tmp_path / "timeline.json"
     code, stdout, stderr, calls = mask(video, "--probe", 1, "--timeline", out, faces="window:0:8", seconds=8)
     assert code == 0, stderr
-    assert "nao dizem que nao ha webcam; segue a varredura completa (video curto)" in stderr
-    assert "seek" not in calls and calls.count("pass") == 1 and "nenhuma webcam achada" not in stdout
+    assert "cannot tell that there is no webcam; going on to the full scan (short video)" in stderr
+    assert "seek" not in calls and calls.count("pass") == 1 and "no webcam found" not in stdout
     doc = json.loads(out.read_text(encoding="utf-8"))
     assert doc["scan"] == "full" and doc["probe"] is None and len(spans_of(out)) == 1
 
@@ -323,25 +323,26 @@ def test_a_short_video_goes_to_the_full_scan(mask, tmp_path):
 def test_a_still_screen_at_the_end_is_covered(mask, tmp_path):
     """No frame in the last part of a variable frame rate video (the screen did not change): the pass ends
     before the end, but within the last 2 parts, and the probe still counts."""
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
-    out = tmp_path / "linha.json"
+    out = tmp_path / "timeline.json"
     code, stdout, stderr, calls = mask(video, "--probe", 6, "--timeline", out, vfr="tail")
     assert code == 0, stderr
-    assert stdout.splitlines() == ["nenhuma webcam achada"] and calls.count("pass") == 1   # the probe's pass only
+    assert stdout.splitlines() == ["no webcam found"] and calls.count("pass") == 1   # the probe's pass only
     doc = json.loads(out.read_text(encoding="utf-8"))
     p = doc["probe"]
     assert doc["scan"] == "probe" and (p["samples"], p["covered"], p["complete"], p["walked"]) == (5, 6, True, True)
 
 
 def test_brackets_in_the_name_are_literal(mask, tmp_path):
-    """The path is taken as it is before the wildcard: "[1]" would be a character class for glob."""
-    video = tmp_path / "Reunião [1].mp4"
+    """The path is taken as it is before the wildcard: "[1]" would be a character class for glob. The name
+    has an accent on purpose: the wildcard is there for accented names written decomposed."""
+    video = tmp_path / "Café [1].mp4"
     video.write_bytes(b"")
     code, stdout, stderr, _ = mask(video, "--probe", 3)
     assert code == 0, stderr
-    assert stdout.splitlines() == ["nenhuma webcam achada"]
-    code, _, stderr, _ = mask(tmp_path / "Reuni*o ?1?.mp4", "--probe", 3)   # the wildcard still works
+    assert stdout.splitlines() == ["no webcam found"]
+    code, _, stderr, _ = mask(tmp_path / "Caf* ?1?.mp4", "--probe", 3)   # the wildcard still works
     assert code == 0, stderr
 
 
@@ -367,9 +368,9 @@ def test_watch_stdin_leaves_a_normal_run_alone(mask, tmp_path, faces, scan):
     ends as without the flag: exit 0 and the timeline. The thread that waits on stdin must not sit inside
     sys.stdin's reader: Python closes it when it ends and, finding its lock taken, stops with a fatal error
     after the work is done (seen in a real run with DeepFace, whose timeline prepare.py then dropped)."""
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
-    out, log = tmp_path / "linha.json", tmp_path / "webcam_mask.log"
+    out, log = tmp_path / "timeline.json", tmp_path / "webcam_mask.log"
     env = {k: v for k, v in os.environ.items() if k.lower() != "yunet_score_threshold"}
     env.update(PYTHONPATH=str(tmp_path / "stubs"), PYTHONIOENCODING="utf-8", STUB_LOG=str(tmp_path / "cv2.log"))
     if faces:
@@ -386,9 +387,9 @@ def test_the_script_does_not_outlive_prepare(mask, tmp_path):
     stays open while it waits. Killed hard (by the task manager, say), prepare.py takes no child process
     with it, but the pipe closes, and the script exits instead of scanning on alone, with nobody to read
     the timeline. Here the stand-in capture takes 2 min to open and writes a tick every 0.1 s meanwhile."""
-    video = tmp_path / "reuniao.mp4"
+    video = tmp_path / "meeting.mp4"
     video.write_bytes(b"")
-    ticks, pid_file, vdir = tmp_path / "cv2.log", tmp_path / "prepare.pid", tmp_path / "cache" / "reuniao-1234abcd"
+    ticks, pid_file, vdir = tmp_path / "cv2.log", tmp_path / "prepare.pid", tmp_path / "cache" / "meeting-1234abcd"
     prepare = (f"import os, sys\nsys.path.insert(0, {str(SCRIPTS_DIR)!r})\nfrom va import webcam\n"
                f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
                f"webcam.make_timeline(python=sys.executable, script={str(SCRIPTS_DIR / 'webcam_mask.py')!r}, "
@@ -404,7 +405,7 @@ def test_the_script_does_not_outlive_prepare(mask, tmp_path):
         proc.kill()
         proc.wait(timeout=30)
     log = vdir / "webcam-k1" / "webcam_mask.log"
-    assert wait_for(lambda: "a entrada padrao fechou (o prepare.py parou): saindo" in text_of(log), 30), \
+    assert wait_for(lambda: "standard input closed (prepare.py stopped): exiting" in text_of(log), 30), \
         text_of(log)[-400:]
     time.sleep(0.5)            # os._exit comes right after the message; a last tick may land in between
     n = text_of(ticks).count("tick")

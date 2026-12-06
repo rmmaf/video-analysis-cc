@@ -23,9 +23,9 @@ args = sys.argv[1:]
 out = args[args.index("--timeline") + 1]
 probe = int(args[args.index("--probe") + 1]) if "--probe" in args else 0
 spec = json.loads(open(args[0], encoding="utf-8").read() or "{}")
-print("rodando", " ".join(args[1:]), file=sys.stderr)
+print("running", " ".join(args[1:]), file=sys.stderr)
 if spec.get("fail"):
-    sys.exit("o OpenCV nao abriu o video")
+    sys.exit("OpenCV could not open the video")
 if spec.get("garbage"):
     open(out, "w").write("{")
     sys.exit(0)
@@ -44,29 +44,29 @@ def fake(tmp_path):
     script.write_text(FAKE_MASK, encoding="utf-8")
 
     def make(spec: dict, scan: str = "probe", key: str = "k1"):
-        video = tmp_path / "Reunião [1].mp4"
+        video = tmp_path / "Café [1].mp4"   # brackets and an accent: the path reaches the script as it is
         video.write_text(json.dumps(spec), encoding="utf-8")
         return webcam.make_timeline(python=sys.executable, script=script, video_path=video,
-                                    video_dir=tmp_path / "cache" / "reuniao-1234abcd", key=key, scan=scan,
+                                    video_dir=tmp_path / "cache" / "meeting-1234abcd", key=key, scan=scan,
                                     duration_s=115.0)
 
     return make
 
 
 def test_key_follows_the_video_and_the_score():
-    k = webcam.webcam_key("reuniao-1234abcd")
-    assert k == webcam.webcam_key("reuniao-1234abcd", None) and len(k) == 8
-    assert k != webcam.webcam_key("reuniao-1234abcd", "0.9") != webcam.webcam_key("outra-5678ef90")
+    k = webcam.webcam_key("meeting-1234abcd")
+    assert k == webcam.webcam_key("meeting-1234abcd", None) and len(k) == 8
+    assert k != webcam.webcam_key("meeting-1234abcd", "0.9") != webcam.webcam_key("other-5678ef90")
 
 
 def test_key_follows_the_detector(monkeypatch):
     """The setup's deepface version and YuNet weights are in the key: when the skill moves to another
     detector, the timelines are made again."""
-    keys = {webcam.webcam_key("reuniao-1234abcd")}
+    keys = {webcam.webcam_key("meeting-1234abcd")}
     monkeypatch.setitem(WEBCAM_DEFAULTS, "deepface_version", "0.0.105")
-    keys.add(webcam.webcam_key("reuniao-1234abcd"))
+    keys.add(webcam.webcam_key("meeting-1234abcd"))
     monkeypatch.setitem(WEBCAM_DEFAULTS, "yunet_sha256", "0" * 64)
-    keys.add(webcam.webcam_key("reuniao-1234abcd"))
+    keys.add(webcam.webcam_key("meeting-1234abcd"))
     assert len(keys) == 3
 
 
@@ -108,27 +108,27 @@ def test_estimate_follows_the_measurements():
 
 def test_make_timeline_keeps_it_in_the_cache(fake, tmp_path):
     res = fake({"spans": [SPAN]})
-    sdir = tmp_path / "cache" / "reuniao-1234abcd" / "webcam-k1"
+    sdir = tmp_path / "cache" / "meeting-1234abcd" / "webcam-k1"
     assert res == {"spans": [[0.0, 40.0, 0.8, 0.0, 0.2, 0.2]], "scan": "full",
                    "path": (sdir / "timeline.json").as_posix(), "seconds": res["seconds"]}
     assert sorted(p.name for p in sdir.iterdir()) == ["stage.json", "timeline.json", "webcam_mask.log"]
     log = (sdir / "webcam_mask.log").read_text(encoding="utf-8")
-    assert "rodando --timeline" in log and "--probe 12" in log           # 115 s: one probe frame every 10 s
+    assert "running --timeline" in log and "--probe 12" in log           # 115 s: one probe frame every 10 s
     assert "--watch-stdin" in log                                        # it exits if prepare.py dies
     stage = cache.read_stage(sdir)
     assert stage["stage"] == "webcam" and stage["key"] == "k1" and stage["scan"] == "full" and stage["n_spans"] == 1
-    assert stage["inputs"]["video"].endswith("Reunião [1].mp4")
-    hit = webcam.cached(tmp_path / "cache" / "reuniao-1234abcd", "k1")
+    assert stage["inputs"]["video"].endswith("Café [1].mp4")
+    hit = webcam.cached(tmp_path / "cache" / "meeting-1234abcd", "k1")
     assert hit["spans"] == res["spans"] and hit["scan"] == "full"
-    assert webcam.cached(tmp_path / "cache" / "reuniao-1234abcd", "k1", need_full=True) == hit
-    assert webcam.cached(tmp_path / "cache" / "reuniao-1234abcd", "outra") is None
+    assert webcam.cached(tmp_path / "cache" / "meeting-1234abcd", "k1", need_full=True) == hit
+    assert webcam.cached(tmp_path / "cache" / "meeting-1234abcd", "other") is None
 
 
 def test_a_probe_only_timeline_does_not_serve_on(fake, tmp_path):
     """No face in the probe: an empty timeline that auto reuses, but on (need_full) makes again."""
     res = fake({})
     assert res["spans"] == [] and res["scan"] == "probe"
-    vdir = tmp_path / "cache" / "reuniao-1234abcd"
+    vdir = tmp_path / "cache" / "meeting-1234abcd"
     assert webcam.cached(vdir, "k1")["spans"] == []
     assert webcam.cached(vdir, "k1", need_full=True) is None
     res = fake({}, scan="full")                                    # on: no --probe, a full scan
@@ -142,7 +142,7 @@ def test_a_probe_that_did_not_cover_the_video_is_not_kept(fake, tmp_path):
     with pytest.raises(webcam.WebcamError) as exc:
         fake({"uncovered": True})
     assert "stopped at a probe that did not cover the video" in str(exc.value)
-    vdir = tmp_path / "cache" / "reuniao-1234abcd"
+    vdir = tmp_path / "cache" / "meeting-1234abcd"
     assert not (vdir / "webcam-k1" / "stage.json").exists() and webcam.cached(vdir, "k1") is None
     fake({})                                                          # a covered probe is kept...
     stage = vdir / "webcam-k1" / "stage.json"
@@ -154,7 +154,7 @@ def test_a_probe_that_did_not_cover_the_video_is_not_kept(fake, tmp_path):
 
 
 @pytest.mark.parametrize("spec, needle", [
-    ({"fail": True}, "exited with 1: rodando --timeline"),
+    ({"fail": True}, "exited with 1: running --timeline"),
     ({"garbage": True}, "wrote no valid timeline"),
 ])
 def test_failure_leaves_no_complete_folder(fake, tmp_path, spec, needle):
@@ -162,8 +162,8 @@ def test_failure_leaves_no_complete_folder(fake, tmp_path, spec, needle):
         fake(spec)
     assert needle in str(exc.value)
     if spec.get("fail"):
-        assert "o OpenCV nao abriu o video" in str(exc.value)          # the end of the log
-    sdir = tmp_path / "cache" / "reuniao-1234abcd" / "webcam-k1"
+        assert "OpenCV could not open the video" in str(exc.value)     # the end of the log
+    sdir = tmp_path / "cache" / "meeting-1234abcd" / "webcam-k1"
     assert not (sdir / "stage.json").exists() and webcam.cached(sdir.parent, "k1") is None
 
 
@@ -172,14 +172,14 @@ def test_a_timeline_whose_lock_was_taken_is_not_published(tmp_path):
     lock meanwhile (the computer slept for more than 10 minutes), the timeline is not published."""
     script = tmp_path / "fake_mask.py"
     script.write_text(FAKE_MASK, encoding="utf-8")
-    video = tmp_path / "aula.mp4"
+    video = tmp_path / "lesson.mp4"
     video.write_text(json.dumps({"spans": [SPAN]}), encoding="utf-8")
-    vdir = tmp_path / "cache" / "aula-1234abcd"
-    lock = cache.VideoLock(vdir.parent / "aula.lock", heartbeat_s=3600)
+    vdir = tmp_path / "cache" / "lesson-1234abcd"
+    lock = cache.VideoLock(vdir.parent / "lesson.lock", heartbeat_s=3600)
     vdir.mkdir(parents=True)
     with lock:
-        (vdir.parent / "aula.lock").write_text(json.dumps({"token": "outro", "pid": 4242, "host": "outra"}),
-                                               encoding="utf-8")
+        (vdir.parent / "lesson.lock").write_text(json.dumps({"token": "other", "pid": 4242, "host": "other-host"}),
+                                                 encoding="utf-8")
         with pytest.raises(cache.LockLost):
             webcam.make_timeline(python=sys.executable, script=script, video_path=video, video_dir=vdir, key="k1",
                                  scan="full", duration_s=60.0, check=lock.check)
@@ -202,10 +202,10 @@ def test_run_process_keeps_stdin_open_until_the_script_ends(tmp_path):
 
 def test_incomplete_or_foreign_folders_are_not_used(fake, tmp_path):
     fake({"spans": [SPAN]})
-    vdir = tmp_path / "cache" / "reuniao-1234abcd"
+    vdir = tmp_path / "cache" / "meeting-1234abcd"
     stage = vdir / "webcam-k1" / "stage.json"
     doc = json.loads(stage.read_text(encoding="utf-8"))
-    stage.write_text(json.dumps({**doc, "key": "outra"}), encoding="utf-8")
+    stage.write_text(json.dumps({**doc, "key": "other"}), encoding="utf-8")
     assert webcam.cached(vdir, "k1") is None
     stage.write_text(json.dumps(doc), encoding="utf-8")
     (vdir / "webcam-k1" / "timeline.json").write_text('{"video": "x"}', encoding="utf-8")
@@ -216,7 +216,7 @@ def test_incomplete_or_foreign_folders_are_not_used(fake, tmp_path):
 
 # --- the DeepFace environment -------------------------------------------------------------------------------
 
-WEIGHTS = b"pesos da yunet"   # stands for the 232,589-byte file: its SHA-256 replaces the real one
+WEIGHTS = b"yunet weights"    # stands for the 232,589-byte file: its SHA-256 replaces the real one
 # a deepface that runs the detection of environment._DEEPFACE_CHECK (finding no face)
 DEEPFACE_RUNS = "class DeepFace:\n    @staticmethod\n    def extract_faces(**kw):\n        return []\n"
 
@@ -264,10 +264,10 @@ def fake_site(root: Path, version: str | None = "0.0.104", modules=("deepface", 
 
 
 def test_deepface_status_absent(tmp_path, monkeypatch):
-    monkeypatch.setenv("VA_DEEPFACE_ENV", str(tmp_path / "nenhum"))
+    monkeypatch.setenv("VA_DEEPFACE_ENV", str(tmp_path / "missing"))
     st = environment.deepface_status()
     assert st["ok"] is False and st["state"] == "absent" and st["version"] is None
-    assert st["env"] == (tmp_path / "nenhum").as_posix() and "no DeepFace environment at" in st["detail"]
+    assert st["env"] == (tmp_path / "missing").as_posix() and "no DeepFace environment at" in st["detail"]
     assert st["python"].endswith("/Scripts/python.exe" if sys.platform == "win32" else "/bin/python")
 
 
@@ -275,8 +275,8 @@ def test_deepface_env_dir_default_and_override(tmp_path, monkeypatch):
     monkeypatch.delenv("VA_DEEPFACE_ENV", raising=False)
     isolate_home(monkeypatch, tmp_path / "user")
     assert environment.deepface_env_dir() == tmp_path / "user" / "deepface-env"
-    monkeypatch.setenv("VA_DEEPFACE_ENV", f'"{tmp_path / "outro"}"')
-    assert environment.deepface_env_dir() == tmp_path / "outro"
+    monkeypatch.setenv("VA_DEEPFACE_ENV", f'"{tmp_path / "other"}"')
+    assert environment.deepface_env_dir() == tmp_path / "other"
     assert environment.deepface_env_dir(tmp_path / "arg") == tmp_path / "arg"
 
 
@@ -378,7 +378,7 @@ def test_install_deepface_runs_the_missing_steps(tmp_path, monkeypatch, weights)
 def test_install_deepface_replaces_damaged_weights(tmp_path, monkeypatch, weights):
     """Damaged weights are removed and downloaded again; before, any file in place was enough."""
     monkeypatch.setenv("VA_DEEPFACE_ENV", str(tmp_path / "env"))
-    weights.write_bytes(b"cortado")
+    weights.write_bytes(b"truncated")
     monkeypatch.setattr(environment, "deepface_status", lambda env=None: {"ok": False, "problem": "weights"})
     py = environment.deepface_python()
     py.parent.mkdir(parents=True)
@@ -543,7 +543,7 @@ def test_install_deepface_refuses_a_folder_that_is_not_an_environment(debian):
     """Only an environment is removed and made again: a folder of something else stays as it is, and nothing
     runs in it."""
     debian.env_dir.mkdir(parents=True)
-    (debian.env_dir / "notas.txt").write_text("x", encoding="utf-8")
+    (debian.env_dir / "notes.txt").write_text("x", encoding="utf-8")
     with pytest.raises(environment.SetupError, match="exists and is not a Python environment"):
         environment.install_deepface(runner=debian, opener=no_download)
-    assert debian.ran == [] and [p.name for p in debian.env_dir.iterdir()] == ["notas.txt"]
+    assert debian.ran == [] and [p.name for p in debian.env_dir.iterdir()] == ["notes.txt"]

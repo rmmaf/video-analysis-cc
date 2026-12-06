@@ -230,8 +230,7 @@ python -m pip install numpy Pillow
 
 The central folder (`~/video-analysis/`, or the folder in `VIDEO_ANALYSIS_HOME`) and its subfolders
 (`cache`, `runs`, `requests`, `roles`, `logs`) are created on first use. The permission rules and the
-request files point to it: do not move it. The `pedidos` subfolder of the earlier version is no longer
-used; if it is empty, the person may delete it.
+request files point to it: do not move it.
 
 The skill deletes and replaces whole folders inside it, and step 5 lets Claude Code read and edit
 everything under it without asking. So the verifier and `prepare.py` refuse, in every mode, a central
@@ -269,7 +268,9 @@ python "<skill folder>/check_environment.py" --install-agents
 
 Run it again whenever the skill is updated: the verifier warns when the installed copies differ from the
 skill's. In the meantime, `prepare.py` uses `inline` mode and reports `env.workflow_current: false`, and
-the skill passes the script inline to the Workflow instead of calling the old copy by name.
+the skill passes the script inline to the Workflow instead of calling the old copy by name. After an update
+from 1.x to 2.0 it is required: a workflow saved by 1.x refuses the arguments of 2.0 (`schema_version` 2),
+and the roles of 1.x write their reports under other names.
 
 ## Step 5 — permissions: read and write in the central folder without asking
 

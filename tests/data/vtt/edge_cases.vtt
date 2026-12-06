@@ -1,68 +1,68 @@
-﻿WEBVTT - casos de borda (sintético)
-Language: pt-BR
+﻿WEBVTT - edge cases (synthetic)
+Language: en-US
 Kind: captions
 
 NOTE
-Bloco de comentário com
-várias linhas: deve ser ignorado.
+Comment block with
+several lines: must be ignored.
 
 STYLE
-::cue(.amarelo) { color: yellow; }
+::cue(.yellow) { color: yellow; }
 
 REGION
-id:fala
+id:speech
 width:40%
 lines:3
 
 1
-00:00:01.000 --> 00:00:03.000 align:start position:10% line:0 size:50% region:fala
-<c.amarelo>Configuração</c> com <i>itálico</i> e <b>negrito</b>
+00:00:01.000 --> 00:00:03.000 align:start position:10% line:0 size:50% region:speech
+<c.yellow>Colored</c> with <i>italic</i> and <b>bold</b>
 
 2
 00:00:03.000 --> 00:00:05.000
-Karaokê <00:00:03.500>palavra <00:00:04.000>por <00:00:04.500>palavra
+Karaoke <00:00:03.500>word <00:00:04.000>by <00:00:04.500>word
 
-voz-com-classe
+voice-with-class
 00:00:05.000 --> 00:00:07.000
-<v.alto Maria Silva>Voz com classe</v> &amp; entidade &lt;tag&gt;
+<v.loud Maria Silva>Voice with class</v> &amp; entity &lt;tag&gt;
 
 00:00:07.000 --> 00:00:09.000
-Espaço&nbsp;duro e marca&lrm; invisível&#8203;zero
+Hard&nbsp;space and invisible&lrm; mark&#8203;zero
 
 00:00:10.000 --> 00:00:10.000
-Duração zero
+Zero length.
 
 00:00:13.000 --> 00:00:12.000
-Fim antes
+End before
 
 00:00:14.000 --> 00:00:16.000
-Primeira sem linha em branco
+First without a blank line
 00:00:16.000 --> 00:00:18.000
-Segunda colada na anterior
+Second glued to the previous
 
 00:00:18,500 --> 00:00:20,5
-Vírgula e fração curta
+Comma and short fraction
 
-NOTE comentário no meio dos cues
+NOTE comment between the cues
 
 00:21.000 --> 00:23.000
-Sem horas
+No hours
 
 00:00:23.000-->00:00:25.000
-SPEAKER_02: Falante WhisperX
+SPEAKER_02: WhisperX speaker
 
 00:00:25.000 --> 00:00:27.000
-FALANTE_?: Falante desconhecido
+SPEAKER_?: Unknown speaker
 
 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/18-1
 00:00:27.000 --> 00:00:29.000
-A pergunta é: isto não é falante
+The question is: this is not a speaker
 
 00:00:29.000 --> 00:00:31.000
-<v Ana>Primeira voz</v> <v Bruno>Segunda voz</v>
+<v Ana>First voice</v> <v Bruno>Second voice</v>
 
 00:00:31.000 --> 00:00:33.000
-<ruby>漢<rt>kan</rt></ruby> rubi
+<ruby>漢<rt>kan</rt></ruby> ruby
 
 00:00:33.000 --> 00:00:35.000
 <i></i>
@@ -71,9 +71,9 @@ A pergunta é: isto não é falante
    
 
 00:01:61.000 --> 00:01:62.000
-Segundos inválidos
+Invalid seconds
 
 00:00:37.000 --> 00:00:39.000
-Linha CRLF
+CRLF line
 
-00:00:39.000 --> 00:00:41.000Linha só CR um00:00:41.000 --> 00:00:43.000Linha só CR dois
+00:00:39.000 --> 00:00:41.000CR-only line one00:00:41.000 --> 00:00:43.000CR-only line two

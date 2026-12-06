@@ -17,8 +17,9 @@ from conftest import TESTS_DIR
     ("slow test: use --run-slow or VA_RUN_SLOW=1", "linux", "on request"),
     ("tests/fixtures.local.json not found: copy tests/fixtures.json to it and list your own recordings", "linux",
      "real recordings absent"),
-    ("fixture meta_entrega: not listed in tests/fixtures.local.json", "win32", "real recordings absent"),
-    ("fixture painel_demo not found", "linux", "real recordings absent"),
+    ("fixture delivery_goal: not listed in tests/fixtures.local.json", "win32", "real recordings absent"),
+    ("fixture dashboard_demo not found", "linux", "real recordings absent"),
+    ("delivery_deadline not found", "darwin", "real recordings absent"),
     ("needs PowerShell on Windows", "linux", "another system"),
     ("needs PowerShell on Windows", "win32", None),                    # Windows has PowerShell: it must run there
     ("the deadlock is in Windows' C runtime", "linux", "another system"),
@@ -33,9 +34,9 @@ from conftest import TESTS_DIR
      "win32", "another system"),
     ("run as root, which reads every folder whatever its permission bits", "linux", "privileges"),
     ("run as root, which reads every folder whatever its permission bits", "win32", None),
-    ("this file system does not tell Aula.mp4 from aula.mp4 (Windows, macOS): one file, one video", "darwin",
+    ("this file system does not tell Lesson.mp4 from lesson.mp4 (Windows, macOS): one file, one video", "darwin",
      "another system"),
-    ("this file system does not tell Aula.mp4 from aula.mp4 (Windows, macOS): one file, one video", "linux", None),
+    ("this file system does not tell Lesson.mp4 from lesson.mp4 (Windows, macOS): one file, one video", "linux", None),
     ("this file system has no hard links", "linux", None),
     ("on Windows no file name can have a control character below U+0020: the line and paragraph separators are "
      "tried", "win32", "another system"),

@@ -13,8 +13,7 @@ Read-only, except with the four action options, which the setup runs after the p
     python check_environment.py --home FOLDER            # another central folder (default: VIDEO_ANALYSIS_HOME or %USERPROFILE%\\video-analysis)
     python check_environment.py --claude-home FOLDER     # another Claude Code folder (default: VA_CLAUDE_HOME, CLAUDE_CONFIG_DIR or %USERPROFILE%\\.claude)
 
-On macOS the command is ``python3``. The names of before the rename still work: verificar_ambiente.py (it
-runs this file), --instalar-agentes and --aplicar-permissoes.
+On macOS the command is ``python3``.
 
 --skill must be the first argument. With it only --json and --paths are accepted: the four actions, --home
 and --claude-home are refused (exit code 2). SKILL.md pre-approves only the commands that start with it, so
@@ -45,8 +44,9 @@ open Claude Code session may keep the previous version in memory.
 --install-transcription creates %USERPROFILE%\\whisperx-env (or the folder in VA_WHISPERX_ENV) with uv and its
 own Python 3.12, installs whisperx 3.8.6 and the PyTorch build of this machine (CUDA by the NVIDIA driver,
 else CPU), downloads NLTK's punkt into it and proves it all with scripts/transcribe.py --check, which
-downloads the Whisper model, the Portuguese alignment model and, with a token, pyannote's (to the Hugging Face
-cache). It skips what is already there. It takes several GB and can take tens of minutes.
+downloads the Whisper model, the alignment model of each language in TRANSCRIBE_DEFAULTS["setup_languages"]
+(today Portuguese's) and, with a token, pyannote's (to the Hugging Face cache). It skips what is already
+there. It takes several GB and can take tens of minutes.
 
 --install-deepface creates %USERPROFILE%\\deepface-env (or the folder in VA_DEEPFACE_ENV) with
 ``python -m venv``, installs deepface==0.0.104 in it and downloads the YuNet weights to
@@ -252,8 +252,8 @@ def action_install_transcription() -> dict:
 
 def transcription_item() -> dict:
     """The transcription environment: [OK] when it works and the setup already downloaded the default Whisper
-    model and the Portuguese alignment model; [WARN] on a machine that cannot run it (an Intel Mac: the setup
-    ends without it); [MISSING] otherwise (without it, every video needs its .vtt)."""
+    model and the alignment models of the setup's languages; [WARN] on a machine that cannot run it (an Intel
+    Mac: the setup ends without it); [MISSING] otherwise (without it, every video needs its .vtt)."""
     st = environment.transcription_status()
     keys = ("env", "python", "python_version", "version", "expected", "torch", "backend", "device", "gpu",
             "default_model", "token", "models", "nltk_data", "login_command")
@@ -352,9 +352,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="only print, in JSON, the resolved central folder and Claude Code folder and a new "
                          "request path for this call: no check (no DeepFace detection) and nothing created; the "
                          "action options are refused")
-    ap.add_argument("--install-agents", "--instalar-agentes", dest="install_agents", action="store_true",
+    ap.add_argument("--install-agents", dest="install_agents", action="store_true",
                     help="copies the 2 roles to <claude home>/agents and the workflow to <claude home>/workflows")
-    ap.add_argument("--apply-permissions", "--aplicar-permissoes", dest="apply_permissions", action="store_true",
+    ap.add_argument("--apply-permissions", dest="apply_permissions", action="store_true",
                     help="backup of settings.json and merge of the Read/Edit/Write rules of the central folder")
     ap.add_argument("--install-transcription", dest="install_transcription", action="store_true",
                     help="creates or repairs the WhisperX environment of the videos without subtitles (uv, Python 3.12, "

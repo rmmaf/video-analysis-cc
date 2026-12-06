@@ -37,16 +37,16 @@ FFMPEG = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
 VTT = b"""WEBVTT
 
 00:00:01.000 --> 00:00:03.000
-Ana: primeira fala.
+Ana: first line.
 
 00:00:18.500 --> 00:00:20.300
-Bruno: fala que passa um pouco do fim do video.
+Bruno: a line that runs a bit past the video.
 
 00:00:20.200 --> 00:00:20.350
-Ana: tchau.
+Ana: bye.
 
 00:00:21.000 --> 00:00:24.000
-Bruno: fala depois do fim do video, ainda com audio.
+Bruno: a line after the video ends, still with audio.
 """
 
 
@@ -283,7 +283,7 @@ def test_file_still_being_recorded_is_a_warning(clip, tmp_path):
     """Probed while the recording was at its middle, extracted after it went on: the frames stop at what
     the probe saw, with a warning."""
     data = clip("live_webm").read_bytes()
-    src = tmp_path / "gravando.webm"
+    src = tmp_path / "recording.webm"
     src.write_bytes(data[:len(data) // 2])
     info = probe_video(src)
     assert info.duration_from == "packets" and 2.0 < info.duration_s < 8.0

@@ -37,7 +37,7 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 
-SCENARIO_VERSION = 6
+SCENARIO_VERSION = 8
 W, H, FPS = 1280, 720, 30
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -113,8 +113,8 @@ def arr(img: Image.Image) -> np.ndarray:
     return np.asarray(img, dtype=np.uint8).copy()
 
 
-LOREM = ("dados de vendas por regional e periodo com a meta do mes e o realizado ate ontem incluindo "
-         "devolucoes cancelamentos e ajustes manuais feitos pelo time comercial na planilha consolidada").split()
+LOREM = ("sales by region and period with the monthly target and the actual up to yesterday including returns "
+         "cancellations and manual adjustments made by the sales team in the consolidated sheet").split()
 
 
 def para(n_words: int, seed: int, width: int = 9) -> list[str]:
@@ -230,7 +230,7 @@ def avatar(img: Image.Image, box, initials: str, color) -> None:
 def sc_cursor_only():
     dur = 20.0
     img = canvas()
-    window(img, (40, 30, 1240, 690), "editor.txt - Bloco de Notas")
+    window(img, (40, 30, 1240, 690), "editor.txt - Notepad")
     text_lines(img, (70, 80), para(90, 1), size=20)
     base = arr(img)
     caret_x, caret_y = 70 + 610, 80 + 9 * 28
@@ -262,8 +262,8 @@ def sc_cursor_only():
 def sc_typing():
     dur = 25.0
     img = canvas()
-    window(img, (40, 30, 1240, 690), "Formulario - cadastro")
-    text_lines(img, (80, 90), ["Nome do cliente:", "", "Observacoes:"], size=20)
+    window(img, (40, 30, 1240, 690), "Form - registration")
+    text_lines(img, (80, 90), ["Customer name:", "", "Notes:"], size=20)
     d = ImageDraw.Draw(img)
     d.rectangle([80, 130, 1000, 170], outline=(120, 120, 120), fill=(255, 255, 255))
     base = arr(img)
@@ -327,11 +327,11 @@ def _slide(title: str, bullets: list[str], color=(255, 255, 255)) -> np.ndarray:
 def sc_slides_cam():
     dur = 90.0
     slides = [
-        (0.0, _slide("Arquitetura de dados", ["Fontes: SAP, planilhas, APIs", "Camadas bronze, prata e ouro", "Orquestracao no ADF"])),
-        (20.0, _slide("Ingestao", ["Pipelines por fonte", "Parametros por tabela", "Monitoramento diario"])),
-        (30.0, _slide("Ingestao", ["Pipelines por fonte", "Parametros por tabela", "Monitoramento diario", "Alertas no Teams"])),
-        (45.0, _slide("Transformacao", ["dbt sobre Databricks", "Testes de qualidade", "Documentacao automatica"], (250, 250, 240))),
-        (70.0, _slide("Proximos passos", ["Migrar fontes legadas", "Catalogo unico", "Painel de custos"])),
+        (0.0, _slide("Data architecture", ["Sources: SAP, spreadsheets, APIs", "Bronze, silver and gold layers", "Orchestration in ADF"])),
+        (20.0, _slide("Ingestion", ["Pipelines per source", "Parameters per table", "Daily monitoring"])),
+        (30.0, _slide("Ingestion", ["Pipelines per source", "Parameters per table", "Daily monitoring", "Alerts via Teams"])),
+        (45.0, _slide("Transformation", ["dbt on Databricks", "Data quality tests", "Automatic documentation"], (250, 250, 240))),
+        (70.0, _slide("Next steps", ["Migrate legacy sources", "Single catalog", "Cost dashboard"])),
     ]
     cam = Webcam(256, 144, seed=7)
     cx0, cy0 = W - 256, H - 144
@@ -357,7 +357,7 @@ def sc_meeting_layouts():
     # screen share layout: doc in [0, 1024), participant column [1024, 1280)
     def share(doc_seed: int, extra_lines: int = 0, page: int = 0) -> Image.Image:
         img = canvas((32, 32, 36))
-        window(img, (0, 0, 1023, 719), "Relatorio de vendas.docx")
+        window(img, (0, 0, 1023, 719), "Sales report.docx")
         lines = para(120, doc_seed + page)
         text_lines(img, (40, 60), lines[:10 + extra_lines], size=19)
         col = [(1024, 150, 1280, 300, "AB", (200, 80, 60)), (1024, 300, 1280, 450, "CS", (60, 140, 90)),
@@ -377,9 +377,9 @@ def sc_meeting_layouts():
     # third layout: full-width doc, changes at 90 / 105 inside the former webcam tile area (top right)
     def full(n_extra: int) -> np.ndarray:
         img = canvas()
-        window(img, (0, 0, 1279, 719), "Planejamento.xlsx")
+        window(img, (0, 0, 1279, 719), "Planning.xlsx")
         text_lines(img, (40, 60), para(60, 33)[:9], size=19)
-        notes = ["Meta revisada: 12%", "Responsavel: Carla", "Prazo: 30/11", "Status: aprovado"]
+        notes = ["Revised target: 12%", "Responsible: Carla", "Deadline: 30/11", "Status: approved"]
         text_lines(img, (1040, 40), notes[:n_extra], size=19, fill=(160, 20, 20))
         return arr(img)
 
@@ -416,7 +416,7 @@ def sc_scroll():
     text_lines(page, (30, 20), para(1400, 21, width=11), size=20, gap=10)
     doc = arr(page)
     frame = canvas()
-    window(frame, (40, 0, 1240, 719), "Documento longo - leitura")
+    window(frame, (40, 0, 1240, 719), "Long document - reading")
     base = arr(frame)
     speed = 60.0
 
@@ -435,21 +435,21 @@ def sc_scroll():
 def sc_transient():
     dur = 20.0
     img = canvas()
-    window(img, (40, 30, 1240, 690), "Painel de controle")
+    window(img, (40, 30, 1240, 690), "Control panel")
     text_lines(img, (80, 120), para(60, 5), size=20)
     d = ImageDraw.Draw(img)
     d.rectangle([80, 70, 200, 100], fill=(0, 100, 200))
-    d.text((95, 74), "Arquivo", fill=(255, 255, 255), font=font(18))
+    d.text((95, 74), "File", fill=(255, 255, 255), font=font(18))
     base = arr(img)
     tip = Image.fromarray(base.copy())
     dt = ImageDraw.Draw(tip)
     dt.rectangle([210, 100, 470, 130], fill=(255, 255, 225), outline=(90, 90, 90))
-    dt.text((218, 104), "Abrir um arquivo existente", fill=(0, 0, 0), font=font(16))
+    dt.text((218, 104), "Open an existing file", fill=(0, 0, 0), font=font(16))
     tip = arr(tip)
     menu = Image.fromarray(base.copy())
     dm = ImageDraw.Draw(menu)
     dm.rectangle([80, 100, 330, 330], fill=(250, 250, 250), outline=(120, 120, 120))
-    for k, item in enumerate(["Novo", "Abrir...", "Salvar", "Salvar como...", "Exportar", "Sair"]):
+    for k, item in enumerate(["New", "Open...", "Save", "Save as...", "Export", "Exit"]):
         dm.text((96, 110 + k * 36), item, fill=(20, 20, 20), font=font(19))
     menu = arr(menu)
     clocks: dict[int, np.ndarray] = {}
@@ -480,16 +480,16 @@ def sc_small_changes():
     dur = 20.0
     def state(digit: str, words: bool) -> np.ndarray:
         img = canvas()
-        window(img, (40, 30, 1240, 690), "Resumo financeiro")
+        window(img, (40, 30, 1240, 690), "Financial summary")
         d = ImageDraw.Draw(img)
-        rows = [("Pedidos", "1.284"), ("Clientes ativos", "312"), ("Ticket medio", f"R$ 87,1{digit}")]
+        rows = [("Orders", "1,284"), ("Active customers", "312"), ("Average ticket", f"$ 87.1{digit}")]
         y = 110
         for a, b in rows:
             d.text((90, y), a, fill=(40, 40, 40), font=font(20))
             d.text((420, y), b, fill=(40, 40, 40), font=font(20))
             y += 44
         if words:
-            d.text((90, y + 20), "Receita liquida", fill=(0, 90, 30), font=font(20))
+            d.text((90, y + 20), "Net receivables", fill=(0, 90, 30), font=font(20))
         return arr(img)
 
     s0, s1, s2 = state("4", False), state("9", False), state("9", True)
@@ -532,7 +532,7 @@ def sc_static_text():
     rng = np.random.default_rng(42)
     d = ImageDraw.Draw(img)
     palette = [(220, 220, 170), (86, 156, 214), (206, 145, 120), (106, 153, 85), (197, 134, 192), (212, 212, 212)]
-    words = ["def", "return", "select", "from", "where", "tabela", "coluna", "valor", "=", "(", ")", "df", "spark", "if"]
+    words = ["def", "return", "select", "from", "where", "table", "column", "value", "=", "(", ")", "df", "spark", "if"]
     y = 40
     for ln in range(34):
         x = 50 + 16 * int(rng.integers(0, 4))
@@ -652,7 +652,7 @@ def _vtt(dur: float, name: str) -> str:
     while t + 2.0 < dur:
         a, b = t, t + 2.0
         out.append(f"{_ts(a)} --> {_ts(b)}")
-        out.append(f"SPEAKER_00: cena {name}, fala numero {n}.")
+        out.append(f"SPEAKER_00: scene {name}, line number {n}.")
         out.append("")
         t += 6.0
         n += 1

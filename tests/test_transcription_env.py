@@ -39,7 +39,7 @@ def fake_site(root: Path, versions=None, modules=MODULES, token=True, cached=(TU
         (pkg / "__init__.py").write_text("", encoding="utf-8")
     if "huggingface_hub" in modules:
         (root / "huggingface_hub" / "__init__.py").write_text(
-            f"def get_token():\n    return {'hf_segredo' if token else None!r}\n"
+            f"def get_token():\n    return {'hf_fake_token' if token else None!r}\n"
             f"def try_to_load_from_cache(repo, name):\n    return '/cache/' + name if repo in {list(cached)!r} else None\n",
             encoding="utf-8")
     return root
@@ -74,10 +74,10 @@ def test_env_dir_default_override_and_login(tmp_path, monkeypatch):
     monkeypatch.delenv("VA_WHISPERX_ENV", raising=False)
     isolate_home(monkeypatch, tmp_path / "user")
     assert E.whisperx_env_dir() == tmp_path / "user" / "whisperx-env"
-    monkeypatch.setenv("VA_WHISPERX_ENV", f'"{tmp_path / "outro"}"')
-    assert E.whisperx_env_dir() == tmp_path / "outro" and E.nltk_dir() == tmp_path / "outro" / "nltk_data"
+    monkeypatch.setenv("VA_WHISPERX_ENV", f'"{tmp_path / "other"}"')
+    assert E.whisperx_env_dir() == tmp_path / "other" and E.nltk_dir() == tmp_path / "other" / "nltk_data"
     exe = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
-    assert E.whisperx_python() == tmp_path / "outro" / exe[0] / exe[1]
+    assert E.whisperx_python() == tmp_path / "other" / exe[0] / exe[1]
     cmd = E.login_command()
     assert cmd.endswith(" auth login") and ("hf.exe" in cmd if os.name == "nt" else "/bin/hf" in cmd)
 
@@ -96,7 +96,7 @@ def test_status_ok_cpu(tmp_path, monkeypatch, env_dir):
         (True, "ok", True, "3.8.6", "cpu", "cpu")
     assert st["default_model"] == "large-v3-turbo" and st["token"] is True and st["models"][TURBO] is True
     assert st["detail"] == f"whisperx 3.8.6 in {env_dir.as_posix()} (cpu; model large-v3-turbo)"
-    assert "hf_segredo" not in json.dumps(st)                                  # the token itself never comes out
+    assert "hf_fake_token" not in json.dumps(st)                                  # the token itself never comes out
 
 
 def test_status_gpu_picks_the_model_by_memory(tmp_path, monkeypatch, env_dir):
@@ -279,7 +279,7 @@ def test_punkt_download_reuse_and_manual(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("data, needle", [
     (punkt_zip(languages=("portuguese",)), "lacks portuguese, english whole"),
-    (punkt_zip(extra=("../fora.txt",)), "paths outside its folder"),
+    (punkt_zip(extra=("../outside.txt",)), "paths outside its folder"),
     (b"not a zip", "BadZipFile"),
 ], ids=["one-language", "path-outside", "not-a-zip"])
 def test_punkt_refuses_bad_packages(tmp_path, monkeypatch, data, needle):
@@ -291,7 +291,7 @@ def test_punkt_refuses_bad_packages(tmp_path, monkeypatch, data, needle):
     with pytest.raises(E.SetupError) as exc:
         E.prepare_punkt(nd, opener=Opener(data))
     assert needle in str(exc.value) and "download https://raw.githubusercontent.com/nltk/nltk_data" in str(exc.value)
-    assert not (nd / "tokenizers" / "punkt_tab.downloading").exists() and not (tmp_path / "fora.txt").exists()
+    assert not (nd / "tokenizers" / "punkt_tab.downloading").exists() and not (tmp_path / "outside.txt").exists()
 
 
 def test_punkt_is_pinned_and_checked_by_its_hash(tmp_path, monkeypatch):
@@ -358,7 +358,7 @@ class Machine:
             self.state = "ok"
         elif "--check" in cmd:
             code = self.check_codes.pop(0)
-            return code, "baixando modelo...\n" + json.dumps({**self.proof, "ok": code == 0}) + "\n"
+            return code, "downloading model...\n" + json.dumps({**self.proof, "ok": code == 0}) + "\n"
         return 0, "ok\n"
 
 
@@ -479,10 +479,10 @@ def test_install_replaces_an_environment_whose_python_does_not_run(machine, env_
 
 def test_install_refuses_a_folder_that_is_not_an_environment(machine, env_dir):
     env_dir.mkdir()
-    (env_dir / "meu arquivo.txt").write_text("x", encoding="utf-8")
+    (env_dir / "my file.txt").write_text("x", encoding="utf-8")
     with pytest.raises(E.SetupError, match="is not a Python environment"):
         E.install_transcription(runner=machine, uv=["uv"], backend="cpu")
-    assert (env_dir / "meu arquivo.txt").exists()
+    assert (env_dir / "my file.txt").exists()
 
 
 # --- separating the speakers -----------------------------------------------------------------------------------

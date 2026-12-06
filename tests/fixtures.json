@@ -1,43 +1,43 @@
 {
  "schema": "va.fixtures/1",
- "note": "Format only: the two entries of 'fixtures' are made up and point to no file. The tests marked 'real' and 'slow' read tests/fixtures.local.json, which git ignores and has this same format: copy this file to it and list the recordings of your own machine in 'fixtures', under the ids of 'ids'. A test whose file, entry or video is missing is skipped.",
+ "note": "Format only: the two entries of 'fixtures' are made up and point to no file. The tests marked 'real' and 'slow' read tests/fixtures.local.json, which git ignores and has this same format: copy this file to it and, in 'fixtures', replace the made-up entries with the recordings of your own machine, under the ids of 'ids'. A test whose file, entry or video is missing is skipped; an entry under any other id stops the test session.",
  "fields": {
   "video, vtt": "absolute paths with forward slashes and the same file name but for the extension; they may be globs, with the wildcards (* ?) only in the last component (useful for a curly apostrophe or a decomposed accent in a file name)",
-  "optional": "true for a recording the acceptance does not depend on (aba_pesquisas); a missing file skips its tests either way",
-  "expect": "what the tests compare against. Every entry needs the probed facts duration_s, width, height, analysis_size, output_size, slug, raw_cues, cue_style, vtt_newline, vtt_bom and speakers (and has_falante: true when the subtitles have a FALANTE_? cue), plus the limits that 'ids' gives for its id",
+  "optional": "true for a recording the acceptance does not depend on (surveys_tab); a missing file skips its tests either way",
+  "expect": "what the tests compare against. Every entry needs the probed facts duration_s, width, height, analysis_size, output_size, slug, raw_cues, cue_style, vtt_newline, vtt_bom and speakers (and has_unknown_speaker: true when the subtitles have a cue of an unknown speaker, tag S?), plus the limits that 'ids' gives for its id",
   "kind, notes": "for the reader, like the other facts of the second example",
   "ids": "for each id the tests look up: the recording its tests were written for, and the acceptance limits of docs/design-deterministic.md section 9 to copy into the 'expect' of its entry"
  },
  "ids": {
-  "resenha_qa_1405": {
-   "recording": "Teams meeting recording (1080p, 16 fps) with a shared screen, the presenter's camera and a column of participants at the right (x > 0.83); WhisperX VTT with a FALANTE_? cue. tests/data/baseline/qa_1405.json was measured on it, so only that recording passes the regression test",
-   "expect": {"has_falante": true, "frames_min": 50, "frames_max": 128, "baseline_recall_min": 0.9, "baseline_tolerance_s": 2.0, "max_realtime_factor": 0.06}
+  "qa_review_1405": {
+   "recording": "Teams meeting recording (1080p, 16 fps) with a shared screen, the presenter's camera and a column of participants at the right (x > 0.83); WhisperX VTT with one cue of an unknown speaker. tests/data/baseline/qa_1405.json was measured on it, so only that recording passes the regression test",
+   "expect": {"has_unknown_speaker": true, "frames_min": 50, "frames_max": 128, "baseline_recall_min": 0.9, "baseline_tolerance_s": 2.0, "max_realtime_factor": 0.06}
   },
-  "prazo_real_entregas": {
+  "delivery_deadline": {
    "recording": "meeting recording (1080p, 16 fps, no B-frames); plain VTT without speakers. Also the video of the determinism and warm-cache tests",
    "expect": {"max_frames_per_min": 15, "max_jpeg_bytes": 500000}
   },
-  "meta_entrega": {
+  "delivery_goal": {
    "recording": "Teams meeting recording; Teams VTT (CRLF, cue ids, <v> voices over more than one line) with at least 30 overlaps between different speakers",
    "expect": {"min_speakers": 2}
   },
-  "subindo_primeira_vm": {
+  "first_vm_launch": {
    "recording": "screen recording in a .mov (3024x1964, 60 fps, B-frames), in a folder with accents in its name and listed without wildcards; WhisperX VTT",
    "expect": {"max_frames_per_min": 20}
   },
-  "painel_demo": {
+  "dashboard_demo": {
    "recording": "meeting captured at 1080p60 (B-frames), about 28 minutes; WhisperX VTT. The performance fixture: the warm-cache test also reads its max_warm_cache_s",
    "expect": {"max_realtime_factor": 0.15, "max_decode_multiple": 1.8, "max_decode_overhead_s": 15.0, "max_warm_cache_s": 2.0, "max_rss_mb": 400}
   },
-  "aba_pesquisas": {
+  "surveys_tab": {
    "recording": "optional. Meeting recording with a plain VTT that starts with a rolling caption (cue 1 grows into cue 2) and whose cue 12 is too fast to read",
    "expect": {"rolling_merges_min": 1, "fast_cues_min": 1}
   }
  },
  "fixtures": {
-  "aula_exemplo": {
-   "video": "/home/ana/videos/Aula de exemplo.mp4",
-   "vtt": "/home/ana/videos/Aula de exemplo.vtt",
+  "example_lesson": {
+   "video": "/home/ana/videos/Example lesson.mp4",
+   "vtt": "/home/ana/videos/Example lesson.vtt",
    "optional": false,
    "expect": {
     "duration_s": 600.0,
@@ -45,7 +45,7 @@
     "height": 1080,
     "analysis_size": [640, 360],
     "output_size": [1568, 882],
-    "slug": "aula-de-exemplo",
+    "slug": "example-lesson",
     "raw_cues": 120,
     "cue_style": "whisperx",
     "vtt_newline": "LF",
@@ -54,12 +54,12 @@
     "max_frames_per_min": 15
    }
   },
-  "reuniao_exemplo": {
-   "video": "C:/Users/ana/Videos/Reuni*o de exemplo-20260105_100000-Grava*o de Reuni*o.mp4",
-   "vtt": "C:/Users/ana/Videos/Reuni*o de exemplo-20260105_100000-Grava*o de Reuni*o.vtt",
+  "example_meeting": {
+   "video": "C:/Users/ana/Videos/Ana*s weekly sync-20260105_100000-Meeting Recording.mp4",
+   "vtt": "C:/Users/ana/Videos/Ana*s weekly sync-20260105_100000-Meeting Recording.vtt",
    "optional": true,
    "kind": "Teams meeting recording; Teams VTT (CRLF, cue ids, <v> voices)",
-   "notes": "made-up entry; the globs stand for the accented letters, which may be decomposed (NFD) in the file name",
+   "notes": "made-up entry; the glob stands for the apostrophe, which may be the typographic one (U+2019) in the file name",
    "expect": {
     "duration_s": 1800.0,
     "width": 1920,
@@ -70,13 +70,13 @@
     "b_frames": false,
     "analysis_size": [640, 360],
     "output_size": [1568, 882],
-    "slug": "reuniao-de-exemplo-20260105-100000",
+    "slug": "anas-weekly-sync-20260105-100000",
     "raw_cues": 300,
     "cue_style": "teams",
     "vtt_newline": "CRLF",
     "vtt_bom": false,
     "speakers": 3,
-    "has_falante": false,
+    "has_unknown_speaker": false,
     "min_speakers": 2
    }
   }

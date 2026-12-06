@@ -88,13 +88,14 @@ def _fold(text: Any) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-_AUTO = {"auto", "nao sei", "?", "detectar", "automatico", "unknown", "varia", "nao sei / detectar"}
-_NOISE = re.compile(r"\b(?:pessoas?|falantes?|people|persons?|speakers?|participantes?)\b")
+_AUTO = {"auto", "?", "unknown", "not sure"}
+_NOISE = re.compile(r"\b(?:people|persons?|speakers?)\b")
 
 
 def canon_speakers(value: Any) -> str:
-    """One video's speaker count -> ``"3"``, ``"2-4"`` (a range), ``"4+"`` (a minimum) or ``"auto"``
-    ("não sei", "?"). Raises ValueError."""
+    """One video's speaker count -> ``"3"``, ``"2-4"`` (a range: ``2 to 4``), ``"4+"`` (a minimum: ``4 or
+    more``) or ``"auto"`` (``auto``, ``?``, ``unknown``, the form's ``Not sure``); a unit after the number
+    (``3 people``) is dropped. Raises ValueError."""
     s = _NOISE.sub(" ", _fold(value).strip("\"'` ")).strip()
     s = re.sub(r"\s+", " ", s)
     if s in _AUTO or not s:
@@ -107,13 +108,13 @@ def canon_speakers(value: Any) -> str:
         if not 1 <= n <= MAX_SPEAKERS:
             raise ValueError(f"use 1 to {MAX_SPEAKERS}")
         return str(n)
-    m = re.fullmatch(r"(\d{1,3}) ?(?:-|–|a|ate|to) ?(\d{1,3})", s)
+    m = re.fullmatch(r"(\d{1,3}) ?(?:-|–|to) ?(\d{1,3})", s)
     if m:
         lo, hi = int(m.group(1)), int(m.group(2))
         if not 1 <= lo <= hi <= MAX_SPEAKERS:
             raise ValueError(f"a range from 1 to {MAX_SPEAKERS}, the smaller number first")
         return str(lo) if lo == hi else f"{lo}-{hi}"
-    m = re.fullmatch(r"(\d{1,3}) ?(?:\+|ou mais|or more)", s)
+    m = re.fullmatch(r"(\d{1,3}) ?(?:\+|or more)", s)
     if m:
         n = int(m.group(1))
         if not 1 <= n <= MAX_SPEAKERS:
@@ -136,7 +137,7 @@ def speakers_bounds(spec: str | None) -> tuple[int | None, int | None]:
 
 def parse_num_speakers(value: Any) -> dict:
     """The ``num_speakers`` option -> ``{"all": spec | None, "videos": {key: spec}}``. ``3`` holds for every
-    video; ``v1=3; reunião.mp4=auto`` per video (the video's ``vid`` in the estimate, its slug or its file
+    video; ``v1=3; meeting.mp4=auto`` per video (the video's ``vid`` in the estimate, its slug or its file
     name); ``3; v2=auto`` both. Raises ValueError."""
     out: dict[str, Any] = {"all": None, "videos": {}}
     for part in re.split(r"[;\n]", str(value)):
@@ -207,7 +208,7 @@ def canon_model(value: Any) -> str:
 def canon_language(value: Any) -> str:
     """``auto`` or the primary subtag of a language code (``pt-BR`` -> ``pt``)."""
     s = _fold(value)
-    if s in ("auto", "automatico", "detectar", "detect"):
+    if s in ("auto", "detect"):
         return "auto"
     m = re.fullmatch(r"([a-z]{2,3})(?:[-_][a-z0-9-]+)?", s)
     if not m:
@@ -457,7 +458,7 @@ def _text(d: dict, key: str, where: str, empty_ok: bool) -> None:
 
 
 def load_asr(path: str | os.PathLike) -> dict:
-    """Load, check and normalize ``asr.json`` (the notebook's carregar_bruto): what passes never breaks the
+    """Load, check and normalize ``asr.json`` (as the notebook's raw loader did): what passes never breaks the
     rendering. start/end numbers (null = absent), text/word strings, words a list of objects. Raises
     TranscriptError."""
     try:
@@ -543,7 +544,7 @@ class _Turns:
 
 def _timed_words(seg: dict) -> list[dict]:
     """The segment's words with times: a word without them (digits, symbols the aligner does not cover)
-    takes them from the word before (the notebook's dividir_por_falante)."""
+    takes them from the word before (as the notebook's split by speaker did)."""
     out = []
     last = seg.get("start", 0.0)
     for w in seg.get("words") or []:
@@ -563,7 +564,7 @@ def build_cues(asr: dict, turns: list[list] | None, mode: str, params: dict | No
     """The cues of the VTT: [{start, end, speaker, text}]. A new cue at each segment (whisperx's alignment
     splits them at sentences), at a speaker change, at a pause of ``cue_pause_s`` and before passing
     ``cue_max_s`` or ``cue_max_chars``. ``mode``: ``pyannote`` (``turns`` give the speakers; one not found is
-    ``FALANTE_?``), ``single`` (SPEAKER_00) or ``none`` (no label)."""
+    ``SPEAKER_?``), ``single`` (SPEAKER_00) or ``none`` (no label)."""
     p = {**TRANSCRIBE_DEFAULTS, **(params or {})}
     max_s, max_chars, pause = float(p["cue_max_s"]), int(p["cue_max_chars"]), float(p["cue_pause_s"])
     sep = "" if (asr.get("language") or "") in NO_SPACE_LANGS else " "
@@ -574,7 +575,7 @@ def build_cues(asr: dict, turns: list[list] | None, mode: str, params: dict | No
         if mode == "single":
             return "SPEAKER_00"
         if mode == "pyannote":
-            return spk or "FALANTE_?"
+            return spk or "SPEAKER_?"
         return None
 
     for seg in asr.get("segments") or []:
@@ -628,7 +629,7 @@ def _ts(t: float) -> str:
 
 def _clean(text: str) -> str:
     """One line of cue text: ``&``, ``<`` and ``>`` go out as character references, which the parser turns
-    back. Written as they are, ``a nota < 5 ou a nota > 9`` would lose what looks like a tag, and ``-->`` is
+    back. Written as they are, ``a score < 5 or a score > 9`` would lose what looks like a tag, and ``-->`` is
     not allowed in cue text."""
     return html.escape(re.sub(r"\s+", " ", text).strip(), quote=False)
 
@@ -638,19 +639,19 @@ def note_lines(meta: dict) -> list[str]:
     spk, found, mode = meta.get("speakers"), meta.get("speakers_found"), meta.get("mode")
     asked = bool(spk) and spk != "auto"
     if mode == "single":
-        who = "1 falante"
+        who = "1 speaker"
     elif mode == "none":
-        who = "falantes não separados (sem token do Hugging Face)"
+        who = "speakers not separated (no Hugging Face token)"
     elif not meta.get("diarized"):
-        who = "falantes não separados"
+        who = "speakers not separated"
     elif found:
-        who = (f"{found} falante{'s' if found != 1 else ''} "
-               + (f"(pedido: {spk})" if asked else "(número detectado automaticamente)"))
+        who = (f"{found} speaker{'s' if found != 1 else ''} "
+               + (f"(requested: {spk})" if asked else "(number detected automatically)"))
     else:
-        who = f"falantes: {spk}" if asked else "falantes detectados automaticamente"
-    human = (f"Legenda gerada automaticamente pela skill video-analysis (WhisperX {meta.get('whisperx')}, "
-             f"{meta.get('model')}, idioma {meta.get('language')}, {who}). Se você editar este arquivo, a skill "
-             "não o substitui mais.")
+        who = f"speakers: {spk}" if asked else "speakers detected automatically"
+    human = (f"Subtitles generated automatically by the video-analysis skill (WhisperX {meta.get('whisperx')}, "
+             f"{meta.get('model')}, language {meta.get('language')}, {who}). If you edit this file, the skill "
+             "no longer replaces it.")
     return ["NOTE", human, _note_line(meta)]
 
 
