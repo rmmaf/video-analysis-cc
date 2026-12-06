@@ -41,13 +41,21 @@ _TOOLS: dict[str, str] = {}
 
 
 def find_tool(name: str) -> str:
-    """Absolute path of ffmpeg/ffprobe (env VA_FFMPEG / VA_FFPROBE override the PATH)."""
+    """Absolute path of ffmpeg/ffprobe (env VA_FFMPEG / VA_FFPROBE override the PATH). On macOS, also
+    Homebrew's bin folders when they are not on PATH (environment.brew_tool: the shell of Claude Code may
+    never have run ``brew shellenv``)."""
     if name in _TOOLS:
         return _TOOLS[name]
     env = os.environ.get("VA_" + name.upper(), "").strip().strip('"')
     path = env if env and Path(env).is_file() else shutil.which(name)
     if not path:
-        raise FFmpegNotFound(f"{name} not found on PATH (install ffmpeg: see setup.md)")
+        from .environment import brew_tool   # lazy: only a Mac without Homebrew on PATH gets here
+        found = brew_tool(name)
+        path = found[0] if found else None
+    if not path:
+        hint = ("brew install ffmpeg, and Homebrew on PATH: eval \"$(/opt/homebrew/bin/brew shellenv)\" in "
+                "~/.zprofile" if sys.platform == "darwin" else "install ffmpeg: see setup.md")
+        raise FFmpegNotFound(f"{name} not found on PATH ({hint})")
     _TOOLS[name] = path
     return path
 
@@ -81,6 +89,9 @@ def input_args(src: str | os.PathLike, *, skip_noref: bool = True, start_s: floa
 
 
 def _fps_filter(fps: float) -> str:
+    """The sampling grid. With round=near, output k is the last source frame whose time rounds to k or
+    less: the last one before (k + 0.5) / fps seconds after the start. Measured on a clip of numbered
+    frames (30 fps, fps=2): sample k shows frame 15 k + 7. extract.py stamps the images accordingly."""
     return f"fps=fps={fmt_fps(fps)}:start_time=0:round=near"
 
 
@@ -125,11 +136,19 @@ def split_cmd(src, stream: int, fps: float, aw: int, ah: int, ow: int, oh: int, 
         "-f", "image2", "-start_number", "0", spool_pattern]
 
 
-def seek_jpeg_cmd(src, stream: int, t_s: float, ow: int, oh: int, q: int, *, flags: str = "lanczos") -> list[str]:
-    """Last-resort repair of one missing JPEG: accurate seek to t and encode one frame."""
-    return [find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{t_s:.3f}",
-            "-i", os.fspath(src), "-map", f"0:v:{stream}", "-an", "-sn", "-dn", "-frames:v", "1",
-            "-vf", _jpeg_chain(ow, oh, flags), "-c:v", "mjpeg", "-q:v", str(int(q)), "-f", "image2pipe", "-"]
+def seek_jpeg_cmd(src, stream: int, t_s: float, ow: int, oh: int, q: int, *, flags: str = "lanczos",
+                  grid_fps: float | None = None, skip_noref: bool = False) -> list[str]:
+    """One JPEG by an accurate seek to t: the frame shown at t. With ``grid_fps`` (the last-resort
+    repair of a missing JPEG), the frame that the sampling grid gives for the sample at t instead: the
+    same filter from t on, so the same image as in the other passes (measured on a numbered clip)."""
+    chain = _jpeg_chain(ow, oh, flags)
+    if grid_fps:
+        chain = f"{_fps_filter(grid_fps)},{chain}"
+    head = [find_tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error"]
+    if skip_noref:
+        head += ["-skip_frame:v", "noref"]
+    return head + ["-ss", f"{t_s:.3f}", "-i", os.fspath(src), "-map", f"0:v:{stream}", "-an", "-sn", "-dn",
+                   "-frames:v", "1", "-vf", chain, "-c:v", "mjpeg", "-q:v", str(int(q)), "-f", "image2pipe", "-"]
 
 
 def start(cmd: list[str], log_path: str | os.PathLike | None, *, stdout=subprocess.PIPE) -> subprocess.Popen:

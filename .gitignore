@@ -3,8 +3,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Excerpts of the user's real meetings: they stay on this machine only (see tests/data/vtt/README.md)
-tests/data/vtt/*.vtt
-!tests/data/vtt/edge_cases.vtt
-docs/prior-art/qa_1405/alinhamento.jsonl
-docs/prior-art/qa_1405/janelas.json
+# Real recordings stay on this machine only: excerpts of real subtitles go to tests/local/ and the list of
+# real videos to tests/fixtures.local.json. tests/data/vtt/ is committed: synthetic files only (see its README.md)
+tests/local/
+tests/fixtures.local.json

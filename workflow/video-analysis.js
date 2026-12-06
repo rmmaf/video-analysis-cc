@@ -50,6 +50,7 @@ if (typeof RAW === 'string') { try { RAW = JSON.parse(RAW) } catch (e) { RAW = n
         if (!Array.isArray(v.batch_images) || !v.batch_images.length || !v.batch_images.every(posInt)) bad.push(`${at}.batch_images${v.batch_frames ? ' (batch_frames is the old name)' : ''}`)
         if (!opt(v.start_batch, posInt)) bad.push(`${at}.start_batch`)
         for (const k of ['ledger_exists', 'start_prompt_exists', 'final_exists']) if (!opt(v[k], bool)) bad.push(`${at}.${k}`)
+        for (const k of ['todo_batches', 'earlier_partial']) if (!opt(v[k], x => Array.isArray(x) && x.every((n, j) => posInt(n) && (!j || n > x[j - 1])))) bad.push(`${at}.${k}`)
         if (str(v.slug)) { if (slugs.has(v.slug)) bad.push(`${at}.slug (duplicate)`); slugs.add(v.slug) }
       })
     }
@@ -99,8 +100,24 @@ const pad = n => String(n).padStart(3, '0')
 const tagOf = s => (s.length > 24 ? s.slice(0, 23) + '…' : s)
 const norm = s => String(s || '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').toLowerCase()
 const lastOf = v => Math.min(v.batch_images.length, MAXB)
+// The batches this run analyses: on a resume with a ledger, the todo_batches of prepare.py (the batches without a
+// report; without the key, from start_batch on); otherwise all of them, from 1.
+const startOf = v => (v.ledger_exists ? Math.max(1, Number(v.start_batch) || 1) : 1)
+function todoOf(v) {
+  const last = lastOf(v), s = startOf(v)
+  if (v.ledger_exists && Array.isArray(v.todo_batches)) return v.todo_batches.filter(n => n <= last)
+  return Array.from({ length: Math.max(0, last - s + 1) }, (_, i) => s + i)
+}
 const reasonOf = r => String((r && ((r.warnings || []).filter(Boolean).join('; ') || r.summary)) || '').slice(0, 160)
 let calls = 0
+// The Workflow tool runs at most CAP agents per run, and the estimate counts first attempts only. Reserve: the
+// INIT, the analysts, the NEXT and every 2nd attempt of them run only while there is room left for 2 attempts of
+// the FINAL of each video still without one (`owed`) and 2 of the CROSS; past that, the video stops before its
+// next batch and goes to its FINAL.
+const CAP = 1000
+let owed = A.videos.filter(v => !v.final_exists).length
+const room = () => calls < CAP - (2 * owed + 2)
+const CAPPED = `agent cap close (${CAP} per run)`
 
 function call(role, prompt, o) {
   const r = ROLE[role]
@@ -112,8 +129,10 @@ function call(role, prompt, o) {
   return agent(text, opts)
 }
 // Up to 2 attempts; on failure, stores in fail.reason the reason the agent gave (warnings or, in FINAL/CROSS, summary).
-async function twice(make, ok, fail = {}) {
+// `reserved`: an attempt runs only while room() (above); fail.cap = an attempt did not run for lack of room.
+async function twice(make, ok, fail = {}, reserved = false) {
   for (let k = 0; k < 2; k++) {
+    if (reserved && !room()) { fail.cap = true; break }
     const r = await make(k)
     if (r && ok(r)) return r
     if (r && reasonOf(r)) fail.reason = reasonOf(r)
@@ -178,18 +197,29 @@ function analystAgain(r, expected, path, where) {
     : `\n\nSECOND ATTEMPT. The previous one ${did}. If ${path} exists, read it before overwriting; open the images that were missing (when in doubt, all of them) and write the complete report.`
 }
 
-const seenText = res => res.from <= 1 ? `Images seen: ${res.seen} of ${res.expected}`
-  : res.planned >= res.from ? `Images seen: ${res.seen} of ${res.expected} in batches ${pad(res.from)}–${pad(res.planned)} of this run; batches 001–${pad(res.from - 1)}: previous run (see the ledger)`
-  : `Images seen: no new batch in this run; batches 001–${pad(res.planned)}: previous run (see the ledger)`
+// [3, 5, 6, 7] -> "003, 005–007"
+function spans(ns) {
+  const out = []
+  for (const n of ns) { const s = out[out.length - 1]; if (s && n === s[1] + 1) s[1] = n; else out.push([n, n]) }
+  return out.map(([a, b]) => (a === b ? pad(a) : `${pad(a)}–${pad(b)}`)).join(', ')
+}
+// `ran`: the batches up to `planned` that this run analysed; the others up to `planned` come from an earlier run.
+function seenText(res, ran) {
+  const before = Array.from({ length: Math.max(0, res.planned) }, (_, i) => i + 1).filter(n => !ran.includes(n))
+  return !before.length ? `Images seen: ${res.seen} of ${res.expected}`
+    : ran.length ? `Images seen: ${res.seen} of ${res.expected} in batches ${spans(ran)} of this run; batches ${spans(before)}: previous run (see the ledger)`
+    : `Images seen: no new batch in this run; batches ${spans(before)}: previous run (see the ledger)`
+}
+const batchList = (ns, earlier = []) => [...ns].sort((a, b) => a - b).map(n => (earlier.includes(n) ? `${n} (previous run)` : `${n}`)).join(', ') || 'none'
 
-const finalPrompt = (v, P, B, last, res, pending) => [
+const finalPrompt = (v, P, B, last, res, pending, todo) => [
   'MODE: FINAL',
   `Video: ${v.slug} · batches analysed: ${res.planned} of ${B}${res.planned < B ? ' (partial coverage: say so in the report)' : ''}`,
   `Objective: ${A.objective_path}`, `Ledger: ${P.ledger}`,
   `Batch reports: ${P.reports}/batch_001.md … batch_${pad(last)}.md`,
   `Not yet integrated into the ledger (in this run): ${pending.length ? pending.map(p => `${pad(p.n)} (${p.state})`).join(', ') : 'none'}; also check "Integrado até".`,
-  `Partial: ${res.partial.join(', ') || 'none'} · Failed: ${res.failed.join(', ') || 'none'}`,
-  seenText(res),
+  `Partial: ${batchList(res.partial, res.earlier)} · Failed: ${batchList(res.failed)}`,
+  seenText(res, todo.filter(n => n <= res.planned)),
   `Transcript (for spot checks): ${P.transcript}`, `Language: ${A.language}`,
   `Write the final report to ${P.final}.`,
 ].join('\n')
@@ -208,12 +238,17 @@ async function analyze(v, P, n, last, curated, tag) {
   const opts = k => ({ label: `analysis · ${tag} ${n}/${last}${k ? ' · 2nd' : ''}`, phase: 'Batches', schema: S_ANALYST, effort: EFF.analyst })
   const out = (r, state, extra) => ({ n, state, expected, seen: r ? Math.min(r.frames_seen, expected) : 0, reason: '', wrong_path: null,
     notable: (r && r.notable) || '', ...extra })
+  const usable = r => r && r.status !== 'failed' && !wrong(r) && r.frames_seen > 0
+  // null: the batch was not analysed (no room left under the agent cap); the video stops before it
+  if (!room()) return null
   const r1 = await call('analyst', base, opts(0))
   if (good(r1)) return out(r1, 'ok')
-  log(`${tag} ${n}/${last}: ${r1 ? `${r1.frames_seen}/${expected} images, ${r1.status}${wrong(r1) ? `, report at ${where(r1)}` : ''}` : 'no response from the analyst'}; retrying`)
+  const did = r1 ? `${r1.frames_seen}/${expected} images, ${r1.status}${wrong(r1) ? `, report at ${where(r1)}` : ''}` : 'no response from the analyst'
+  if (!room()) { log(`${tag} ${n}/${last}: ${did}; no room left for a 2nd attempt`); return usable(r1) ? out(r1, 'partial') : null }
+  log(`${tag} ${n}/${last}: ${did}; retrying`)
   const r2 = await call('analyst', base + analystAgain(r1, expected, path, wrong(r1) ? where(r1) : ''), opts(1))
   if (good(r2)) return out(r2, 'ok')
-  const best = [r2, r1].filter(r => r && r.status !== 'failed' && !wrong(r) && r.frames_seen > 0).sort((a, b) => b.frames_seen - a.frames_seen)[0]
+  const best = [r2, r1].filter(usable).sort((a, b) => b.frames_seen - a.frames_seen)[0]
   if (best) return out(best, 'partial')
   const bad = [r2, r1].find(wrong)
   return out(null, 'failed', bad ? { wrong_path: where(bad) } : { reason: reasonOf(r2) || reasonOf(r1) })
@@ -232,32 +267,42 @@ async function runVideo(v) {
   // An unexpected error (e.g. an exhausted budget makes agent() throw) becomes a failure of the video, without losing the progress already counted.
   try { await steps(v, P, B, last, tag, res) }
   catch (e) { res.status = 'failed'; res.warnings.push(`error: ${(e && e.message) || e}`) }
+  finally { owed-- }   // its FINAL ran, or will not run: its room under the cap goes back to the others
   return res
 }
 
 async function steps(v, P, B, last, tag, res) {
   if (last < B) log(`${tag}: test mode, batches 1–${last} of ${B}`)
-  const start = v.ledger_exists ? Math.max(1, Number(v.start_batch) || 1) : 1
+  const todo = todoOf(v), start = todo.length ? todo[0] : Math.max(startOf(v), last + 1)
   res.from = start
-  let ready, pending = [], resumed = !!v.ledger_exists && start > 1, curFail = 0, anaFail = 0
+  // batches an earlier run saw only in part (their reports say so): they count as partial in this run too
+  res.earlier = v.ledger_exists && Array.isArray(v.earlier_partial) ? v.earlier_partial.filter(n => n <= last && !todo.includes(n)) : []
+  res.partial.push(...res.earlier)
+  let ready, pending = [], resumed = !!v.ledger_exists && start > 1, curFail = 0, anaFail = 0, prev = start - 1
+  const capped = n => { res.warnings.push(`${CAPPED}: stopped before batch ${n}, to leave room for the final reports`); res.planned = n - 1 }
 
   if (!v.ledger_exists) {
     const why = {}
     const r = await twice(k => call('curator', initPrompt(v, P, B, last) + (k ? AGAIN : ''),
-      { label: `plan · ${tag}${k ? ' · 2nd' : ''}`, phase: 'Plan', schema: S_INIT, effort: EFF.init }), r => r.status === 'ok', why)
-    if (!r) { res.status = 'failed'; res.warnings.push(`plan (INIT) failed twice${because(why)}`); return }
+      { label: `plan · ${tag}${k ? ' · 2nd' : ''}`, phase: 'Plan', schema: S_INIT, effort: EFF.init }), r => r.status === 'ok', why, true)
+    if (!r) { res.status = 'failed'; res.warnings.push(why.cap ? `plan (INIT) not done${because(why)}: ${CAPPED}` : `plan (INIT) failed twice${because(why)}`); return }
     ready = true
     log(`${tag}: plan ready (${r.video_type}); batch 1: ${r.focus}`)
   } else ready = !!v.start_prompt_exists
 
-  for (let n = start; n <= last; n++) {
+  for (const n of todo) {
     if (budget.total && budget.remaining() < 80000) { res.warnings.push(`token budget running out: stopped before batch ${n}`); res.planned = n - 1; break }
+    if (!room()) { capped(n); break }
+    // batches analysed by an earlier run were skipped: the NEXT checks the ledger against the reports up to n − 1
+    if (n !== prev + 1) resumed = true
+    prev = n
     let curated = ready
     ready = false
     if (!curated && NEXT) {
       const why = {}
       const r = await twice(k => call('curator', nextPrompt(v, P, n, last, pending, resumed) + (k ? AGAIN : ''),
-        { label: `curation · ${tag} ${n}/${last}${k ? ' · 2nd' : ''}`, phase: 'Batches', schema: S_NEXT, effort: EFF.next }), r => r.status === 'ok', why)
+        { label: `curation · ${tag} ${n}/${last}${k ? ' · 2nd' : ''}`, phase: 'Batches', schema: S_NEXT, effort: EFF.next }), r => r.status === 'ok', why, true)
+      if (!r && why.cap) { capped(n); break }
       if (r) {
         curated = true; pending = []; resumed = false; curFail = 0
         for (const c of r.coverage || []) if (c.state !== 'complete') { demote(res, c.batch, c.state); res.warnings.push(`batch ${c.batch}: report ${c.state === 'missing' ? 'missing' : 'incomplete'}`) }
@@ -268,6 +313,7 @@ async function steps(v, P, B, last, tag, res) {
       }
     }
     const a = await analyze(v, P, n, last, curated, tag)
+    if (!a) { capped(n); break }
     res[a.state].push(n); res.seen += a.seen; res.expected += a.expected
     if (a.wrong_path) res.warnings.push(`batch ${n}: report written to the wrong path (${a.wrong_path})`)
     else if (a.state === 'failed' && a.reason) res.warnings.push(`batch ${n}: analysis failed (${a.reason})`)
@@ -279,14 +325,15 @@ async function steps(v, P, B, last, tag, res) {
 
   if (res.planned < 1) { res.status = 'failed'; res.warnings.push('no batch analysed: final report not generated'); return }
   const why = {}
-  const fin = await twice(k => call('curator', finalPrompt(v, P, B, res.planned, res, pending) + (k ? AGAIN : ''),
+  const fin = await twice(k => call('curator', finalPrompt(v, P, B, res.planned, res, pending, todo) + (k ? AGAIN : ''),
     { label: `report · ${tag}${k ? ' · 2nd' : ''}`, phase: 'Report', schema: S_FINAL, effort: EFF.final }), r => r.status !== 'failed', why)
   if (!fin) { res.status = 'failed'; res.warnings.push(`final report failed twice${because(why)}: run /video-analysis resume`); return }
   Object.assign(res, { report_path: fin.report_path || P.final, summary: fin.summary, answered: fin.answered })
   if (res.partial.length || res.failed.length || fin.status === 'partial' || res.planned < B) res.status = 'partial'
 }
 
-const remaining = v => (v.final_exists ? 0 : Math.max(0, lastOf(v) - (v.ledger_exists ? Math.max(1, Number(v.start_batch) || 1) : 1) + 1))
+const remaining = v => (v.final_exists ? 0 : todoOf(v).length)
+// First attempts only: the same count as estimate_agents in scripts/va/runs.py (a test compares them)
 const planned = A.videos.reduce((s, v) => s + (v.final_exists ? 0 : NEXT ? 2 * remaining(v) + 1 : remaining(v) + (v.ledger_exists ? 1 : 2)), 0) + (A.videos.length > 1 ? 1 : 0)
 log(`run ${A.run_id}: ${A.videos.length} video(s), ~${planned} agents, roles ${MODE}, curation ${NEXT ? 'per batch' : 'only in the plan'}, up to ${PAR} video(s) in parallel`)
 if (planned > 800) throw new Error(`run too large (~${planned} agents; Workflow cap 1000): split into smaller runs or use max_batches/trecho`)
@@ -306,9 +353,12 @@ let combined = null
 const reps = R.filter(r => r.report_path && r.status !== 'failed')
 if (reps.length > 1 && !A.combined_exists) {
   const why = {}
-  const c = await twice(k => call('curator', crossPrompt(reps) + (k ? AGAIN : ''),
-    { label: `synthesis${k ? ' · 2nd' : ''}`, phase: 'Synthesis', schema: S_FINAL, effort: EFF.cross }), r => r.status !== 'failed', why)
-  combined = c ? { report_path: c.report_path || `${A.run_dir}/${FINAL_MD}`, answered: c.answered, summary: c.summary } : { error: `synthesis failed twice${because(why)}` }
+  // an unexpected error (agent() throwing) becomes combined.error, without losing the videos' results
+  try {
+    const c = await twice(k => call('curator', crossPrompt(reps) + (k ? AGAIN : ''),
+      { label: `synthesis${k ? ' · 2nd' : ''}`, phase: 'Synthesis', schema: S_FINAL, effort: EFF.cross }), r => r.status !== 'failed', why)
+    combined = c ? { report_path: c.report_path || `${A.run_dir}/${FINAL_MD}`, answered: c.answered, summary: c.summary } : { error: `synthesis failed twice${because(why)}` }
+  } catch (e) { combined = { error: `synthesis failed: ${(e && e.message) || e}` } }
 }
 // No token count in the return: the budget's spent() adds up the whole session, not this run.
 // Up to 6 warnings: with more, the first 4, the count of the omitted ones and the last one (in an interrupted video, the reason).
@@ -316,7 +366,7 @@ const capW = w => (w.length > 6 ? [...w.slice(0, 4), `+${w.length - 5} warnings 
 return {
   run_id: A.run_id, run_dir: A.run_dir, roles_mode: MODE, agents: calls,
   videos: R.map(r => ({ slug: r.slug, title: r.title || null, status: r.status, report_path: r.report_path || null, answered: r.answered || null, summary: r.summary || null,
-    batches: r.total ? { total: r.total, planned: r.planned, from: r.from, ok: r.ok.length, partial: r.partial, failed: r.failed } : null,
+    batches: r.total ? { total: r.total, planned: r.planned, from: r.from, ok: r.ok.length, partial: [...r.partial].sort((a, b) => a - b), failed: [...r.failed].sort((a, b) => a - b) } : null,
     frames: r.expected ? `${r.seen}/${r.expected}` : null, warnings: capW(r.warnings || []) })),
   combined,
 }

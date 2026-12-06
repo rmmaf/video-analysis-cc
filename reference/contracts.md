@@ -7,33 +7,52 @@ on macOS and `/home/<user>/...` on Linux. The examples use the Windows form, and
 `C:/Users/<user>/video-analysis` stands for the central folder (`<home>`): `~/video-analysis` by default
 (on Windows, `~` is `C:\Users\<user>`), or the folder in `VIDEO_ANALYSIS_HOME`. Its concrete path is the
 `home` that `prepare.py` and `check_environment.py --json` print; `check_environment.py --paths` prints
-only `{"home", "claude_home"}`, without checking anything.
+only `{"home", "claude_home", "request"}` (`request`: section 1), without checking anything. `~` comes
+from `USERPROFILE` on Windows and from `HOME` on macOS and Linux, as in Claude Code. `claude_home` is the
+Claude Code folder: the one in `VA_CLAUDE_HOME` (for tests), else the one in `CLAUDE_CONFIG_DIR` (Claude
+Code's own variable), else `~/.claude`.
 
 ## 1. `request.md`
 
-The main agent writes it with Write to `<home>/requests/request.md` (by default
-`C:/Users/<user>/video-analysis/requests/request.md`). Nothing goes
-through the shell: a path with spaces and an objective with quotes or colons need no escaping.
+The main agent writes it with Write to the `request` path that `check_environment.py --skill --paths`
+printed for this analysis: `<home>/requests/request-<UTC yyyymmddThhmmssZ>-<6 hex>.md`, such as
+`C:/Users/<user>/video-analysis/requests/request-20261006T153012Z-0a1b2c.md`. Each call gives a new name
+(the 6 hexadecimal digits are random), so two sessions, or two analyses in one, never write the same
+file. Nothing goes through the shell: a path with spaces and an objective with quotes or colons need no
+escaping. Outside the restricted mode (section 2), for manual use, any request file works, the fixed
+`requests/request.md` included.
 
 ```markdown
 # videos
 C:/Users/<user>/Downloads/prazo_real_entregas.mp4
 
-# objective
-Explique o indicador "prazo real entregas": o que é pedido, de onde vem cada dado citado e o que
-aparece na tela quando cada fonte é mencionada
-
 # options
 roles: inline
 max_batches: 2
+
+# objective
+Explique o indicador "prazo real entregas": o que é pedido, de onde vem cada dado citado e o que
+aparece na tela quando cada fonte é mencionada
 ```
 
-- Sections: exactly the lines `# videos`, `# objective` and `# options`.
+- Sections: exactly the lines `# videos`, `# options` and `# objective`, in this order, the objective
+  last. From the `# objective` line to the end of the file, everything is the objective, as it is: a
+  line of the user's such as `# Opções`, `# Objetivo` or `# Options` is text of the objective, not a
+  section. ("Last": no heading after it opens a section that did not come before it.) In the order of
+  before, `# objective` then `# options`, which still works, a heading is read as one anywhere, so such a
+  line opens a section of its own and the request is refused (`invalid_request` or `invalid_option`),
+  with the hint to write the objective last.
 - `# videos`: one path per line (file, folder, or wildcard with `*`/`?`), without quotes; `~/` is the
   user folder. Folder: only the videos in it, without subfolders. Names that start with `._` (the
   metadata macOS leaves on external and network drives) are ignored. On Linux, names that differ only in
   case (`Aula.mp4`, `aula.mp4`) are two videos; on Windows and macOS, they are the same video.
-- `# objective`: the user's text, verbatim, on one or more lines. It goes to the run's `objective.md`.
+  What counts is the file on disk, not how its name is written: a file that the lines reach twice (listed
+  again, under another spelling of its name, or through a link) is one video. A folder that the system
+  does not let the skill read is `permission_denied`, never a folder without videos.
+  On macOS and Linux, a video with a `\` in its name, or in the name of a folder above it, is refused
+  (`video_not_found`, with the hint to rename it): the skill writes every path with `/` only.
+- `# objective`: the user's text, verbatim, on one or more lines. It goes to the run's `objective.md`
+  (section 4), inside a `~~~` fence when it has a line that reads as a heading of that file.
 - `# options`: `key: value`, one per line; the value is the rest of the line after the first `:`.
   `roles` always; `language` when the objective is not in Portuguese; the others, only the ones given.
 
@@ -48,7 +67,7 @@ max_batches: 2
 | `curation` | `plan`, `batches` | `plan` | `--curation plan\|batches` | `curadoria` |
 | `language` | `pt-BR`, `en`, `es`… | the objective's; `pt-BR` | `--language` | `idioma` |
 | `speakers` | `SPEAKER_01=Name;SPEAKER_03=Other` | the labels in the subtitles | `--speakers` | `falantes` |
-| `num_speakers` | for a video the skill transcribes: `3`, `2-4` (a range), `4+` (a minimum), `auto`, `1` (no speaker separation); per video, `v1=3; reunião.mp4=auto` (the `vid` of the estimate, the slug or the file name; one without a key holds for the others: `3; v2=auto`). Also `2 a 4`, `4 ou mais`, `não sei`, `3 pessoas` | `auto`; the skill asks (step 4 of `SKILL.md`) | `--num-speakers` | `num_falantes` |
+| `num_speakers` | for a video the skill transcribes: `3`, `2-4` (a range), `4+` (a minimum), `auto`, `1` (no speaker separation), with numbers from 1 to 20; per video, `v1=3; reunião.mp4=auto` (the `vid` of the estimate, the slug or the file name; one without a key holds for the others: `3; v2=auto`). Also `2 a 4`, `4 ou mais`, `não sei`, `3 pessoas` | `auto`; the skill asks (step 4 of `SKILL.md`) | `--num-speakers` | `num_falantes` |
 | `whisper_model` | a faster-whisper model: `large-v3`, `large-v3-turbo` (`turbo`), `large-v2`, `medium`, `small`, `base`, `tiny`, the `.en` and `distil-` variants | `large-v3` on an NVIDIA GPU from Volta on (compute capability 7.0) with 8 GB or more; `large-v3-turbo` otherwise | `--whisper-model` | `modelo_whisper` |
 | `audio_language` | `auto`, or the code of the spoken language (`pt`, `en`, `es`…; `pt-BR` becomes `pt`) | `auto`: detected over the speech | `--audio-language` | `idioma_audio` |
 | `sensitivity` | `low`, `normal`, `high` | `normal` | `--sensitivity` | `sensibilidade` |
@@ -56,29 +75,71 @@ max_batches: 2
 | `ignore_timeline` | path of a JSON file of regions per span of the video ([`parameters.md`](parameters.md)); one line per file, one file per video | none | `--ignore-timeline` | `ignorar_linha_do_tempo` |
 | `webcam_timeline` | `auto`, `on`, `off`: the webcam timeline `prepare.py` makes with DeepFace ([`parameters.md`](parameters.md), "Region over time") | `auto` | `--webcam-timeline` | `linha_do_tempo_webcam` |
 
-**Old names.** The names of the earlier version still work. In the request: `pedidos/pedido.md`, the
+**Old names.** The names of the earlier version still work, outside the restricted mode. In the request:
+`pedidos/pedido.md` (read and never moved, as any request outside `<home>/requests`), the
 sections `# objetivo` and `# opcoes`, the keys of the "old key" column and the values `todos`, `plano` and
 `lotes`. On the command line: `--pedido`, the same keys as options (`--papeis`, `--max-lotes`,
 `--esforco-analista`, `--curadoria plano|lotes`…), `--estimar`, `--forcar` and `--retomar ultimo`. Write the
 new names.
 
-**Consumption.** On success, the request is moved to `runs/<run_id>/request.md`; on error, renamed to
-`requests/request.error.md` (a request named `pedido.md` becomes `pedido.erro.md`, as before), replacing the
-previous one, and the next Write needs no Read. On exit code 4 (one video failed, the others form a run), a
-copy also goes to the run. `--estimate` does not consume it: the next Write needs a Read first. An option
+**Consumption.** `prepare.py` reads the request file once and keeps its bytes and their SHA-256. On
+success, the run gets `runs/<run_id>/request.md`, written from those bytes, and the request file is
+deleted; on error, the file is renamed next to it with `.error` before the extension
+(`request-<…>.error.md`; `request.md` becomes `request.error.md` and `pedido.md` becomes `pedido.erro.md`,
+as before), replacing an older one, and the next Write needs no Read. On exit code 4 (one video failed,
+the others form a run), the run also gets the copy. The file is deleted or renamed only while it holds the
+bytes that were read: one that changed in the meantime is left as it is, with the warning `the request
+file … changed after it was read: it was left as it is` (the run used, and keeps, what was read). Only a
+file directly inside `<home>/requests`, by its real path, is ever deleted or renamed; any other is read
+and left where it is. `--estimate` and `--speaker-shots` do not consume it: the file stays, and the next
+Write needs a Read first. Neither does a prepare that stops before any video is looked at: the request
+counts as consumed only after it was read and validated, so an error in its sections or options
+(`invalid_request`, `missing_objective`, `invalid_option`), in the command line (`invalid_usage`) or in
+the central folder (`workspace_not_writable`) leaves the file as it is. An error that only the videos can
+show, such as a `range` that starts after the end of the video, comes later and renames it. An option
 given on the command line prevails over the one in the request.
+
+What `requests/` keeps, then: the request of an analysis between its estimate and its prepare, or after
+an error found before any video was looked at, and a `<name>.error.md` after a later error. Every
+estimate and prepare deletes the generated files (`request-<…>.md` and `request-<…>.error.md`, regular
+files directly in `requests/`) last written more than 7 days ago, except its own request; it touches no
+other name.
 
 ## 2. The `prepare.py` command line used by the skill
 
 ```bash
-python "<skill>/scripts/prepare.py" --request "C:/Users/<user>/video-analysis/requests/request.md" --estimate
-python "<skill>/scripts/prepare.py" --request "C:/Users/<user>/video-analysis/requests/request.md"
-python "<skill>/scripts/prepare.py" --request "C:/Users/<user>/video-analysis/requests/request.md" --speaker-shots [v1,v3]
-python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles agents|inline] [--max-batches N] [--curation plan|batches]
+python "<skill>/scripts/prepare.py" --skill --request "<request>" --estimate
+python "<skill>/scripts/prepare.py" --skill --request "<request>"
+python "<skill>/scripts/prepare.py" --skill --request "<request>" --speaker-shots [v1,v3]
+python "<skill>/scripts/prepare.py" --skill --resume <run_id> [--roles agents|inline] [--max-batches N] [--curation plan|batches]
 ```
 
-- `<skill>` is `${CLAUDE_SKILL_DIR}`. Always through the Bash tool: `python` on Windows (never `python3`,
-  the Microsoft Store shortcut there), `python3` on macOS and Linux.
+- `<skill>` is `${CLAUDE_SKILL_DIR}`; `<request>`, the path of section 1. Always through the Bash tool:
+  `python` on Windows (never `python3`, the Microsoft Store shortcut there), `python3` on macOS and Linux.
+- **The restricted mode, `--skill`.** `SKILL.md` pre-approves (`allowed-tools`) only the commands that
+  start with the script and `--skill`, so `--skill` must be the first argument, written in full; anywhere
+  else, or abbreviated, it is an `invalid_usage` error. With it, `prepare.py` accepts only `--request`,
+  `--estimate`, `--speaker-shots`, `--resume` with `--roles`, `--max-batches`, `--parallel`,
+  `--analyst-effort`, `--curator-effort` and `--curation` (these six only with `--resume`), `--jobs`,
+  `--quiet` and `--ascii`, with their Portuguese names (`--pedido`, `--estimar`, `--retomar`, `--papeis`…),
+  each written in full and once, its value in the next argument or after `=` and never starting with `-`.
+  Anything else is refused before anything is created, moved or deleted, with exit code 2, `invalid_usage`
+  and a `detail` that starts with `--skill:`: `--home`, `--json-out`, `--objective-file`, `--objective`, a
+  video on the command line, `--gc`, `--force`, `--ignore-agent-limit`, `--debug`, the other request
+  options (they go in the request), the parameters of manual use, an abbreviation, `--`. `--request` must
+  be, by its real path, a regular file directly inside `<home>/requests` with a generated name (section
+  1), not a link; `--resume` takes only a run_id (`<YYYYMMDD-HHMMSS>-<slug>`), never `latest` or a path.
+  Every other use works without `--skill`, and Claude Code then asks the person before running it.
+- `check_environment.py --skill` accepts only `--json` and `--paths`, each once and in full. The four
+  actions (`--install-agents`, `--apply-permissions`, `--install-transcription`, `--install-deepface`),
+  `--home` and `--claude-home` are refused with exit code 2 (an error on stderr, no JSON), so an action is
+  always a command of its own that Claude Code asks about. `--paths` exits 0; when the central folder
+  cannot be used (section 7), `request` is null, `error` gives the reason, and the exit code is 1.
+- What stays out of the skill's hands: the shell resolves `$(…)`, backquotes, variables and redirections
+  (`>`, `>>`, `2>`) before Python starts, so the restricted mode never sees them, and a rule that ends in
+  `*` matches them as plain text. Whether Claude Code asks about them inside a pre-approved command is up to
+  Claude Code, not to the skill. `SKILL.md` never writes them: the paths and the objective go in the
+  request file, which no shell reads.
 - Subtitle rule: the `.vtt` has the same name as the video, in the same folder. `--vtt "<path>"` points to
   another one (only with 1 video); `--skip-missing` skips, in a folder, the videos without subtitles
   (without transcribing them). A video without subtitles is transcribed on the machine (below), except
@@ -86,13 +147,17 @@ python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles ag
   for it: then `missing_vtt`, as before, so that the person chooses.
 - `--resume` accepts only `--roles`, `--max-batches`, `--parallel`, `--analyst-effort`,
   `--curator-effort` and `--curation`; an option not given keeps the value stored in the run (`--curation`
-  of a run older than the option: `batches`). It refuses `--request` (or `--pedido`), inputs, `--estimate` and
-  `--force`.
-- Manual use, outside the skill: direct inputs (`<videos…> --objective-file <md> | --objective "…"
-  [--run [NAME]]`; without an objective, it only warms the cache, without a run), `--gc [DAYS]` (default 30)
-  and the parameters of [`parameters.md`](parameters.md); a path option may start with `~/`, also in
-  quotes. General: `--home FOLDER` (default `VIDEO_ANALYSIS_HOME` or `~/video-analysis`), `--jobs N`
-  (videos in parallel, default 2),
+  of a run older than the option: `batches`). Besides them, only the general `--home`, `--jobs`,
+  `--ignore-agent-limit`, `--json-out`, `--ascii`, `--quiet` and `--debug`. Any other option, which a
+  resume could only ignore (`--language`, `--range`, `--speakers`, `--sensitivity`, `--request`, a video,
+  `--estimate`, `--force`…), is refused by name before anything is read: exit code 2, `invalid_usage`,
+  `--resume does not accept --language: …`. The videos, the objective, the language and the range are the
+  run's; for others, a new analysis, which reuses the cache.
+- Manual use, outside the skill and without `--skill`: direct inputs (`<videos…> --objective-file <md> |
+  --objective "…" [--run [NAME]]`; without an objective, it only warms the cache, without a run),
+  `--gc [DAYS]` (default 30) and the parameters of [`parameters.md`](parameters.md); a path option may
+  start with `~/`, also in quotes. General: `--home FOLDER` (default `VIDEO_ANALYSIS_HOME` or
+  `~/video-analysis`), `--jobs N` (videos in parallel, default 2),
   `--force[=all|cues|frames|batches]` (redoes the stage and the following ones), `--ignore-agent-limit` (accepts more
   than 800 agents, but the Workflow refuses them anyway), `--recursive`, `--json-out FILE`, `--ascii`,
   `--quiet`, `--debug`. The request options also exist as command-line options (`--roles`, `--max-batches`,
@@ -114,7 +179,7 @@ python "<skill>/scripts/prepare.py" --resume <run_id|run_dir|latest> [--roles ag
 | exit code | meaning | `error.code` |
 |---|---|---|
 | `0` | ok (there may be `warnings`) | — |
-| `2` | input | `invalid_usage`, `invalid_request`, `missing_objective`, `invalid_option`, `video_not_found`, `missing_vtt`, `run_not_found`, `inconsistent_run`, `run_too_large` |
+| `2` | input | `invalid_usage`, `invalid_request`, `missing_objective`, `invalid_option`, `video_not_found`, `permission_denied`, `missing_vtt`, `run_not_found`, `inconsistent_run`, `run_too_large` |
 | `3` | environment: a tool or library missing or older than the minimums (Python 3.10, ffmpeg 5.1, Pillow 9.1); `missing_dependency` also comes from a transcription environment that does not work, when a video has no subtitles, and from `webcam_timeline: on` without the DeepFace environment | `missing_ffmpeg`, `missing_dependency`, `workspace_not_writable`, `incomplete_install` |
 | `4` | one video failed; the others come in the JSON | `video_failed` |
 | `130` | interrupted; the completed stages stay in the cache | `interrupted` |
@@ -127,6 +192,9 @@ numpy and Pillow: their absence only matters when some video needs to be probed 
 
 One JSON line, the last one on stdout. It is also saved to `<run_dir>/prepare.json` and to `logs/`. The
 stderr starts with `run_dir: …` and carries the progress; the run's `status.json` is updated every 5 s.
+A refused `--resume` writes nothing into the run folder, neither `prepare.json` nor `status.json`: its
+JSON is only in `logs/` (`json_path`), and a cache it rebuilt shows in `status.json` only once the resume
+is accepted (section 4, **Resume**).
 
 ```json
 {"ok": true, "mode": "prepare", "version": "1.2.0", "home": "C:/Users/<user>/video-analysis",
@@ -173,11 +241,22 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
   PowerShell on Windows and an `mv -n` on macOS and Linux; `transcription` is `{state, detail}` of the transcription
   environment (`absent`, `unsupported`, or `ok` for a `choice` video without `num_speakers`), or null when
   it was not checked. `video_not_found` adds `inputs: […]`, the
-  inputs not found. In `video_failed`, `errors` (the usual key) lists `vid, slug, video, code,
+  inputs not found (or, on macOS and Linux, the videos refused for a `\` in their path).
+  `permission_denied` adds `folders: […]`, the folders that the system did not let the skill read (the
+  `detail` names them and says what the person does about it; on macOS, the privacy permission of the
+  app that runs Claude Code). In
+  `video_failed`, `errors` (the usual key) lists `vid, slug, video, code,
   detail` per video.
 - Exit code 4 in the prepare: `run.json`, `objective.md` and a usable `workflow_args` with the videos that
   succeeded are still written; `error.code` is `video_failed` and `errors` lists the ones that failed.
-- `--gc` returns `"mode": "gc"` and the key `gc` (`removed`, `freed_mb`, `kept`, `failed`).
+- `--gc` returns `"mode": "gc"` and the key `gc`: `days`; `removed` (`[{key, bytes, last_used}]`, the folders
+  deleted); `kept` (how many were used within `days`); `skipped` (`[{key, reason}]`, a folder in use: one of
+  its locks has a heartbeat); `failed` (`[{key, bytes, last_used}]`, a folder that could not be moved or
+  deleted, a file in use on Windows; each is also in `errors` with the code `gc_failed`); `foreign` (the
+  folders of `cache/` not named like a video's cache, `<slug>-<8 hex digits>`: never touched);
+  `freed_bytes`, `freed_mb`; `unfinished_runs` (`[{run_id, run_dir, keys}]`, the runs with a
+  `relatorio.md` still missing that use a deleted folder, `keys`: their `--resume` rebuilds it). A
+  `foreign` folder and an unfinished run each give a warning.
 
 | field | use by the main agent |
 |---|---|
@@ -188,14 +267,16 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 | `estimate.batches`, `estimate.agents` | above 80 agents, confirm with the user |
 | `env.permissions_ok` | `false`: warn and offer the setup |
 | `env.agents_current` | the copies in `~/.claude/agents/` are identical to the skill's; if not, `roles: agents` becomes `inline`, with a warning |
-| `env.workflow_current` | `~/.claude/workflows/video-analysis.js` is identical to the skill's script (the same Claude Code folder the verifier checks: `VA_CLAUDE_HOME` or `~/.claude`): the Workflow is called by name. If not, missing or of another version: inline script and a setup suggestion (step 6 of `SKILL.md`) |
-| `warnings`, `videos[].warnings` | high density (with a suggested region to ignore), camera-like segment, short or offset subtitles; for a transcribed video, `speakers not separated: …` (no token, no access to pyannote, or a failure), `language detected with low confidence`, `number of speakers not given`, `the video has no audio track` and the subtitles the skill could not write next to the video |
+| `env.workflow_current` | `~/.claude/workflows/video-analysis.js` is identical to the skill's script (the same Claude Code folder the verifier checks: `VA_CLAUDE_HOME`, `CLAUDE_CONFIG_DIR` or `~/.claude`): the Workflow is called by name. If not, missing or of another version: inline script and a setup suggestion (step 6 of `SKILL.md`) |
+| `warnings`, `videos[].warnings` | high density (with a suggested region to ignore), camera-like segment, short or offset subtitles, a video track that ends before its file, a file still being recorded; for a transcribed video, `speakers not separated: …` (no token, no access to pyannote, or a failure), `language detected with low confidence`, `number of speakers not given`, `the video has no audio track` and the subtitles the skill could not write next to the video |
 | `workflow_args` | goes to the Workflow in `args`, as a JSON object and unedited |
 | `script_path` | the skill's script, only for the inline Workflow (step 6 of `SKILL.md`): read and passed in `script`, unedited. In `scriptPath` the tool refuses it; with `env.workflow_current: true`, the normal case is `name: "video-analysis"`, the workflow saved by the setup |
 
 - `estimate.agents` = Σ per video (batches to analyse + 2, or + 1 on a resume with a ledger, which has
   no INIT; with `curation: batches`, 2 × batches + 1; a video already finished, with `final_exists`,
-  counts 0) + 1 if there is more than one video (the CROSS, counted even with `combined_exists`).
+  counts 0) + 1 if there is more than one video (the CROSS, counted even with `combined_exists`). On a
+  resume, the batches to analyse are those of `todo_batches`. First attempts only: an agent that falls
+  short gets a second one, outside the count (the Workflow keeps room for the final reports, section 6).
 - With `--estimate`, the envelope is the same, with `"mode": "estimate"`: ffprobe only, so `estimate.seconds`
   is the estimate of the extraction and the batch fields may come null with a cold cache.
 - With `--speaker-shots [v1,v3]` (the form's `Não sei`, step 4 of `SKILL.md`), `"mode": "speaker_shots"`: like
@@ -230,7 +311,9 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
     "start_batch": 1,
     "ledger_exists": false,
     "start_prompt_exists": false,
-    "final_exists": false
+    "final_exists": false,
+    "todo_batches": [1, 2],
+    "earlier_partial": []
   }]
 }
 ```
@@ -238,7 +321,7 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 | field | meaning |
 |---|---|
 | `run_id` | `YYYYMMDD-HHMMSS-<slug>` |
-| `objective_path` | the run's `objective.md`: `# Objetivo (literal)`, `# Opções`, `# Vídeos` |
+| `objective_path` | the run's `objective.md`: `# Objetivo (literal)`, `# Opções`, `# Vídeos`. An objective with a line that reads as a top-level heading (`# Opções`, `# Objetivo`, `# Options`, or text underlined with `=`) comes inside a `~~~` fence, longer than any run of `~` in it; the fence lines are not part of the objective. A resume writes its options (`papeis`, `max_lotes`, `paralelo`, `esforco_analista`, `esforco_curador`, `curadoria`) in `# Opções` again when they change |
 | `roles_dir` | `<central folder>/roles`, a copy of `agents/*.md` renewed on every run (read in inline mode) |
 | `roles_mode` | `agents` or `inline`, already demoted if the installed copies differ |
 | `language` | language of the reports |
@@ -252,16 +335,20 @@ exception is exit code 4 with some video ready, which brings usable `videos` and
 | `videos[].batches_dir` | the cache's `batches-<h8>` folder (read-only for the agents) |
 | `videos[].out_dir` | `<run_dir>/v<N>`, with `v<N>` = the video's `vid` in the `prepare.py` JSON, numbered in the order of the inputs (folder and wildcard by name; without the ones skipped by `--skip-missing`). A video that fails in the prepare (exit code 4) gets no folder and does not renumber the others: the run may have `v1` and `v3`, or only `v2`. Old runs: `<run_dir>/<slug>`. The name does not repeat the run's slug: with `<run_id>/<slug>`, the analyst would join the two and write outside |
 | `videos[].batch_images` | images to open in each batch; a revisit within the same batch does not count. The length of the list is the total number of batches |
-| `videos[].start_batch` | first batch, up to the last of this run, without `reports/batch_NNN.md` |
+| `videos[].start_batch` | first batch, up to the last of this run, without a report: the first of `todo_batches` (last + 1 when none is left) |
 | `videos[].ledger_exists` | `ledger.md` exists |
 | `videos[].start_prompt_exists` | `prompts/batch_{start}.md` exists |
 | `videos[].final_exists` | `relatorio.md` exists and no batch is left: the video is skipped (`skipped`) |
+| `videos[].todo_batches` | the batches this run analyses, in increasing order, and only those: all of them up to the last of this run, or, on a resume with a ledger, those without a report (**Resume**, below) |
+| `videos[].earlier_partial` | batches an earlier run saw only in part: their report ends with `Coverage: partial (…)`. The Workflow counts them as `partial`, lists them to the FINAL and ends the video `partial` |
 
 **Validation in the Workflow.** Required: `schema_version: 1`, `run_id`, `run_dir`, `objective_path`,
 `roles_dir`, `language` and, per video, `slug` (no repeats), `title`, `batches_dir`, `out_dir` and
 `batch_images` (non-empty list of positive integers). Optional, if present, with the right type:
 `roles_mode`, `combined_exists`, `options.*`, `start_batch`, `ledger_exists`, `start_prompt_exists`,
-`final_exists`. The script replaces `\` with `/` in the paths and caps `max_parallel_videos` at 6. If the
+`final_exists`, `todo_batches` and `earlier_partial` (lists of increasing positive integers; without
+`todo_batches`, a video with a ledger runs from `start_batch` to its last batch). The script replaces `\`
+with `/` in the paths and caps `max_parallel_videos` at 6. If the
 validation fails: `invalid workflow_args (<fields>): run prepare.py and pass workflow_args as a JSON object,
 without editing`; the old names `cache_dir` and `batch_frames` are pointed out in the message.
 
@@ -315,6 +402,10 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   The same path never appears twice in a batch. `batch_images[n-1]` = number of image lines.
 - **`Falantes:`** lists only who speaks in the batch. **`Folha de contato:`** (in English, `Contact sheet:`)
   is the curator's contact sheet; the analyst does not open it and it never counts as an image.
+- **`Vídeo:`** (in English, `Video:`) starts with the title: the video's file name without the extension,
+  on one line. A control character or a line break in the name (legal on macOS and Linux) becomes a space,
+  so the name never starts a line of its own; the same title is in `videos[].title`, in `transcript.md`
+  and in `objective.md`.
 - Cues: `≈` = approximate time; `(cont.)` = began before the batch; `↳ C0141` = already printed above;
   `- (sem fala)`. `tests/check_run.py` checks this format (`lote.formato`).
 
@@ -322,15 +413,32 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
 that failed also counts as integrated, recorded as a gap. It is this header that makes each step of the
 curator idempotent on resume.
 
-**Resume** (`--resume`, DL-11 semantics of the agentic design):
+**Resume** (`--resume`, DL-11 semantics of the agentic design). It first checks everything: its options
+and their values, the cache (rebuilt when it is missing), the size (`run_too_large`) and the
+`workflow_args` it builds. Only then does it change the run folder, as below; a refused resume leaves
+every file of the folder as it was, so a later resume finds the run as before.
 
-- without `ledger.md`: `prompts/` and `reports/` go to `_descartado/`, and `start_batch` = 1;
+Nothing finished is redone: with `ledger.md`, `todo_batches` lists only the batches, up to the last of
+this run, without a report, and the Workflow analyses those alone. A batch has a report when
+`reports/batch_NNN.md` is not empty and its last non-empty line is the analyst's coverage line,
+`Coverage: full` or `Coverage: partial (<reason>)` (in English whatever the language of the reports; case and
+Markdown marks around it do not matter); with `partial`, the batch goes to `earlier_partial`. A report
+without that line was not finished and runs again (the run's log says so). A run made before the line
+existed (its `run.json` has no `"coverage_line": true`) counts every non-empty report, and the resume warns
+in the video's `warnings`: `coverage of batches 1-3, 5 unknown: …`. `run.json` keeps each resume's
+`todo_batches` in `resumes`.
+
+- without `ledger.md`: `prompts/` and `reports/` go to `_descartado/`, `start_batch` = 1 and
+  `todo_batches` = every batch of the run;
 - with `relatorio.md` and pending work: it becomes `relatorio.anterior.md`; the same holds for the
   combined `relatorio.md` when some video is going to run;
 - `report.md` from a run older than the renaming counts as the final report (in the video and in the
   combined one): without pending work, it is renamed to `relatorio.md`; with pending work, it goes to
   `relatorio.anterior.md` (or `report.anterior.md`, if there was also a `relatorio.md`);
 - `range` (`--range`): batches numbered 001… within the segment, with the frame ids of the whole video.
+- `objective.md`: when one of the six options a resume takes changes (or the line is missing, as
+  `curadoria` in a run older than the option), its line in `# Opções` is written again; the objective,
+  the other options and the videos stay byte for byte.
 
 | ledger | `start_batch` | `start_prompt_exists` | what the Workflow does |
 |---|---|---|---|
@@ -339,7 +447,10 @@ curator idempotent on resume.
 | yes | k | no | `batches`: NEXT k ("check Integrado até"), then analyst k; `plan`: the contingency analyst k |
 | yes | last + 1 | — | only the FINAL |
 
-`final_exists: true` skips the video.
+After batch k, the Workflow goes to the next batch of `todo_batches`, skipping those with a report. With
+`batches`, the NEXT of a batch that comes after skipped ones is told to check `Integrado até` against the
+reports up to the batch before it, and integrates the redone batch in the place of its gap (curator role,
+MODE NEXT); with `plan`, each one is a contingency analyst. `final_exists: true` skips the video.
 
 ## 5. Schemas of the agents' returns
 
@@ -414,17 +525,25 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
 }
 ```
 
-- `videos[].status`: `ok` · `partial` (a partial or failed batch, FINAL `partial`, or test mode with
-  `planned` < `total`) · `failed` (video interrupted; the files stay for `resume`) · `skipped`
-  (already finished).
-- `batches`: `ok` is a count; `partial` and `failed` are lists of batches; `from` is the starting batch
-  (> 1 on a resume; greater than `planned` when only the FINAL was missing); `planned` is the last batch of
-  this run (smaller only if the token budget ran out). `batches` is `null` for a video not run. `frames`:
+- `videos[].status`: `ok` · `partial` (a partial or failed batch, also one of `earlier_partial`, FINAL
+  `partial`, or test mode with `planned` < `total`) · `failed` (video interrupted; the files stay for
+  `resume`) · `skipped` (already finished).
+- `batches`: `ok` is a count; `partial` and `failed` are lists of batches, in increasing order (`partial`
+  includes the `earlier_partial` of a resume); `from` is the starting batch (> 1 on a resume; greater than
+  `planned` when only the FINAL was missing); `planned` is the last batch of this run (smaller only if the
+  token budget ran out or the agent cap came close). `batches` is `null` for a video not run. `frames`:
   images seen/expected in this run (`null` without a new batch or in `skipped`). `warnings`: up to 6; with
   more, the first 4, `+N warnings omitted` and the last one (in a `failed` video, the reason for the
   interruption).
 - `combined`: `null` (one video, fewer than 2 reports, or a combined report that already exists),
-  `{report_path, answered, summary}`, or `{error: "synthesis failed twice (reason)"}`.
+  `{report_path, answered, summary}`, `{error: "synthesis failed twice (reason)"}`, or
+  `{error: "synthesis failed: <error>"}` when the agent call itself failed.
+- Agent cap: the Workflow tool runs at most 1000 agents per run, and the estimate counts first attempts
+  only. So the INIT, the NEXT and the analysts, second attempts included, run only while the run has made
+  fewer than 1000 − (2 × videos still without their final report + 2) calls: past that, a video stops before its
+  next batch, with the warning `agent cap close (1000 per run): stopped before batch N, to leave room for
+  the final reports` (`partial` coverage), and its FINAL and the CROSS still run. `/video-analysis resume`
+  continues from there.
 - `agents`: agent calls made in this run. The return does not count tokens: the Workflow's
   `budget.spent()` adds up the whole session, not the run (in a 5-agent run, it came to 2.77 M).
 
@@ -439,16 +558,24 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
                                         summary.json, timeline.json, batches.json, stage.json
     webcam-<h8>/                        timeline.json (webcam_mask.py --timeline), webcam_mask.log, stage.json
     transcript-<a8>/                    asr.json, stage.json, transcribe.log, partial/ (language.json, chunk_NNN.json),
-                                        diar-<d8>.json, <d8>-r1.vtt
+                                        diar-<d8>.json, <d8>-r2.vtt
     shots-<h8>/                         shot_NN_hhmmss.jpg (12, for the speaker count of --speaker-shots), stage.json
   runs/<YYYYMMDD-HHMMSS>-<slug>/        request.md, objective.md, run.json, prepare.json, status.json, relatorio.md (combined)
     v<N>/                               ledger.md, relatorio.md, prompts/batch_NNN.md, reports/batch_NNN.md,
                                         legenda.vtt (a copy of the subtitles the skill transcribed, made or reused by this run)
-  requests/                             request.md (temporary), request.error.md
+  requests/                             request-<UTC stamp>-<6 hex>.md (one per analysis, temporary), <name>.error.md
   roles/                                copy of the roles for inline mode
   logs/  debug/  tmp/
 ```
 
+- The central folder is never the root of a disk, the user folder or a folder above it, a hidden folder
+  directly inside the user folder (`~/.ssh`, `~/.aws`, `~/.config`…; on Windows also `AppData`) or
+  `~/Library`, or a folder under one of these, the skill's folder or Claude Code's folder (the one of
+  `claude_home`, and the one in `CLAUDE_CONFIG_DIR`), a folder inside them or above them, nor, on macOS and
+  Linux, a path with a `\` in a folder name. Their real paths count, so a link to one is refused too.
+  `prepare.py` refuses it in every mode, before creating anything (exit code 3, `workspace_not_writable`,
+  `the central folder cannot be used: …`), and `check_environment.py` gives `central-folder` and
+  `permissions` as `[MISSING]`, with no permission rule written or suggested.
 - `request.md` in the run: a run older than the rename has `pedido.md` instead (and, in `run.json`, the
   key `pedido` instead of `request`). Nothing reads either one; the resume uses only `run.json`.
 - `v<N>`: the video's `vid` (`v1`, `v2`…, in the order of the inputs). A video that fails in the prepare
@@ -476,8 +603,9 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   `diar-<d8>.json` that failed for lack of a token or of access does not count as done: a later run tries it
   again. One that failed for another reason (the network, a proxy, out of memory) is tried again when the
   call gives `num_speakers`; a call without it keeps the subtitles without speakers, with no new pass of
-  pyannote. `<d8>-r1.vtt` is the rendered subtitles (WhisperX style: a `Language:` header, a `NOTE` saying how
-  they were made, and `SPEAKER_xx: text` cues).
+  pyannote. `<d8>-r2.vtt` is the rendered subtitles (WhisperX style: a `Language:` header, a `NOTE` saying how
+  they were made, and `SPEAKER_xx: text` cues, with the `&`, `<` and `>` of the text as `&amp;`, `&lt;` and
+  `&gt;`); `r2` is the revision of that rendering, which the `NOTE` keeps as `render`.
 - The subtitles next to the video, `<name of the video>.vtt`, are created only when absent, and whole: the
   bytes go to a temporary file in the same folder (`.<name of the video>.vtt.<random>.tmp`), which takes the
   name only once complete and never over a file, so a full disk or an interrupted run leaves no cut `.vtt`
@@ -489,13 +617,19 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   alone decides, so the subtitles stay the skill's after `--gc`): subtitles the skill wrote and nobody edited are
   replaced when a call asks for other transcription settings, when they came out without speakers for
   lack of a token and the token is there now, or when they came out without speakers and a call with a token
-  gives `num_speakers` again; any other file is never touched (subtitles the skill made and the person
+  gives `num_speakers` again. Those of another revision of the rendering (the `render` of the `NOTE`) are
+  rendered again from the transcript in the cache and replaced, with nothing transcribed, and stay as they
+  are when it is no longer there. Any other file is never touched (subtitles the skill made and the person
   edited are kept, and a call with transcription settings for them warns that it ignores them). A folder that refuses the
   write, or a full disk, is a warning, and the subtitles in the cache are used (the next run writes them next
   to the video). `.transcript.lock` keeps two `prepare.py`
   from transcribing the same video (the second waits up to 6 h). A transcription refreshes `last_used`, and
-  `--gc` skips a folder whose `.lock` or `.transcript.lock` had a heartbeat in the last 10 min: a
-  transcription, a webcam timeline or an extraction under way.
+  `--gc` takes both `.lock` and `.transcript.lock` without waiting before it deletes a folder, and skips the
+  folder (`skipped`) when one had a heartbeat in the last 10 min: a transcription, a webcam timeline or an
+  extraction under way. A lock left by a process of the same machine that has ended is taken at once,
+  without the 10 min. A process whose lock was taken meanwhile (the computer slept longer than 10 min)
+  stops renewing it and publishes nothing: a transcription or an extraction fails the video with
+  `video_failed` ("taken by another process"); a webcam timeline is `failed`, with a warning.
 - `legenda.vtt` in the run: every run on subtitles the skill transcribed keeps one, the run that made them
   and the runs that reuse them unchanged (kept only when its bytes match the run's cues key); subtitles the
   person wrote get none. `--resume` uses it when the subtitles next to the video, or in the cache, are

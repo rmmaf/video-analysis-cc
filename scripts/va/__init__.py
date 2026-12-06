@@ -1,7 +1,8 @@
 """video-analysis, deterministic layer: versions and default parameters.
 
-Pure data, no side effects. Entry points must set ``sys.dont_write_bytecode = True``
-*before* importing this package, so no ``__pycache__`` lands in the skill folder.
+Pure data, plus ``old_python`` (a check, no side effects). Entry points must set
+``sys.dont_write_bytecode = True`` *before* importing this package, so no ``__pycache__`` lands in the
+skill folder.
 
 Usage notes for the stage modules:
 - Never mutate these dicts; build effective params with a copy, e.g.
@@ -9,19 +10,49 @@ Usage notes for the stage modules:
 - Every value is JSON-serializable (lists, never tuples), so the effective params can be
   written to frames.json / stage.json and hashed into the cache keys (spec section 7).
 - Times are seconds in these dicts; stage code works in integer milliseconds internally.
+- This file must keep running on Pythons older than MIN_PYTHON (3.8, 3.9): the entry scripts import it to
+  call ``old_python`` before anything written for 3.10. No annotations, no ``match``, no import from
+  outside the standard library (tests/test_min_python.py).
 """
+import sys
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
+
+MIN_PYTHON = (3, 10)
+
+
+def old_python(version=None, executable=None, label=True):
+    """The line an entry script prints before it exits when its Python is older than MIN_PYTHON; None when the
+    Python is new enough. It is the ``python`` line of check_environment.py, as [MISSING]; ``label=False``
+    gives the detail alone (the JSON of prepare.py). The other modules use what came with 3.10, so an older
+    Python (Apple's /usr/bin/python3 is 3.9) would stop in an import with a traceback instead of saying
+    what is wrong. ``version`` and ``executable`` replace sys's (tests). ASCII only: it must print on any
+    console, before setup_console() runs."""
+    v = tuple(sys.version_info if version is None else version)[:3]
+    if v >= MIN_PYTHON:
+        return None
+    exe = sys.executable if executable is None else executable
+    detail = "Python %s (%s): the skill needs %d.%d or newer" % (
+        ".".join(str(n) for n in v), (exe or "?").encode("ascii", "backslashreplace").decode("ascii"),
+        MIN_PYTHON[0], MIN_PYTHON[1])
+    return "[MISSING] %-18s %s  -> setup.md, step 1 (tools)" % ("python", detail) if label else detail
+
 
 # Bumped whenever the output of a stage changes for the same inputs (part of the cache keys).
-ALGO_VERSION = "dedup-1.1"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
-PARSER_VERSION = "vtt-1.0"      # VTT parser and cue repairs (cues-<h8>)
+ALGO_VERSION = "dedup-1.2"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
+                                # 1.2 = captured_at at the middle of the sample, cut files and early ends,
+                                # the last frame up to the end of a longer audio
+PARSER_VERSION = "vtt-1.1"      # VTT parser and cue repairs (cues-<h8>)
+                                # 1.1 = [SPEAKER_00]: prefixes, repeats merged per speaker, blank-looking
+                                # lines, UTF-16 and line-by-line cp1252, cues past the end of the video
 VTT_VERSION = PARSER_VERSION    # alias: spec section 7 calls it VTT_VERSION
-RENDER_VERSION = "render-1.1"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
+RENDER_VERSION = "render-1.2"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
                                 # 1.1 = the " (revisita de Fxxxx)" path marker is the same in every language
+                                # 1.2 = the video title on one line; the sheets' font on every system
 WEBCAM_VERSION = "webcam-1.1"   # webcam timeline of scripts/webcam_mask.py with DeepFace (webcam-<h8>)
 TRANSCRIBE_VERSION = "transcript-1.0"   # local transcription of scripts/transcribe.py with WhisperX (transcript-<h8>)
-SHOTS_VERSION = "shots-1.0"     # screenshots for the speaker-count agent of the form's "Não sei" (shots-<h8>)
+SHOTS_VERSION = "shots-1.1"     # screenshots for the speaker-count agent of the form's "Não sei" (shots-<h8>)
+                                # 1.1 = spread over the video track, not over a longer audio
 
 SCHEMA_VERSION = 1              # workflow_args["schema_version"]
 
@@ -148,11 +179,11 @@ CUES_DEFAULTS = {
     "fallback_encoding": "cp1252", # when utf-8-sig decoding fails (with a warning)
     "min_duration_s": 0.1,
     "end_before_start_s": 0.5,     # end < start -> end = start + 0.5 s (warning)
-    # merges: always same speaker, gap <= merge_gap_s or overlapping
+    # merges: only with the cue right before, same speaker, gap <= merge_gap_s or overlapping
     "merge_gap_s": 0.5,
     "merge_identical": True,
-    "merge_rolling": True,         # prefix growth
-    "merge_scroll": True,          # 2-line scroll
+    "merge_rolling": True,         # prefix growth (only cues without a speaker)
+    "merge_scroll": True,          # 2-line scroll (only cues without a speaker)
     # repairs (approx: true)
     "long_min_s": 15.0,            # long cue: duration > 15 s and text > 200 chars -> split
     "long_min_chars": 200,
@@ -198,7 +229,7 @@ BATCH_DEFAULTS = {
     "sheet_cols_upto30": 6,
     "sheet_cols_more": 8,
     "sheet_label_px": 20,
-    "sheet_font": "C:/Windows/Fonts/consola.ttf",
+    "sheet_font": "C:/Windows/Fonts/consola.ttf",   # tried first; SHEET_FONTS below when it is not there
     "sheet_font_px": 14,
     "sheet_jpeg_quality": 80,
     "overview_max_batches": 40,    # overview.jpg samples batches above this count
@@ -206,6 +237,14 @@ BATCH_DEFAULTS = {
     # overlap it (own batches stage over the whole-video cache, numbering restarts at 001)
     "range": None,
 }
+
+# The label font of the sheets is the first of these that loads, after the file in the "sheet_font"
+# parameter: Consolas (Windows), Menlo (macOS), DejaVu Sans Mono (Linux). A path is used when the file is
+# there; a bare file name is looked up in SHEET_FONT_DIRS and the folders inside them, by reading the
+# folders only (no fc-list or other tool). When none loads, the labels use Pillow's own font. These lists
+# are not in BATCH_DEFAULTS, whose values are hashed into the batches cache key.
+SHEET_FONTS = ["C:/Windows/Fonts/consola.ttf", "/System/Library/Fonts/Menlo.ttc", "DejaVuSansMono.ttf"]
+SHEET_FONT_DIRS = ["/usr/share/fonts", "/usr/local/share/fonts", "~/.local/share/fonts", "~/.fonts"]
 
 # --- webcam timeline (scripts/webcam_mask.py, in the DeepFace environment) -----------------
 
@@ -258,8 +297,11 @@ TRANSCRIBE_DEFAULTS = {
     "whisperx_version": "3.8.6",    # the only version prepare.py runs: it is in the transcript's cache key
     # what whisperx 3.8.6 pins; installed explicitly so that --torch-backend routes them to the PyTorch index
     "torch_packages": ["torch==2.8.0", "torchaudio==2.8.0", "torchvision==0.23.0"],
-    # NVIDIA driver -> PyTorch index (the first whose minimum driver the machine meets); below them, cpu
-    "cuda_backends": [[570, "cu128"], [528, "cu126"]],
+    # NVIDIA driver -> PyTorch index (the first whose minimum driver the machine meets), per system (CUDA 12.6 runs
+    # from driver 528 on Windows and from 525 on Linux); below them, cpu
+    "cuda_backends": {"win32": [[570, "cu128"], [528, "cu126"]], "linux": [[570, "cu128"], [525, "cu126"]]},
+    # the uv that the setup installs with pip when the machine has none (one already there is used as it is)
+    "uv_version": "0.13.13",
     # below this compute capability (Maxwell, Pascal: GTX 9xx/10xx) the GPU is not used: PyTorch 2.8's cu128
     # build has no kernels for sm_50-sm_61 and CTranslate2's float16 needs 7.0; keep transcribe.py's in step
     "gpu_min_compute_cap": 7.0,
@@ -274,8 +316,11 @@ TRANSCRIBE_DEFAULTS = {
     "whisper_files": ["model.bin"],
     "setup_languages": ["pt"],
     # NLTK's sentence tokenizer, which the alignment uses: downloaded straight from NLTK's repository (its own
-    # downloader refuses to run behind some proxies), checked per language
-    "punkt_url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/tokenizers/punkt_tab.zip",
+    # downloader refuses to run behind some proxies), at a fixed commit and checked by its SHA-256 (4,319,076
+    # bytes: punkt_tab/<language>/ for 19 languages), then per language
+    "punkt_url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/"
+                 "packages/tokenizers/punkt_tab.zip",
+    "punkt_sha256": "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106",
     "punkt_languages": ["portuguese", "english"],
     "punkt_files": ["collocations.tab", "sent_starters.txt", "abbrev_types.txt", "ortho_context.tab"],
     "batch_size": {"cuda": 16, "cpu": 8},
@@ -286,7 +331,7 @@ TRANSCRIBE_DEFAULTS = {
     "low_language_probability": 0.6,
     # cues of the rendered VTT: a new cue at each sentence (whisperx's alignment splits them), at a speaker
     # change, at a pause, and past the length limits
-    "render_version": "r1",
+    "render_version": "r2",     # r2 = "&", "<" and ">" of the text escaped
     "cue_max_s": 8.0,
     "cue_max_chars": 160,
     "cue_pause_s": 0.8,

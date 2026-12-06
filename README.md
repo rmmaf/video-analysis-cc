@@ -1,6 +1,6 @@
 # video-analysis
 
-[![tests](https://github.com/rmmaf/video-analysis-skill/actions/workflows/tests.yml/badge.svg)](https://github.com/rmmaf/video-analysis-skill/actions/workflows/tests.yml)
+[![tests](https://github.com/rmmaf/video-analysis-cc/actions/workflows/tests.yml/badge.svg)](https://github.com/rmmaf/video-analysis-cc/actions/workflows/tests.yml)
 
 A Claude Code skill that analyses videos frame by frame against the subtitles: screen recordings, recorded
 meetings (Teams, Zoom) and lectures with slides. You give an objective, such as "list the decisions and
@@ -91,7 +91,7 @@ above 800, it refuses the run.
 | item | version | what for |
 |---|---|---|
 | Claude Code | with skills and the Workflow tool | without Workflow, the skill runs the same loop with the Agent tool ([`reference/without-workflow.md`](reference/without-workflow.md)) |
-| Python | 3.10 or newer (the CI runs 3.10, 3.12 and 3.14) | deterministic layer: `python` on Windows, `python3` on macOS and Linux |
+| Python | 3.10 or newer (the CI runs 3.10, 3.11, 3.12 and 3.14) | deterministic layer: `python` on Windows, `python3` on macOS and Linux |
 | ffmpeg and ffprobe | 5.1 or newer, on the PATH (tested on 8.1) | probing and frame extraction |
 | numpy | 1.24 or newer (the oldest the CI runs) | frame comparison |
 | Pillow | 9.1 or newer | images and contact sheets; the skill itself does not use OpenCV |
@@ -100,7 +100,7 @@ above 800, it refuses the run.
 | Hugging Face token (optional) | a free Read token, with the conditions of `pyannote/speaker-diarization-community-1` accepted | separating the speakers in the transcription |
 | DeepFace (optional) | 0.0.104, in its own Python environment (about 350 MB) | the webcam timeline; the setup creates it if you want it |
 | pytest | any recent version | only for the tests ([Tests](#tests) says how to install it) |
-| Node.js (optional) | 24 | only for `tests/harness.mjs`, which the CI does not run |
+| Node.js (optional) | 22 (the version the CI runs) | only for `tests/harness.mjs`, the workflow's tests |
 
 The verifier, `check_environment.py`, checks the versions of Python, ffmpeg and Pillow.
 
@@ -123,13 +123,13 @@ The setup gives the commands for the system it runs on ([`setup.md`](setup.md), 
 1. Clone the repository into the Claude Code skills folder. The folder must be named `video-analysis`:
 
    ```bash
-   git clone https://github.com/rmmaf/video-analysis-skill.git ~/.claude/skills/video-analysis
+   git clone https://github.com/rmmaf/video-analysis-cc.git ~/.claude/skills/video-analysis
    ```
 
    On Windows, in PowerShell:
 
    ```powershell
-   git clone https://github.com/rmmaf/video-analysis-skill.git "$env:USERPROFILE\.claude\skills\video-analysis"
+   git clone https://github.com/rmmaf/video-analysis-cc.git "$env:USERPROFILE\.claude\skills\video-analysis"
    ```
 
 2. In Claude Code, run the setup:
@@ -151,7 +151,7 @@ The setup gives the commands for the system it runs on ([`setup.md`](setup.md), 
    | the saved workflow | `~/.claude/workflows/video-analysis.js` | delete the file |
    | the permission rules for the central folder | `~/.claude/settings.json` | restore the `settings.json.bak-<date>` |
    | the transcription environment | `~/whisperx-env/` | delete the folder |
-   | uv, its Python 3.12 and its package cache | `pip install --user uv`, when pip accepts it; `uv python dir`; `uv cache dir` | `uv python uninstall 3.12`, `uv cache clean`, `python -m pip uninstall uv` (`python3` on macOS and Linux) |
+   | uv, its Python 3.12 and its package cache | `pip install --user uv==0.13.13`, when pip accepts it; `uv python dir`; `uv cache dir` | `uv python uninstall 3.12`, `uv cache clean`, `python -m pip uninstall uv` (`python3` on macOS and Linux) |
    | the Whisper, alignment and pyannote models | `~/.cache/huggingface/hub/` | delete their `models--*` folders |
    | the Hugging Face token (you save it) | `~/.cache/huggingface/token` | `hf auth logout` |
    | the DeepFace environment and the YuNet weights | `~/deepface-env/` and `~/.deepface/weights/face_detection_yunet_2023mar.onnx` | delete the folder and the file |
@@ -199,8 +199,8 @@ What happens after the call:
 3. The Workflow runs in the background, at about 4 minutes per batch, and lets you know when it finishes.
 4. The skill shows the summary of each video and the path of the reports.
 
-`/video-analysis resume` (also `retomar`) continues an interrupted run (Claude Code closed, quota, error)
-from where it stopped.
+`/video-analysis resume` (also `retomar`) continues an interrupted run (Claude Code closed, quota, error):
+it analyses only the batches without a finished report and redoes nothing finished.
 
 ### Options
 
@@ -233,7 +233,7 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
 ├── runs/<YYYYMMDD-HHMMSS>-<slug>/
 │   ├── relatorio.md                 combined report, with 2+ videos
 │   └── v1/                          the video's relatorio.md, ledger.md, prompts/ and reports/
-├── requests/                        request of the analysis in progress
+├── requests/                        one request file per analysis in progress
 ├── roles/                           copy of the roles for inline mode
 └── logs/
 ```
@@ -380,10 +380,10 @@ Run from the skill folder (on Windows, `python` instead of `python3`):
 
 ```bash
 python3 -B -m pytest -q                  # unit tests and synthetic videos
-python3 -B -m pytest -q --run-real       # includes the real videos of tests/fixtures.json
+python3 -B -m pytest -q --run-real       # includes your own recordings (tests/fixtures.local.json)
 python3 -B -m pytest -q --run-slow       # includes the performance tests
 python3 tests/check_run.py <run_dir>     # checks a finished run
-node tests/harness.mjs                   # optional: the workflow, with simulated agents (Node.js 24)
+node tests/harness.mjs                   # optional: the workflow, with simulated agents (Node.js 22)
 ```
 
 - **pytest.** On Windows, `python -m pip install pytest`. On Linux, the system's package: `python3-pytest`
@@ -391,18 +391,29 @@ node tests/harness.mjs                   # optional: the workflow, with simulate
   virtual environment, a virtual environment that also sees Homebrew's numpy and Pillow:
   `python3 -m venv --system-site-packages ~/va-tests && ~/va-tests/bin/python -m pip install pytest`, and
   then `~/va-tests/bin/python -B -m pytest -q`.
-- **CI.** `.github/workflows/tests.yml` runs `python -B -m pytest -q` on every push to `main` and on
-  every pull request, in five jobs: Windows, macOS (Apple silicon) and Ubuntu
-  with Python 3.14; Ubuntu with the minimums (Python 3.10, Pillow 9.1 and numpy 1.24); and Ubuntu 24.04
-  with only its apt packages (`python3-numpy`, `python3-pil`, `python3-pytest`) and its own Python. The
-  badge at the top shows the result on `main`. The CI runs neither the harness nor the `--run-real` and
-  `--run-slow` tests.
+- **CI.** `.github/workflows/tests.yml` runs on every push to `main` and on every pull request. The
+  pytest suite (`python -B -m pytest -q -rs`) runs in six jobs: Windows, macOS (Apple silicon) and Ubuntu
+  with Python 3.14; Ubuntu with Python 3.11; Ubuntu with the minimums (Python 3.10, Pillow 9.1 and
+  numpy 1.24); and Ubuntu 24.04 with only its apt packages (`python3-numpy`, `python3-pil`,
+  `python3-pytest`) and its own Python 3.12. A seventh job runs `node tests/harness.mjs` with Node.js 22.
+  An eighth runs `check_environment.py` in an `ubuntu:22.04` container with apt's ffmpeg 4.4.2 and checks
+  that ffmpeg and ffprobe come out `[MISSING]`, with the version found and the minimum (5.1), and that the
+  exit code is 1.
+  The badge at the top shows the result on `main`. The `--run-real` and `--run-slow` tests do not run in
+  the CI: they need recordings that are not in the repository, or take too long.
+- **Strict skips.** The CI sets `VA_STRICT_SKIPS=1`: a test that skips for a reason that
+  `tests/strict_skips.py` does not declare fails the run, and the end of the output lists it. The
+  declared reasons are the tests that run only on request (`--run-real`, `--run-slow`), the absent
+  recordings of `--run-real`, and the tests of another system. A runner without ffmpeg, x264, Node.js,
+  numpy or Pillow skips tests for other reasons, so it cannot pass for green. On your machine, without
+  the variable, a skip is only a skip.
 - `-B` and `pytest.ini` keep `__pycache__` and `.pytest_cache` out of the skill folder.
 - `--run-real` and `--run-slow` can also be turned on with `VA_RUN_REAL=1` and `VA_RUN_SLOW=1`.
 - The synthetic videos (`tests/synth.py`) are generated with Pillow and x264, with ground truth, and are
   cached in `va-synth-v<N>`, in the system's temporary folder (or in `VA_SYNTH_DIR`). Their tests are
-  skipped when ffmpeg has no libx264, as with Fedora's `ffmpeg-free`.
-- `harness.mjs` is optional and has no dependencies besides Node.js 24. It runs `workflow/video-analysis.js`
+  skipped when ffmpeg has no libx264, as with Fedora's `ffmpeg-free` (in the CI, that skip fails the run).
+- `harness.mjs` is optional and has no dependencies besides Node.js (the CI runs it on Node.js 22, and it
+  uses no npm package). It runs `workflow/video-analysis.js`
   with simulated agents: happy path, a batch that skips frames, failures, resume, several videos and the
   two role modes.
 - `check_run.py` checks the ledger, whether the prompts cite the batches without copying cues, whether
@@ -416,9 +427,14 @@ node tests/harness.mjs                   # optional: the workflow, with simulate
 - The transcription tests (`test_transcript.py`, `test_transcription_env.py`, `test_transcribe_script.py`
   and the transcription part of `test_prepare_cli.py`) need neither WhisperX nor a network: a fake
   `transcribe.py`, fake environments and an in-memory punkt stand in for them.
-- `tests/test_vtt.py` and `tests/test_data_files.py` read real subtitle excerpts that are kept out of git
-  (see [Data and privacy](#data-and-privacy)). In a fresh clone, the tests that need those files are
-  skipped.
+- The subtitle snippets in `tests/data/vtt/` are synthetic and committed, so `tests/test_vtt.py` and
+  `tests/test_data_files.py` run in a fresh clone.
+- `--run-real` and `--run-slow` use your own recordings, which stay out of git (see
+  [Data and privacy](#data-and-privacy)). `tests/fixtures.json` shows the format with made-up entries and
+  lists the ids the tests look up, each with the kind of recording its tests expect and its acceptance
+  limits. Copy it to `tests/fixtures.local.json` and list your videos and subtitles under those ids.
+  Excerpts of real subtitles go to `tests/local/`: the tests parse every `.vtt` there. A test whose file,
+  entry or video is missing is skipped, and `-rs` shows the reason.
 
 ## Troubleshooting
 
@@ -453,10 +469,11 @@ Symptoms, causes and fixes, including permissions, agents, Workflow and the setu
 - The agents do not copy sensitive values that appear on the screen or in the speech, such as a password,
   token, key, connection string, CPF, phone number or personal e-mail. They record only that the data
   appeared, in which frame and at what time.
-- The real meeting excerpts used in the tests are kept out of git by `.gitignore`: the subtitles in
-  `tests/data/vtt/`, except the synthetic `edge_cases.vtt`, and the aligned transcript in
-  `docs/prior-art/qa_1405/`. They exist only on the original machine; the rule is in
-  [`tests/data/vtt/README.md`](tests/data/vtt/README.md).
+- Real recordings stay out of git. The subtitle snippets in `tests/data/vtt/` are synthetic (invented
+  sentences, names and ids) and `tests/fixtures.json` only shows a format. What the tests use from real
+  recordings stays on your machine, in two places that `.gitignore` covers: the list of your videos in
+  `tests/fixtures.local.json` and the excerpts of your subtitles in `tests/local/`. The rule is in
+  [`tests/data/vtt/README.md`](tests/data/vtt/README.md), and `tests/test_data_files.py` checks it.
 - `.gitattributes` turns off line-ending conversion for the `.vtt` files, which the tests read byte by byte.
 
 ## Known limitations
@@ -464,9 +481,11 @@ Symptoms, causes and fixes, including permissions, agents, Workflow and the setu
 On each system:
 
 - **Where it was tried.** The skill was developed and is used on Windows 11 (x64): the setup, the
-  analyses, the local transcription on a CPU and the webcam timeline ran there on real videos. On macOS
-  and Linux, the CI runs the test suite on every change (the badge at the top); a full analysis on those
-  systems is not recorded here yet.
+  analyses, the local transcription on a CPU and the webcam timeline ran there on real videos. The test
+  suite runs on Windows, macOS (Apple silicon) and Linux in the CI on every change (the badge at the top),
+  and on Linux it runs the deterministic part for real: `prepare.py` with the real stages on a synthetic
+  video, then `--resume`. A whole analysis with the agents, the setup and the local transcription are
+  recorded on Windows only.
 - **macOS.** Intel Macs have no local transcription: PyTorch 2.8, which WhisperX 3.8.6 needs, has no build
   for them. There, the setup ends with a `[WARN]` for the transcription, each video needs its `.vtt`, and
   the rest of the skill works. On Apple silicon, the transcription runs on the CPU: WhisperX's Whisper
@@ -511,12 +530,12 @@ Out of scope for version 1, according to the [plan](docs/plan.md):
 | component | version | constant in `scripts/va/__init__.py` |
 |---|---|---|
 | skill | `1.2.0` | `VERSION` |
-| frame extraction and deduplication | `dedup-1.1` | `ALGO_VERSION` |
-| subtitle parser | `vtt-1.0` | `PARSER_VERSION` |
-| alignment, batches and rendering | `render-1.1` | `RENDER_VERSION` |
+| frame extraction and deduplication | `dedup-1.2` | `ALGO_VERSION` |
+| subtitle parser | `vtt-1.1` | `PARSER_VERSION` |
+| alignment, batches and rendering | `render-1.2` | `RENDER_VERSION` |
 | webcam timeline | `webcam-1.1` | `WEBCAM_VERSION` |
 | local transcription (WhisperX 3.8.6) | `transcript-1.0` | `TRANSCRIBE_VERSION` |
-| screenshots for the speaker count (`--speaker-shots`) | `shots-1.0` | `SHOTS_VERSION` |
+| screenshots for the speaker count (`--speaker-shots`) | `shots-1.1` | `SHOTS_VERSION` |
 | `workflow_args` contract | `1` | `SCHEMA_VERSION` |
 
 The stage versions go into the cache keys: changing one of them redoes only the affected stage and the
@@ -548,6 +567,7 @@ video-analysis/
 ├── SKILL.md                 the skill's instructions for Claude Code
 ├── setup.md                 setup procedure
 ├── check_environment.py     checks Python, ffmpeg, agents, workflow, permissions, the transcription and the optional DeepFace
+├── verificar_ambiente.py    old name of check_environment.py, kept so that old instructions still work
 ├── agents/                  roles of the curator (Opus) and the analyst (Sonnet)
 ├── workflow/                video-analysis.js, the Workflow script
 ├── scripts/
@@ -560,7 +580,14 @@ video-analysis/
 │   │                        prepare.py runs it before the extraction
 │   └── va/                  extraction, deduplication, subtitles, alignment, batches, cache and runs
 ├── reference/               contracts, parameters, troubleshooting, the procedure without Workflow and the speaker-count prompt
-├── docs/                    plan, specifications and the earlier prototype (prior-art)
-├── tests/                   pytest, synthetic videos, the optional workflow harness and test data
-└── .github/workflows/       tests.yml, the CI: pytest on Windows, macOS and Ubuntu
+├── docs/                    plan and specifications
+├── tests/                   pytest, synthetic videos (synth.py), the workflow harness (harness.mjs),
+│   │                        the run checker (check_run.py) and strict_skips.py
+│   ├── data/                test data; vtt/ holds the synthetic subtitle snippets
+│   ├── fixtures.json        the format of fixtures.local.json, with made-up entries
+│   ├── fixtures.local.json  your own recordings (not in git)
+│   └── local/               excerpts of your own subtitles (not in git)
+├── pytest.ini               pytest settings: run from the skill folder
+├── LICENSE
+└── .github/workflows/       tests.yml, the CI: pytest on Windows, macOS and Ubuntu, the harness and the old-ffmpeg check
 ```

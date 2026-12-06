@@ -1,5 +1,6 @@
 """Performance of the frames stage (design-deterministic.md section 9, "Performance").
-Run with --run-slow (or VA_RUN_SLOW=1); skips when a fixture video is missing.
+Run with --run-slow (or VA_RUN_SLOW=1); skips when tests/fixtures.local.json, an entry of it or a
+fixture video is missing.
 
 - D = reference decode: ffmpeg -skip_frame:v noref -i X -an -vf fps=2,scale=640:360,format=gray -f null -
 - painel_demo (28 min, 1080p60, B-frames): cold run <= 1.8 D + 15 s and <= 0.15 x realtime.
@@ -16,7 +17,7 @@ import time
 
 import pytest
 
-from conftest import SCRIPTS_DIR, resolve_fixture_glob
+from conftest import SCRIPTS_DIR, fixture_entry, resolve_fixture_glob
 from va.ffmpeg_io import CREATE_NO_WINDOW, find_tool
 
 pytestmark = pytest.mark.slow
@@ -57,7 +58,7 @@ print(json.dumps({"elapsed": time.perf_counter() - t, "peak_mb": peak_mb(), "fra
 
 
 def _video(fixtures_db, name):
-    hits = resolve_fixture_glob(fixtures_db["fixtures"][name]["video"])
+    hits = resolve_fixture_glob(fixture_entry(fixtures_db, name)["video"])
     if not hits:
         pytest.skip(f"fixture {name} not found")
     return hits[0]
@@ -79,7 +80,7 @@ def _stage_in_child(src, out) -> dict:
 
 def test_painel_demo_1080p60(fixtures_db, tmp_path):
     src = _video(fixtures_db, "painel_demo")
-    exp = fixtures_db["fixtures"]["painel_demo"]["expect"]
+    exp = fixture_entry(fixtures_db, "painel_demo")["expect"]
     d = _reference_decode(src)
     r = _stage_in_child(src, tmp_path / "frames-metric")
     print(f"\npainel_demo: D={d:.1f}s stage={r['elapsed']:.1f}s ({r['elapsed'] / r['duration']:.3f}x realtime, "
@@ -91,7 +92,7 @@ def test_painel_demo_1080p60(fixtures_db, tmp_path):
 
 def test_teams_1080p16(fixtures_db, tmp_path):
     src = _video(fixtures_db, "resenha_qa_1405")
-    exp = fixtures_db["fixtures"]["resenha_qa_1405"]["expect"]
+    exp = fixture_entry(fixtures_db, "resenha_qa_1405")["expect"]
     r = _stage_in_child(src, tmp_path / "frames-teams")
     print(f"\nqa_1405: stage={r['elapsed']:.1f}s ({r['elapsed'] / r['duration']:.3f}x realtime) peak={r['peak_mb']:.0f} MB "
           f"frames={r['frames']}")
@@ -104,6 +105,7 @@ def test_warm_cache_prepare_cli(fixtures_db, tmp_path):
     workspace): the second run must hit every stage. Measured 0.6 s (was 4.5 s before the
     cached probe.json, the need-based tool check and the numpy-free frame params)."""
     src = _video(fixtures_db, "prazo_real_entregas")
+    limit = fixture_entry(fixtures_db, "painel_demo")["expect"]["max_warm_cache_s"]
     home = tmp_path / "h"
     cmd = [sys.executable, "-B", str(SCRIPTS_DIR / "prepare.py"), str(src), "--home", str(home), "--quiet", "--jobs", "2"]
     cold = subprocess.run(cmd, capture_output=True, timeout=600, creationflags=CREATE_NO_WINDOW)
@@ -116,4 +118,4 @@ def test_warm_cache_prepare_cli(fixtures_db, tmp_path):
     print(f"\nwarm cache: {elapsed:.2f} s for {v['n_frames']} frames / {v['n_batches']} batches")
     assert warm.returncode == 0 and env["ok"] and v["cache_hit"] == {"cues": True, "frames": True, "batches": True}
     assert v["timing_s"] == {}
-    assert elapsed <= fixtures_db["fixtures"]["painel_demo"]["expect"]["max_warm_cache_s"]
+    assert elapsed <= limit

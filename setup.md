@@ -5,7 +5,9 @@ This is the procedure for the `setup` command. **No video is analysed in this ca
 whatever is already in place comes out `[OK]` and is skipped.
 
 **Paths and commands on each system.** `~` is the user folder: `C:\Users\<user>` on Windows,
-`/Users/<user>` on macOS and `/home/<user>` on Linux. The folders are the same on the three systems: the
+`/Users/<user>` on macOS and `/home/<user>` on Linux. The skill reads it as Claude Code does: from
+`USERPROFILE` on Windows and from `HOME` on macOS and Linux, where a `USERPROFILE` does not count (WSL can
+export the one of Windows). The folders are the same on the three systems: the
 central folder `~/video-analysis`, the transcription environment `~/whisperx-env` and the DeepFace
 environment `~/deepface-env`. Every command goes through the Bash tool, with `python` on Windows and
 `python3` on macOS and Linux; the commands below are written with `python`.
@@ -52,7 +54,7 @@ person's "yes" (the transcription rows with step 6; the token with step 7; DeepF
 | the saved workflow | `~/.claude/workflows/video-analysis.js` | delete the file |
 | the permission rules for the central folder | `~/.claude/settings.json` | restore `settings.json.bak-<date>` |
 | the transcription environment (WhisperX, PyTorch and NLTK's punkt) | `~/whisperx-env/` | delete the folder |
-| uv, when the machine has none and pip accepts it | the user's Python scripts folder (`pip install --user uv`) | `python -m pip uninstall uv` |
+| uv, when the machine has none and pip accepts it | the user's Python scripts folder (`pip install --user uv==0.13.13`) | `python -m pip uninstall uv` |
 | the Python 3.12 of that environment, which uv downloads when the machine has none | the folder that `uv python dir` prints | `uv python uninstall 3.12` |
 | the packages uv downloaded | the folder that `uv cache dir` prints | `uv cache clean` |
 | the models: Whisper, Portuguese alignment, pyannote | `~/.cache/huggingface/hub/` (or under `HF_HOME`) | delete the `models--*` folders (the cache may hold other programs' models) |
@@ -60,7 +62,9 @@ person's "yes" (the transcription rows with step 6; the token with step 7; DeepF
 | the DeepFace environment and the YuNet weights | `~/deepface-env/` and `~/.deepface/weights/face_detection_yunet_2023mar.onnx` | delete the environment folder and the YuNet file (the `weights` folder is DeepFace's and may hold other models) |
 
 These are the defaults; `VA_CLAUDE_HOME`, `VA_WHISPERX_ENV`, `VA_DEEPFACE_ENV`, `HF_HOME` and
-`DEEPFACE_HOME` move them. When telling the person where something goes, use the paths the verifier
+`DEEPFACE_HOME` move them. `~/.claude` is Claude Code's own folder: when `CLAUDE_CONFIG_DIR` moves it,
+the roles, the workflow and the rules go to that folder, where Claude Code reads them (`VA_CLAUDE_HOME`
+comes before it). When telling the person where something goes, use the paths the verifier
 printed, not this table: in `--json`, `claude_home`, the `env` of the `transcription` item, and the `env`
 and `weights_path` of the `deepface` item. Without uv on PATH, `python -m uv` runs the commands of the
 table.
@@ -89,24 +93,35 @@ terms of `winget`, the Windows elevation prompt (UAC) and every `sudo` are the p
    through the Bash tool (`python3` instead of `python` on macOS and Linux):
 
    ```bash
-   python "<skill folder>/check_environment.py"
+   python "<skill folder>/check_environment.py" --skill
    ```
 
    - `<skill folder>` is the `${CLAUDE_SKILL_DIR}` of `SKILL.md` (the *base directory* given when the
      skill loads). The verifier sits at the root of the skill, not in `scripts/`.
-   - With `--json`, the items come out in machine format.
+   - `--skill`, right after the script, is the restricted mode, the only form the skill pre-approves: it
+     accepts only `--json` and `--paths`, and refuses the four actions (item 4, below).
+   - With `--skill --json`, the items come out in machine format.
    - The output marks each item with `[OK]`, `[MISSING]` or `[WARN]`, and each `[MISSING]`/`[WARN]` points
      to the step of this procedure that resolves it. Exit code 0 = "Ready." (a warning does not
      count); 1 = something is missing.
+   - Run by a Python older than 3.10, the verifier prints the `python` line alone, as `[MISSING]` (with
+     `--json` too), and exits with code 1: nothing else of the skill runs on that Python, so step 1 comes
+     first.
    - `--home` and `--claude-home` (or the `VA_CLAUDE_HOME` variable) point to another central folder or
-     another Claude Code folder; they are for testing, not for the normal setup.
+     another Claude Code folder; they are for testing, not for the normal setup, and `--skill` refuses
+     them. Without them, the Claude Code folder is the one in `CLAUDE_CONFIG_DIR`, when that variable is
+     set, or `~/.claude`.
 3. **Resolve the `[MISSING]` items in step order, one at a time.** The order follows the
    dependencies: each step only needs what the previous ones left ready. Steps 4 and 5 apply even
    when the rest is `[OK]`. Steps 7 and 8 are optional: offer each one once, at the end, when `speakers`
    or `deepface` comes out `[WARN]`; step 7 only once `transcription` is `[OK]`.
 4. **Each action carries one of two marks:**
    - **you run it**: show the command, say in one sentence what it changes on the machine and run it
-     only after the person's "yes";
+     only after the person's "yes". The four actions of the verifier (`--install-agents`,
+     `--apply-permissions`, `--install-transcription`, `--install-deepface`) run as written in their
+     steps, **without** `--skill`: the restricted mode refuses them, and a command without it is not
+     pre-approved, so Claude Code also asks the person before running it. That second question is on
+     purpose: it is the one the skill cannot answer for the person;
    - **the person does it**: hand over the step-by-step instructions, wait for them to say they are
      done and run the verifier again.
 5. **An item counts as done when the verifier shows `[OK]`**, not when the person says they did it.
@@ -214,14 +229,26 @@ python -m pip install numpy Pillow
 ## Step 3 — central folder
 
 The central folder (`~/video-analysis/`, or the folder in `VIDEO_ANALYSIS_HOME`) and its subfolders
-(`cache`, `runs`, `requests`, `roles`, `logs`) are created on first use. The permission rules and
-`request.md` point to it: do not move it. The `pedidos` subfolder of the earlier version is no longer
+(`cache`, `runs`, `requests`, `roles`, `logs`) are created on first use. The permission rules and the
+request files point to it: do not move it. The `pedidos` subfolder of the earlier version is no longer
 used; if it is empty, the person may delete it.
 
-If the item comes out `[MISSING]`, the folder exists but does not accept writes. **The person does it:**
-they check whether there is a file, and not a folder, with that name; whether the disk has space; whether
-an antivirus blocks writing; and, on macOS and Linux, whether the folder belongs to them (one made with
-`sudo` belongs to root). Then run the verifier again.
+The skill deletes and replaces whole folders inside it, and step 5 lets Claude Code read and edit
+everything under it without asking. So the verifier and `prepare.py` refuse, in every mode, a central
+folder that is the root of a disk; the user folder itself or a folder above it; a hidden folder directly
+inside the user folder (`~/.ssh`, `~/.aws`, `~/.config`…; on Windows also `AppData`) or `~/Library`, or a
+folder anywhere under them; the skill's own folder or Claude Code's (`~/.claude`, or the one in
+`CLAUDE_CONFIG_DIR`), a folder inside them or a folder above them; and, on macOS and Linux, a path with a
+`\` in a folder name. What counts is the real path: a link to one of these is refused too. The item then
+comes out `[MISSING]` with `the central folder cannot be used: …` and the reason, `permissions` comes out
+`[MISSING]` with no rule, and `--apply-permissions` writes nothing. **The person does it:** points
+`VIDEO_ANALYSIS_HOME` to another folder (or removes the variable, for `~/video-analysis`), reopens Claude
+Code, and you run the verifier again.
+
+If the item comes out `[MISSING]` for another reason, the folder exists but does not accept writes. **The
+person does it:** they check whether there is a file, and not a folder, with that name; whether the disk
+has space; whether an antivirus blocks writing; and, on macOS and Linux, whether the folder belongs to
+them (one made with `sudo` belongs to root). Then run the verifier again.
 
 ## Step 4 — agents: install the roles and the workflow
 
@@ -275,6 +302,10 @@ of prompts per run.
      its absolute path instead, which Claude Code writes with two slashes at the start:
      `Read(//data/video-analysis/**)`, and the same for `Edit` and `Write`. With a single `/`, the path
      would be relative to the folder of `settings.json`.
+   - A central folder that no rule can name gets none: a network path on Windows (`\\server\share\…`).
+     `--apply-permissions` then comes out `[MISSING]` with `no permission rule can name …` and writes
+     nothing: the person points `VIDEO_ANALYSIS_HOME` to a folder on a local disk. A central folder that
+     step 3 refuses (the root of a disk, the user folder, `~/.ssh`…) gets no rule either.
    - The rules apply only to the central folder: nothing outside it becomes allowed.
 2. **You run it**, only after the "yes":
 
@@ -283,7 +314,10 @@ of prompts per run.
    ```
 
    The verifier makes a backup at `settings.json.bak-<date>` and merges the rules into `settings.json`,
-   without touching `enabledPlugins` or anything else.
+   without touching `enabledPlugins` or anything else. A `settings.json` that is a symbolic link (kept in
+   a dotfiles repository, for example) stays a link: the rules go into the file it points to, and the
+   backup stays next to the link. The backup and the new file keep the permissions of the original, so a
+   file closed to other users stays closed.
 
 ## Step 6 — local transcription (WhisperX)
 
@@ -316,7 +350,8 @@ python "<skill folder>/check_environment.py" --install-transcription
 ```
 
 - Finds **uv** (on PATH, `python -m uv`, or its usual folders: `~/.local/bin`, `~/.cargo/bin`, Homebrew's
-  and WinGet's) and, without it, installs it with `python -m pip install --user uv`. Where pip refuses
+  and WinGet's) and, without it, installs it with `python -m pip install --user uv==0.13.13` (a uv already
+  on the machine is used as it is). Where pip refuses
   (`externally-managed-environment`: macOS with Homebrew and most Linux distributions), the setup stops
   before creating anything and says how to install uv on this system. The person installs it as in step 1
   (`brew install uv`, uv's installer, `sudo dnf install uv` or `sudo pacman -S uv`), and you run it again.
@@ -328,7 +363,8 @@ python "<skill folder>/check_environment.py" --install-transcription
   9xx and 10xx) transcribes on the CPU: the CUDA builds and Whisper's float16 do not support it. The
   variable `VA_TORCH_BACKEND` forces one (`cpu`, `cu126`, `cu128`…).
 - Downloads NLTK's punkt, which the alignment uses, straight from NLTK's repository into the environment
-  (NLTK's own downloader fails behind some proxies).
+  (NLTK's own downloader fails behind some proxies): the zip of a fixed commit, checked by its SHA-256
+  before anything is extracted.
 - Then the **proof**: `scripts/transcribe.py --check` loads the default Whisper model and the Portuguese
   alignment model and, with the token of step 7, pyannote, downloading them on the way. A proof that cannot
   import whisperx reinstalls it once.
@@ -405,8 +441,8 @@ python "<skill folder>/check_environment.py" --install-deepface
   `deepface==0.0.104` in it and downloads the weights of the YuNet face detector (about 230 KB) to
   `~/.deepface/weights/` (or under `DEEPFACE_HOME`), checked by their SHA-256, so that an analysis needs no
   network. A part already in place is skipped, and damaged weights are downloaded again. Then DeepFace runs
-  a detection, always: if it fails, deepface is reinstalled with its dependencies (pip again, several
-  minutes) and the detection runs once more. Running it again therefore repairs an environment that does
+  a detection, always: if it fails, deepface itself is reinstalled, without resolving its dependencies
+  again, and the detection runs once more. Running it again therefore repairs an environment that does
   not work, not only an incomplete one.
 - **Debian and Ubuntu:** `venv` needs the `python3-venv` package. Without it, the setup stops before
   creating the environment and says so: the person runs `sudo apt install python3-venv`, and you run this

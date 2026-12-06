@@ -3,6 +3,7 @@ tmp_path (NFD, ’, double spaces, [KPI], the Teams name mismatch)."""
 import os
 import shutil
 import subprocess
+import types
 import unicodedata
 from pathlib import Path
 
@@ -42,8 +43,8 @@ def tree(tmp_path):
 def test_expand_literal_file_and_nfc_input_for_nfd_name(tree):
     vids, problems = D.expand_inputs([str(tree["v1"])])
     assert vids == [tree["v1"]] and problems == []
-    nfc = tree["base"] / (NFC(TEAMS) + ".mp4")
-    assert not os.path.exists(nfc)
+    nfc = tree["base"] / (NFC(TEAMS) + ".mp4")   # not there on NTFS and ext4; APFS opens the file under this name too
+    assert nfc.name != tree["v1"].name
     vids, problems = D.expand_inputs([str(nfc)])
     assert vids == [tree["v1"]] and vids[0].name == tree["v1"].name  # on-disk (NFD) name kept
     assert problems == []
@@ -94,6 +95,195 @@ def test_is_video_name():
     assert not D.is_video_name("a.vtt") and not D.is_video_name("mp4")
 
 
+def test_has_backslash_only_outside_windows():
+    """macOS and Linux take a backslash in a name; the skill writes every path with "/" only and cannot
+    name such a file. On Windows the backslash is a separator: nothing is refused there."""
+    assert D.has_backslash("/home/ana/videos/aula\\parte1.mp4", posix=True)
+    assert D.has_backslash("/home/ana/turma\\b/aula.mp4", posix=True)             # also in a folder above
+    assert not D.has_backslash("/home/ana/videos/aula parte1.mp4", posix=True)
+    assert not D.has_backslash("C:\\Users\\ana\\Videos\\aula.mp4", posix=False)
+    assert D.has_backslash("aula\\parte1.mp4") == (os.name != "nt")               # default: this system
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash is a path separator: no name can have one")
+def test_expand_refuses_a_backslash_in_the_path(tmp_path):
+    good = touch(tmp_path / "aulas" / "aula.mp4")
+    bad = touch(tmp_path / "aulas" / "aula\\parte1.mp4")
+    deep = touch(tmp_path / "turma\\b" / "aula.mp4")
+    vids, problems = D.expand_inputs([str(tmp_path / "aulas"), str(bad), str(deep)])
+    assert vids == [good]                                    # the others are reported, never renamed or rewritten
+    assert problems == [{"input": str(bad), "reason": "backslash"}, {"input": str(deep), "reason": "backslash"}]
+    vids, problems = D.expand_inputs([str(tmp_path / "aulas" / "*.mp4")])
+    assert vids == [good] and problems == [{"input": str(bad), "reason": "backslash"}]
+    vids, problems = D.expand_inputs([str(tmp_path / "turma\\b")])
+    assert vids == [] and problems == [{"input": str(deep), "reason": "backslash"}]
+    vids, problems = D.expand_inputs([str(bad)], posix=False)   # the rule of Windows: nothing is refused
+    assert vids == [bad] and problems == []
+
+
+# --- metadata files of macOS, folders the system refuses to read, one file reached twice ------------
+
+APPLEDOUBLE = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        "   # how a "._<name>" file starts
+
+
+def refuse_listing(monkeypatch, folder: Path) -> None:
+    """From here on the system refuses to list ``folder``, and still lets its files be examined and opened
+    by name: what the privacy protection of macOS does to an app that was not allowed there, and what a
+    folder without the read permission does on any system."""
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) == str(folder):
+            raise PermissionError(1, "Operation not permitted")   # EPERM, in the words of macOS
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+def test_appledouble_files_are_not_videos(tmp_path):
+    """macOS writes "._<name>" next to each file it copies to an exFAT, FAT or network disk: metadata under
+    the name and the extension of the real file. A folder and a wildcard give the real videos only."""
+    folder = tmp_path / "disco externo"
+    video = touch(folder / "aula.mp4")
+    touch(folder / "aula.vtt")
+    touch(folder / "._aula.mp4", APPLEDOUBLE)
+    touch(folder / "._aula.vtt", APPLEDOUBLE)
+    touch(folder / "__MACOSX" / "._outra.mp4", APPLEDOUBLE)
+    assert D.expand_inputs([str(folder)]) == ([video], [])
+    assert D.expand_inputs([str(folder)], recursive=True) == ([video], [])
+    assert D.expand_inputs([str(folder / "*.mp4")]) == ([video], [])
+    assert D.expand_inputs([str(folder / "*")]) == ([video], [])
+    only = tmp_path / "so metadados"
+    touch(only / "._aula.mp4", APPLEDOUBLE)
+    vids, problems = D.expand_inputs([str(only), str(only / "*.mp4")])
+    assert vids == [] and [p["reason"] for p in problems] == ["folder_without_videos", "not_found"]
+
+
+def test_a_folder_the_system_refuses_to_list_is_not_an_empty_folder(tmp_path, monkeypatch):
+    """It was "folder without videos", or "nothing at this path", and the person was asked to check a path
+    that was right. The file itself, given by its name, needs no listing."""
+    folder = tmp_path / "Downloads"
+    video = touch(folder / "aula.mp4")
+    refuse_listing(monkeypatch, folder)
+    for entry in (folder, folder / "*.mp4", folder / "outra aula.mp4"):
+        assert D.expand_inputs([str(entry)]) == ([], [{"input": str(entry), "reason": "permission_denied",
+                                                       "path": str(folder), "error": "Operation not permitted"}])
+    assert D.expand_inputs([str(video)]) == ([video], [])
+
+
+def test_a_folder_that_a_wildcard_or_recursive_selected_may_refuse(tmp_path, monkeypatch):
+    """The system folders at the root of a disk always refuse. A folder that the person did not name is
+    skipped: what the others hold is found, and nothing found is still "not found"."""
+    disk = tmp_path / "disco"
+    video = touch(disk / "aulas" / "aula.mp4")
+    system = disk / "System Volume Information"
+    touch(system / "outra.mp4")
+    refuse_listing(monkeypatch, system)
+    assert D.expand_inputs([str(disk)], recursive=True) == ([video], [])
+    assert D.expand_inputs([str(disk / "*" / "*.mp4")]) == ([video], [])
+    entry = str(disk / "*" / "*.webm")
+    assert D.expand_inputs([entry]) == ([], [{"input": entry, "reason": "not_found"}])
+
+
+@pytest.fixture
+def chmod():
+    """``folder.chmod(mode)``, undone at the end of the test (the temporary folder has to be removable)."""
+    done = []
+
+    def apply(folder: Path, mode: int) -> None:
+        done.append((folder, folder.stat().st_mode & 0o777))
+        folder.chmod(mode)
+
+    yield apply
+    for folder, mode in reversed(done):
+        folder.chmod(mode)
+
+
+def test_folders_without_permission_for_real(tmp_path, chmod):
+    """The same with the permissions of the system, in the three ways a folder refuses: it gives nothing
+    (---), it lists the names and keeps the files (r--), it gives each file by its name and keeps the
+    list (--x)."""
+    closed, listed, blind = tmp_path / "fechada", tmp_path / "so lista", tmp_path / "so abre"
+    for folder in (closed, listed, blind):
+        touch(folder / "aula.mp4")
+        touch(folder / "aula.vtt")
+        touch(folder / "sem legenda.mp4")
+    chmod(closed, 0o000)
+    try:
+        os.scandir(closed).close()
+    except PermissionError:
+        pass
+    else:
+        pytest.skip("Windows has no permission bits on folders: one without the read permission is listed all the "
+                    "same" if os.name == "nt" else "run as root, which reads every folder whatever its permission bits")
+    chmod(listed, 0o400)
+    chmod(blind, 0o100)
+
+    def refused(entry: Path) -> list:
+        vids, problems = D.expand_inputs([str(entry)])
+        return [vids, [(p["reason"], p.get("path")) for p in problems]]
+
+    for folder in (closed, listed):
+        for entry in (folder, folder / "*.mp4", folder / "aula.mp4"):
+            assert refused(entry) == [[], [("permission_denied", str(folder))]], entry
+    assert refused(blind) == [[], [("permission_denied", str(blind))]]
+    assert D.expand_inputs([str(blind / "aula.mp4")]) == ([blind / "aula.mp4"], [])   # by its name: no listing
+    assert D.find_vtt(blind / "aula.mp4") == blind / "aula.vtt"
+    with pytest.raises(PermissionError) as exc:
+        D.find_vtt(blind / "sem legenda.mp4")
+    assert exc.value.filename == str(blind)
+
+
+def test_names_that_differ_only_in_case_are_two_videos(tmp_path):
+    """Linux: Aula.mp4 and aula.mp4 are two files, and they became one video (which of the two depended on
+    the order of the listing). What repeats a video is the file on disk, not its name without case."""
+    upper = touch(tmp_path / "Aula.mp4", b"the recording")
+    if (tmp_path / "aula.mp4").exists():
+        pytest.skip("this file system does not tell Aula.mp4 from aula.mp4 (Windows, macOS): one file, one video")
+    lower = touch(tmp_path / "aula.mp4", b"an edited cut")
+    upper_vtt, lower_vtt = touch(tmp_path / "Aula.vtt"), touch(tmp_path / "aula.vtt")
+    assert D.expand_inputs([str(tmp_path)]) == ([upper, lower], [])              # capitals first, in every listing
+    assert D.expand_inputs([str(tmp_path / "*.mp4")]) == ([upper, lower], [])
+    assert D.expand_inputs([str(lower), str(upper), str(lower)]) == ([lower, upper], [])
+    assert D.match_vtts([upper, lower])[0] == [(upper, upper_vtt), (lower, lower_vtt)]
+
+
+def test_one_file_reached_twice_is_one_video(tmp_path):
+    """Listed again, typed in another case, found again in its folder: once, at its first position."""
+    folder = tmp_path / "aulas"
+    video, other = touch(folder / "Aula 1.mp4"), touch(folder / "Aula 2.mp4")
+    entries = [str(video), str(folder / "AULA 1.MP4"), str(folder), str(folder / "*.mp4"), str(video)]
+    assert D.expand_inputs(entries) == ([video, other], [])
+
+
+def test_a_hard_link_to_a_video_is_the_same_video(tmp_path):
+    video = touch(tmp_path / "aula.mp4")
+    try:
+        os.link(video, tmp_path / "outro nome.mp4")
+    except (OSError, NotImplementedError):
+        pytest.skip("this file system has no hard links")
+    assert D.expand_inputs([str(tmp_path)]) == ([video], [])
+
+
+def test_without_an_inode_the_path_tells_the_videos_apart(tmp_path, monkeypatch):
+    """Where the system gives no inode (0 for every file, on some network shares), the identity is the
+    normalised path: two videos are not taken for one, and a path listed twice still counts once."""
+    first, second = touch(tmp_path / "a.mp4"), touch(tmp_path / "b.mp4")
+    real = os.stat
+
+    class NoInode:
+        st_ino = 0
+
+        def __init__(self, st):
+            self._st = st
+
+        def __getattr__(self, name):
+            return getattr(self._st, name)
+
+    monkeypatch.setattr(os, "stat", lambda *args, **kwargs: NoInode(real(*args, **kwargs)))
+    assert D.expand_inputs([str(first), str(tmp_path), str(first)]) == ([first, second], [])
+
+
 # --- find_vtt -----------------------------------------------------------------------------------
 
 def test_find_vtt_exact_nfc_casefold(tree):
@@ -109,12 +299,86 @@ def test_find_vtt_nfc_video_nfd_subtitle(tmp_path):
 
 
 def test_find_vtt_prefers_byte_identical_stem(tmp_path):
-    """NTFS does not normalize: an NFC and an NFD copy of the same name can coexist."""
+    """NTFS and ext4 do not normalize: an NFC and an NFD copy of the same name can coexist, and the one spelled
+    like the video wins. On APFS the two names are one file, and that file is the subtitle."""
     v = touch(tmp_path / (NFD("Gravação") + ".mp4"))
     touch(tmp_path / (NFC("Gravação") + ".vtt"))
     exact = touch(tmp_path / (NFD("Gravação") + ".vtt"))
-    assert len(list(tmp_path.glob("*.vtt"))) == 2
-    assert D.find_vtt(v) == exact
+    listed = sorted(p.name for p in tmp_path.glob("*.vtt"))
+    if len(listed) == 2:
+        assert D.find_vtt(v) == exact and D.find_vtt(v).name == exact.name
+    else:   # the second name opened the first file
+        assert len(listed) == 1 and D.find_vtt(v) == tmp_path / listed[0]
+
+
+def test_find_vtt_prefers_byte_identical_stem_in_any_listing(tmp_path, monkeypatch):
+    """The same rule where the file system cannot hold both names (APFS): the folder listing is replaced by one
+    that has them, in both orders."""
+    names = [NFC("Gravação") + ".vtt", NFD("Gravação") + ".vtt", NFD("Gravação") + ".mp4", "outra.vtt"]
+    for order in (names, names[::-1]):
+        entries = [types.SimpleNamespace(name=n, path=str(tmp_path / n), is_file=lambda: True) for n in order]
+        monkeypatch.setattr(D, "_scan", lambda folder, entries=entries: entries)
+        assert D.find_vtt(tmp_path / (NFD("Gravação") + ".mp4")).name == NFD("Gravação") + ".vtt"
+        assert D.find_vtt(tmp_path / (NFC("Gravação") + ".mp4")).name == NFC("Gravação") + ".vtt"
+
+
+def test_appledouble_files_are_not_subtitles(tmp_path):
+    """The file "._aula.vtt" is the metadata of aula.vtt, not subtitles: it pairs with no video and is no
+    candidate (as one, it brought the suggestion to rename the real subtitles to the name of a metadata file)."""
+    folder = tmp_path / "disco externo"
+    video, vtt = touch(folder / "aula.mp4"), touch(folder / "aula.vtt")
+    ghost = touch(folder / "._aula.mp4", APPLEDOUBLE)
+    touch(folder / "._aula.vtt", APPLEDOUBLE)
+    other = touch(folder / "aula 2.mp4")
+    touch(folder / "._aula 2.vtt", APPLEDOUBLE)
+    assert D.find_vtt(video) == vtt
+    assert D.find_vtt(ghost) is None and D.find_vtt(other) is None
+    assert [c["name"] for c in D.vtt_candidates(other)] == ["aula.vtt"]
+    pairs, skipped, missing = D.match_vtts([video, other])
+    assert pairs == [(video, vtt)] and [[c["path"] for c in m["candidates"]] for m in missing] == [[vtt]]
+
+
+def test_find_vtt_tries_the_name_of_the_video_before_listing_the_folder(tmp_path, monkeypatch):
+    """A folder that lets its files be read and refuses to be listed: the subtitles are there, under the
+    expected name, and were reported as absent (the video went on to be transcribed, or stopped the run).
+    Without subtitles under that name nobody knows what the folder holds: an error, not "no subtitles"."""
+    folder = tmp_path / "Downloads"
+    video, vtt = touch(folder / "aula.mp4"), touch(folder / "aula.vtt")
+    lone = touch(folder / "sem legenda.mp4")
+    refuse_listing(monkeypatch, folder)
+    assert D.find_vtt(video) == vtt
+    assert D.match_vtts([video]) == ([(video, vtt)], [], [])
+    for look in (lambda: D.find_vtt(lone), lambda: D.vtt_candidates(lone), lambda: D.match_vtts([video, lone]),
+                 lambda: D.match_vtts([lone], skip_missing=True)):
+        with pytest.raises(PermissionError) as exc:
+            look()
+        assert exc.value.filename == str(folder) and exc.value.strerror == "Operation not permitted"
+    assert D.match_vtts([lone], explicit_vtt=vtt) == ([(lone, vtt)], [], [])   # --vtt: there is nothing to look for
+
+    def no_open(path, *args, **kwargs):
+        raise PermissionError(1, "Operation not permitted", str(path))
+
+    monkeypatch.setattr(D, "open", no_open, raising=False)   # macOS: the file is seen, and reading it is refused
+    with pytest.raises(PermissionError) as exc:
+        D.find_vtt(video)
+    assert exc.value.filename == str(folder)
+
+
+def test_find_vtt_trusts_the_name_when_the_listing_leaves_it_out(tmp_path, monkeypatch):
+    """The listing decides when it works (it has the name as stored on disk), but a listing without the file
+    that is there under the expected name does not make the subtitles absent."""
+    video, vtt = touch(tmp_path / "aula.mp4"), touch(tmp_path / "aula.vtt")
+    lone = touch(tmp_path / "sem legenda.mp4")
+
+    class Nothing:
+        def __enter__(self):
+            return iter(())
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(os, "scandir", lambda path=".": Nothing())
+    assert D.find_vtt(video) == vtt and D.find_vtt(lone) is None
 
 
 # --- candidates and suggestion --------------------------------------------------------------------
@@ -157,17 +421,28 @@ def test_ps_quote(text, expected):
 
 
 def test_rename_suggestion_format(tree):
-    s = D.rename_suggestion(tree["c2"], tree["v2"])
-    assert s == (f"Rename-Item -LiteralPath '{os.path.normpath(str(tree['c2']))}' "
-                 f"-NewName '{KPI_VIDEO}.vtt'")
-    assert "\\" in s and "/" not in s.split("-LiteralPath", 1)[1].split("-NewName")[0].replace("//", "")
+    """PowerShell on Windows (only the name changes), mv on macOS and Linux (to the video's name, in its folder).
+    ``posix`` asks for one of them on any system; the paths are the ones of the system the test runs on."""
+    vtt, video = tree["c2"], tree["v2"]
+    powershell = f"Rename-Item -LiteralPath '{os.path.normpath(str(vtt))}' -NewName '{KPI_VIDEO}.vtt'"
+    mv = f"mv -n '{vtt}' '{tree['kpi'] / (KPI_VIDEO + '.vtt')}'"
+    assert D.rename_suggestion(vtt, video, posix=False) == powershell
+    assert D.rename_suggestion(vtt, video, posix=True) == mv
+    assert D.rename_suggestion(vtt, video) == (powershell if os.name == "nt" else mv)   # the shell of this system
+    if os.name == "nt":   # PowerShell gets the separators of Windows, also for a path written with "/"
+        s = D.rename_suggestion(vtt.as_posix(), video)
+        assert s == powershell
+        assert "\\" in s and "/" not in s.split("-LiteralPath", 1)[1].split("-NewName")[0].replace("//", "")
 
 
 def test_rename_suggestion_doubles_curly_quotes(tmp_path):
+    """PowerShell: a ’ closes a single-quoted string too, so it is doubled. In sh it is an ordinary character."""
     v = touch(tmp_path / f"{TEAMS}.mp4")
     c = touch(tmp_path / "Resenha - Plano de Aulas dos QA’s.vtt")
-    s = D.rename_suggestion(c, v)
+    s = D.rename_suggestion(c, v, posix=False)
     assert "QA’’s.vtt'" in s and "QA’’s-20260303_140517" in s
+    s = D.rename_suggestion(c, v, posix=True)
+    assert s == f"mv -n '{c}' '{tmp_path / (TEAMS + '.vtt')}'" and "’’" not in s
 
 
 def test_rename_suggestion_on_macos(tmp_path):
@@ -209,7 +484,9 @@ def test_match_vtts_missing_skip_and_explicit(tree):
     assert pairs == [(tree["v1"], tree["t1"])] and skipped == []
     assert len(missing) == 1 and missing[0]["video"] == tree["v2"]
     assert missing[0]["candidates"][0]["path"] == tree["c2"]
-    assert missing[0]["suggestion"].startswith("Rename-Item -LiteralPath '")
+    # the command of the shell of this system
+    assert missing[0]["suggestion"] == D.rename_suggestion(tree["c2"], tree["v2"], posix=os.name != "nt")
+    assert missing[0]["suggestion"].startswith("Rename-Item -LiteralPath '" if os.name == "nt" else "mv -n '")
     pairs, skipped, missing = D.match_vtts([tree["v1"], tree["v2"]], skip_missing=True)
     assert pairs == [(tree["v1"], tree["t1"])] and skipped == [tree["v2"]] and missing == []
     pairs, skipped, missing = D.match_vtts([tree["v2"]], explicit_vtt=tree["c2"])
@@ -222,7 +499,16 @@ def test_missing_vtt_detail(tree, tmp_path):
     detail = D.missing_vtt_detail(missing, allow_vtt_flag=False)
     assert detail.startswith("No .vtt subtitles with the same name for 2 videos")
     assert "Indicador KPI.vtt (prefix of the video name)" in detail
-    assert "Rename-Item -LiteralPath" in detail and f"-NewName '{KPI_VIDEO}.vtt'" in detail
+    if os.name == "nt":
+        assert "\n  suggestion (PowerShell): Rename-Item -LiteralPath '" in detail
+        assert f"-NewName '{KPI_VIDEO}.vtt'\n" in detail
+    else:
+        assert f"\n  suggestion (Terminal): mv -n '{tree['c2']}' '{tree['kpi'] / (KPI_VIDEO + '.vtt')}'\n" in detail
     assert "no similar .vtt in the folder" in detail
     assert "--skip-missing" in detail and "--vtt" not in detail
     assert "--vtt" in D.missing_vtt_detail(missing[:1], allow_vtt_flag=True)
+    # each command under the name of its shell, on any system
+    for posix, shell in ((False, "PowerShell"), (True, "Terminal")):
+        command = D.rename_suggestion(tree["c2"], tree["v2"], posix=posix)
+        text = D.missing_vtt_detail([{**missing[0], "suggestion": command}], allow_vtt_flag=False)
+        assert f"\n  suggestion ({shell}): {command}\n" in text

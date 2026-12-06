@@ -38,10 +38,13 @@ __all__ = [
     "fmt_hms",
     "frame_filename",
     "frame_id",
+    "is_appledouble",
     "ms_to_s",
     "nfc_casefold",
+    "one_line",
     "parse_time",
     "parse_time_ms",
+    "path_id",
     "read_json",
     "resolve_unicode_path",
     "resolve_unicode_paths",
@@ -372,14 +375,37 @@ def batch_filename(kind: str, n: int) -> str:
     return NAMES[kind].format(NNN=f"{n:03d}")
 
 
+# Control characters (category Cc: line feed, carriage return, tab, NUL, ESC, NEL...) plus the Unicode line
+# and paragraph separators. Every character that str.splitlines() takes for the end of a line is one of them.
+_CONTROL_RUN_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+
+def one_line(text: str) -> str:
+    """``text`` on one line: each run of control characters and line breaks becomes one space.
+
+    For a text that comes from outside (a file name: on macOS and Linux it can hold a line break)
+    and goes into a file the agents read, where a line of its own would pass for one of ours
+    (a frame header, a section). Nothing else changes: a text without such characters comes
+    back as it is."""
+    return _CONTROL_RUN_RE.sub(" ", text)
+
+
 def video_title(path: str | os.PathLike) -> str:
-    """Display title: the file stem in NFC (the on-disk name may be NFD)."""
-    return unicodedata.normalize("NFC", Path(path).stem)
+    """Display title: the file stem in NFC (the on-disk name may be NFD), on one line (``one_line``)."""
+    return one_line(unicodedata.normalize("NFC", Path(path).stem))
 
 
 def nfc_casefold(text: str) -> str:
     """Sort/compare key used everywhere (scandir order is not guaranteed)."""
     return unicodedata.normalize("NFC", text).casefold()
+
+
+def is_appledouble(name: str) -> bool:
+    """True for a file name that starts with "._": the AppleDouble file that macOS writes next to each file
+    it copies to a volume without extended attributes (exFAT, FAT, a network share). It holds metadata under
+    the name and the extension of the real file, and is never a video, subtitles or a role: folder listings
+    and wildcards leave it out."""
+    return name.startswith("._")
 
 
 # --- paths ---------------------------------------------------------------------------------
@@ -427,19 +453,25 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern), re.DOTALL)
 
 
-def _list_dir(folder: Path) -> list[str]:
+def _list_dir(folder: Path, denied: list[PermissionError] | None = None) -> list[str]:
     try:
         with os.scandir(folder) as entries:
             return [e.name for e in entries]
+    except PermissionError as exc:
+        if denied is not None:  # the folder is there and the system refuses to list it: not an empty folder
+            exc.filename = exc.filename or str(folder)
+            denied.append(exc)
+        return []
     except OSError:
         return []
 
 
-def _match_component(folder: Path, part: str) -> list[Path]:
-    names = _list_dir(folder)
+def _match_component(folder: Path, part: str, denied: list[PermissionError] | None = None) -> list[Path]:
+    names = _list_dir(folder, denied)
     if not names:
         return []
     if _has_glob(part):
+        names = [n for n in names if not is_appledouble(n)]  # a wildcard never selects the metadata files of macOS
         for key in _GLOB_KEYS:
             rx = _glob_regex(key(part))
             hits = [n for n in names if rx.fullmatch(key(n))]
@@ -454,35 +486,78 @@ def _match_component(folder: Path, part: str) -> list[Path]:
     return []
 
 
-def resolve_unicode_paths(p: str | os.PathLike) -> list[Path]:
-    """All existing paths matching ``p`` (spec section 8, item 4), as absolute paths with the
-    names exactly as stored on disk (possibly NFD), sorted by NFC.casefold.
+def _same_entry(a: Path, b: Path) -> bool:
+    """Whether the two paths are one file or folder (same device and inode; a link is not followed)."""
+    try:
+        return os.path.samestat(os.lstat(a), os.lstat(b))
+    except OSError:
+        return False
 
-    The literal path wins when it exists. Otherwise each component is matched against the
+
+def _stored_name(folder: Path, name: str) -> str:
+    """``name``, which exists in ``folder``, as the folder lists it. APFS also opens an entry typed in
+    another case or Unicode normalization, and NTFS one typed in another case; the typed spelling would
+    then go into the titles and the JSON files. The entry taken is equal to ``name`` by NFC.casefold (so
+    the video key stays the same) and is the one that ``name`` opens (NTFS keeps an NFC and an NFD name
+    apart). Without exactly one such entry, or when the folder cannot be listed, ``name`` stays."""
+    names = _list_dir(folder)
+    if not names or name in names:
+        return name
+    wanted = nfc_casefold(name)
+    hits = [n for n in names if nfc_casefold(n) == wanted and _same_entry(folder / n, folder / name)]
+    return hits[0] if len(hits) == 1 else name
+
+
+def _stored_path(path: Path) -> Path:
+    """``path`` (absolute, existing) with each component as its folder lists it (``_stored_name``);
+    ``path`` itself when it is already spelled so."""
+    stored = Path(path.anchor)
+    for part in path.parts[1:]:
+        stored = stored / _stored_name(stored, part)
+    return path if stored.parts == path.parts else stored
+
+
+def resolve_unicode_paths(p: str | os.PathLike, *, denied: list[PermissionError] | None = None) -> list[Path]:
+    """All existing paths matching ``p`` (spec section 8, item 4), as absolute paths with the
+    names exactly as stored on disk (possibly NFD), sorted by NFC.casefold (then by the name
+    itself, so that names that differ only in case keep one order).
+
+    The literal path wins when it exists, with each component as its folder lists it (on macOS
+    and Windows a path typed in another case exists too, and on macOS one typed in NFC for an NFD
+    name; see ``_stored_name``). Otherwise each component is matched against the
     folder entries, trying: same NFC text, NFC.casefold, curly/straight quotes folded, runs
     of whitespace collapsed. A component containing "*" or "?" is a glob (used only because
-    the literal path is missing); "[" and "]" are always literal. Returns [] if nothing matches
+    the literal path is missing); "[" and "]" are always literal, and a glob never matches an
+    AppleDouble file of macOS (``is_appledouble``). Returns [] if nothing matches
     (also for an empty string, which would otherwise mean the current folder).
+
+    A folder that had to be listed and that the system refuses to list (no read permission, the
+    privacy protection of macOS) counts as an empty one. ``denied`` receives the PermissionError
+    (``filename``: the folder) of each such folder that ``p`` names, so that a caller can tell "nothing
+    matches" from "could not look". The folders that a wildcard selected are not reported: the system
+    folders at the root of a disk always refuse.
     """
     if not os.fspath(p).strip():
         return []
     absolute = os.path.abspath(os.path.expanduser(os.fspath(p)))
     if not _has_glob(absolute) and os.path.lexists(absolute):
-        return [Path(absolute)]
+        return [_stored_path(Path(absolute))]
     path = Path(absolute)
     current = [Path(path.anchor)]
+    globbed = False  # after a wildcard, the folders are the ones it selected, not the ones ``p`` names
     for part in path.parts[1:]:
         found: list[Path] = []
         for folder in current:
             literal = folder / part
             if not _has_glob(part) and os.path.lexists(literal):
-                found.append(literal)
+                found.append(folder / _stored_name(folder, part))
             else:
-                found.extend(_match_component(folder, part))
+                found.extend(_match_component(folder, part, None if globbed else denied))
         current = list(dict.fromkeys(found))
         if not current:
             return []
-    return sorted(current, key=lambda q: nfc_casefold(str(q)))
+        globbed = globbed or _has_glob(part)
+    return sorted(current, key=lambda q: (nfc_casefold(str(q)), str(q)))
 
 
 def resolve_unicode_path(p: str | os.PathLike) -> Path:
@@ -502,10 +577,27 @@ def as_posix(p: str | os.PathLike) -> str:
     return os.fspath(p).replace("\\", "/")
 
 
+def path_id(path: str | os.PathLike) -> tuple[int, int] | str:
+    """What tells whether two paths are one file or folder. For a path that exists, the file system's
+    own identity (device and file number): the letter case, the Unicode form of an accent, a Windows
+    short name or a second mount of the same disk do not make two folders of one. For a path that does
+    not exist, its text, case-folded where the file system usually ignores the case (Windows, macOS).
+    A link counts as what it leads to."""
+    try:
+        st = os.stat(path)
+        if st.st_ino:   # 0 on a file system without file numbers: the text then
+            return (st.st_dev, st.st_ino)
+    except (OSError, ValueError):
+        pass
+    text = unicodedata.normalize("NFC", os.path.normcase(os.fspath(path)))
+    return text.casefold() if sys.platform in ("win32", "darwin") else text
+
+
 def workspace_home(cli_value: str | os.PathLike | None = None) -> Path:
     """Workspace root: ``cli_value`` (--home), else env VIDEO_ANALYSIS_HOME, else
-    %USERPROFILE%\\video-analysis (spec section 2: "--home PATH, default: env
-    VIDEO_ANALYSIS_HOME or %USERPROFILE%\\video-analysis"). Blank values and surrounding
+    ~/video-analysis (spec section 2: "--home PATH, default: env
+    VIDEO_ANALYSIS_HOME or %USERPROFILE%\\video-analysis"; ``~`` is %USERPROFILE% on Windows and
+    HOME on macOS and Linux, where a USERPROFILE does not count). Blank values and surrounding
     double quotes are ignored. Returned absolute; nothing is created."""
     cli = os.fspath(cli_value).strip().strip('"').strip() if cli_value is not None else ""
     env = os.environ.get(WORKSPACE_ENV, "").strip().strip('"').strip()
@@ -514,6 +606,5 @@ def workspace_home(cli_value: str | os.PathLike | None = None) -> Path:
     elif env:
         value = env
     else:
-        base = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-        value = os.path.join(base, WORKSPACE_DEFAULT_NAME)
+        value = os.path.join(os.path.expanduser("~"), WORKSPACE_DEFAULT_NAME)
     return Path(os.path.abspath(os.path.expanduser(value)))

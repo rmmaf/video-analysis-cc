@@ -1,11 +1,15 @@
 """Environment checks shared by prepare.py and check_environment.py (design-agentic §7, DL-6,
 DL-13; plan, "Permissions and setup").
 
-- Runtime: Python >= 3.10, ffmpeg and ffprobe on PATH, numpy and Pillow importable.
-- Workspace: the central folder and its subfolders exist (created on demand) and accept writes.
+- Runtime: Python >= 3.10, ffmpeg and ffprobe >= 5.1 (``VA_FFMPEG`` / ``VA_FFPROBE``, else PATH; on macOS,
+  also Homebrew's folders off PATH), numpy and Pillow >= 9.1 importable. A version that cannot be read passes.
+- Workspace: the central folder is one the skill may use (``workspace_refusal``: not the root of a disk,
+  the user's folder, a hidden folder of it, the skill's folder or Claude Code's), and it and its subfolders
+  exist (created on demand) and accept writes.
 - Permissions: ``<claude home>/settings.json`` allow rules cover Read, Edit and Write for the
-  workspace. Accepted spellings: ``Tool(~/video-analysis/**)`` and ``Tool(//c/Users/x/video-analysis/**)``
-  (also an ancestor folder with ``/**``, or the bare tool name). An ``Edit`` rule also covers
+  workspace. Accepted spellings: ``Tool(~/video-analysis/**)`` and the absolute one, which is
+  ``Tool(//c/Users/x/video-analysis/**)`` on Windows and ``Tool(//data/video-analysis/**)`` on macOS and
+  Linux (also an ancestor folder with ``/**``, or the bare tool name). An ``Edit`` rule also covers
   ``Write`` (Claude Code applies Edit rules to every file-editing tool). A deny or ask rule that
   covers the workspace makes it not OK.
 - Agents: ``<claude home>/agents/<role>.md`` byte-identical to ``<skill>/agents/<role>.md``.
@@ -25,8 +29,9 @@ DL-13; plan, "Permissions and setup").
   Claude); ``install_transcription`` creates or repairs it and proves it with scripts/transcribe.py --check,
   which downloads the models.
 
-The Claude home is ``--claude-home`` / env ``VA_CLAUDE_HOME`` / ``%USERPROFILE%\\.claude``: tests must
-always point it somewhere else, so the real settings are never touched.
+The Claude home is ``--claude-home`` / env ``VA_CLAUDE_HOME`` / env ``CLAUDE_CONFIG_DIR`` (Claude Code's
+own variable) / ``~/.claude``: tests must always point it somewhere else, so the real settings are never
+touched.
 """
 from __future__ import annotations
 
@@ -36,8 +41,10 @@ import importlib.util
 import json
 import os
 import platform
+import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -45,22 +52,30 @@ import urllib.request
 from pathlib import Path
 
 from . import TRANSCRIBE_DEFAULTS, WEBCAM_DEFAULTS, WHISPER_MODELS, WORKSPACE_DIRS
-from .common import as_posix, atomic_write_bytes
+from .common import as_posix, atomic_write_bytes, is_appledouble, path_id
 
 __all__ = [
-    "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError", "AmbienteError",
+    "CLAUDE_CONFIG_ENV", "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError",
+    "AmbienteError",
     "agents_status", "claude_home", "deepface_env_dir", "deepface_python", "deepface_status", "install_agents",
     "install_deepface", "install_workflow", "merge_permissions",
     "module_status", "permissions_status", "python_status", "role_files", "runtime_problems",
-    "tool_status", "user_home", "workflow_source", "workflow_status", "workspace_rules",
+    "tool_status", "user_home", "workflow_source", "workflow_status", "workspace_refusal", "workspace_rules",
     "workspace_status", "yunet_weights",
     "TORCH_BACKEND_ENV", "WHISPERX_ENV", "diarization_status", "find_uv", "install_transcription", "login_command",
     "nltk_dir", "nvidia_info", "platform_supported", "prepare_punkt", "punkt_complete", "torch_backend",
-    "transcription_status", "whisperx_env_dir", "whisperx_python",
+    "transcription_status", "whisperx_env_dir", "whisperx_python", "BREW_BIN_DIRS", "MIN_VERSIONS", "brew_tool",
+    "linux_packager",
 ]
 
+CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"      # Claude Code's own: where it keeps settings.json, agents and workflows
 CLAUDE_HOME_ENV = "VA_CLAUDE_HOME"
 MIN_PYTHON = (3, 10)
+# the oldest the skill runs with: ffmpeg 5.1 brought the -fps_mode of the extraction, Pillow 9.1 Image.Resampling
+MIN_VERSIONS = {"ffmpeg": (5, 1), "ffprobe": (5, 1), "pillow": (9, 1)}
+# Homebrew's bin folders (Apple silicon, then Intel): a Mac whose shell never ran ``brew shellenv`` has
+# ffmpeg there but not on the PATH Claude Code's shell gets
+BREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 RULE_TOOLS = ("Read", "Edit", "Write")       # order of the 6 rules in the plan
 WORKFLOW_SCRIPT = "video-analysis.js"        # <skill>/workflow/<this> -> <claude home>/workflows/<this>
 MODULES = {"numpy": ("numpy", "numpy"), "pillow": ("PIL", "Pillow")}
@@ -77,12 +92,16 @@ AmbienteError = SetupError  # the name of before the rename, kept for scripts th
 # --- homes ----------------------------------------------------------------------------------------
 
 def user_home() -> Path:
-    return Path(os.path.abspath(os.environ.get("USERPROFILE") or os.path.expanduser("~")))
+    """The user's folder, the ``~`` of Claude Code's rules: HOME on macOS and Linux, %USERPROFILE% on Windows.
+    A USERPROFILE on macOS or Linux (WSL can export the one of Windows) does not count."""
+    return Path(os.path.abspath(os.path.expanduser("~")))
 
 
 def claude_home(override: str | os.PathLike | None = None) -> Path:
-    """``override`` (--claude-home) > env VA_CLAUDE_HOME > %USERPROFILE%\\.claude."""
-    for value in (os.fspath(override) if override is not None else "", os.environ.get(CLAUDE_HOME_ENV, "")):
+    """``override`` (--claude-home) > env VA_CLAUDE_HOME > env CLAUDE_CONFIG_DIR (where Claude Code itself
+    reads its settings, agents and workflows when it is set) > ~/.claude."""
+    for value in (os.fspath(override) if override is not None else "", os.environ.get(CLAUDE_HOME_ENV, ""),
+                  os.environ.get(CLAUDE_CONFIG_ENV, "")):
         value = value.strip().strip('"').strip()
         if value:
             return Path(os.path.abspath(os.path.expanduser(value)))
@@ -99,44 +118,104 @@ def python_status() -> dict:
             "detail": f"Python {version} ({sys.executable})" if ok else f"Python {version}: the skill needs 3.10 or newer"}
 
 
+def _older(key: str, version: str | None) -> str | None:
+    """The minimum of ``key`` in MIN_VERSIONS ("5.1") when ``version`` is below it; None when it is not, or when
+    no version can be read from it: "4.4.2-0ubuntu0.22.04.1", "n4.4" and Pillow's "9.0.1" can, a build from
+    FFmpeg's git ("N-118234-g…", or a date) cannot, and counts as unknown."""
+    least = MIN_VERSIONS.get(key)
+    m = re.match(r"n?(\d+)\.(\d+)", (version or "").strip())
+    if least and m and (int(m.group(1)), int(m.group(2))) < least:
+        return ".".join(str(n) for n in least)
+    return None
+
+
+def brew_tool(name: str) -> tuple[str, str] | None:
+    """On macOS, ``(path, note)`` of a ``name`` that is in a Homebrew bin folder but not on PATH; ``note`` says
+    how to put Homebrew on PATH. None elsewhere, or when it is not there either."""
+    if sys.platform != "darwin":
+        return None
+    for folder in BREW_BIN_DIRS:
+        cand = os.path.join(folder, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            brew = posixpath.join(folder.replace("\\", "/"), "brew")
+            return cand, (f"found in {folder}, which is not on PATH: add eval \"$({brew} shellenv)\" to ~/.zprofile "
+                          "and reopen Claude Code")
+    return None
+
+
 def tool_status(name: str, timeout: float = 15.0) -> dict:
-    """``ffmpeg`` / ``ffprobe``: on PATH and ``-version`` runs."""
-    path = shutil.which(name)
+    """``ffmpeg`` / ``ffprobe``: the one prepare.py runs (``VA_FFMPEG`` / ``VA_FFPROBE`` when it names a file, as
+    in ffmpeg_io.find_tool; else the PATH; on macOS, also Homebrew's folders off PATH), ``-version`` runs and
+    its version is not older than MIN_VERSIONS (``old``: it is)."""
+    env = os.environ.get("VA_" + name.upper(), "").strip().strip('"')
+    path, note = (env if env and Path(env).is_file() else shutil.which(name)), ""
     if not path:
-        return {"id": name, "ok": False, "version": None, "path": None, "detail": f"{name} is not on PATH"}
+        found = brew_tool(name)
+        if not found:
+            return {"id": name, "ok": False, "old": False, "version": None, "path": None,
+                    "detail": f"{name} is not on PATH"}
+        path, note = found[0], f"; {found[1]}"
     try:
         r = subprocess.run([path, "-hide_banner", "-version"], stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"id": name, "ok": False, "version": None, "path": path, "detail": f"{name} did not run: {exc}"}
+        return {"id": name, "ok": False, "old": False, "version": None, "path": path,
+                "detail": f"{name} did not run: {exc}{note}"}
     first = (r.stdout or r.stderr or "").strip().splitlines()[:1]
     version = first[0].strip() if first else ""
     if r.returncode != 0:
-        return {"id": name, "ok": False, "version": version or None, "path": path,
-                "detail": f"{name} -version exited with {r.returncode}"}
+        return {"id": name, "ok": False, "old": False, "version": version or None, "path": path,
+                "detail": f"{name} -version exited with {r.returncode}{note}"}
     short = re.search(r"version\s+(\S+)", version)
-    return {"id": name, "ok": True, "version": version, "path": path,
-            "detail": f"{name} {short.group(1) if short else version} ({path})"}
+    least = _older(name, short.group(1)) if short else None
+    if least:
+        return {"id": name, "ok": False, "old": True, "version": version, "path": path,
+                "detail": f"{name} {short.group(1)} ({path}): the skill needs {least} or newer{note}"}
+    return {"id": name, "ok": True, "old": False, "version": version, "path": path,
+            "detail": f"{name} {short.group(1) if short else version} ({path}){note}"}
+
+
+def _source_version(spec) -> str | None:
+    """A package's ``__version__`` read as text from its ``_version.py`` (Pillow has one), in a few ms: what
+    importlib.metadata would find by scanning every folder of sys.path."""
+    for folder in spec.submodule_search_locations or ():
+        try:
+            text = (Path(folder) / "_version.py").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"""^__version__\s*=\s*["']([^"']+)["']""", text, re.MULTILINE)
+        if m:
+            return m.group(1)
+    return None
 
 
 def module_status(key: str, version: bool = True) -> dict:
-    """``numpy`` / ``pillow``: importable, with the installed version. ``version=False`` skips the
-    package-metadata lookup (a few hundred ms; prepare.py only needs ok / not ok)."""
+    """``numpy`` / ``pillow``: importable, with the installed version, not older than MIN_VERSIONS (``old``: it
+    is). ``version=False`` skips the package-metadata lookup (a few hundred ms; prepare.py only needs ok / not
+    ok): the minimum is then checked on the package's own _version.py."""
     import_name, dist = MODULES[key]
     try:
         spec = importlib.util.find_spec(import_name)
     except (ImportError, ValueError):
         spec = None
     if spec is None:
-        return {"id": key, "ok": False, "version": None, "detail": f"{dist} is not installed for {sys.executable}"}
+        return {"id": key, "ok": False, "old": False, "version": None,
+                "detail": f"{dist} is not installed for {sys.executable}"}
+    if version:
+        from importlib import metadata  # lazy: only check_environment.py shows the versions
+        try:
+            found = metadata.version(dist)
+        except metadata.PackageNotFoundError:
+            found = "?"
+    else:
+        found = _source_version(spec) if key in MIN_VERSIONS else None
+    least = _older(key, found)
+    if least:
+        return {"id": key, "ok": False, "old": True, "version": found,
+                "detail": f"{dist} {found}: the skill needs {least} or newer"}
     if not version:
-        return {"id": key, "ok": True, "version": None, "detail": dist}
-    from importlib import metadata  # lazy: only check_environment.py shows the versions
-    try:
-        found = metadata.version(dist)
-    except metadata.PackageNotFoundError:
-        found = "?"
-    return {"id": key, "ok": True, "version": found, "detail": f"{dist} {found}"}
+        return {"id": key, "ok": True, "old": False, "version": None, "detail": dist}
+    return {"id": key, "ok": True, "old": False, "version": found, "detail": f"{dist} {found}"}
 
 
 def runtime_problems(need: tuple[str, ...] = ("ffmpeg", "ffprobe", "numpy", "pillow")) -> list[dict]:
@@ -151,9 +230,142 @@ def runtime_problems(need: tuple[str, ...] = ("ffmpeg", "ffprobe", "numpy", "pil
     return out
 
 
-def workspace_status(home: str | os.PathLike, create: bool = True) -> dict:
-    """The central folder and its subfolders exist (created when ``create``) and accept writes."""
+_PACKAGERS = (("apt", ("debian", "ubuntu")), ("dnf", ("fedora",)), ("pacman", ("arch",)))
+
+
+def linux_packager() -> str | None:
+    """The package manager of this Linux distribution, by /etc/os-release (its ID, then ID_LIKE): ``apt``
+    (Debian, Ubuntu and their derivatives), ``dnf`` (Fedora's family) or ``pacman`` (Arch's); None on another
+    system or distribution. The install hints of the setup name its packages."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        return None
+    for ident in [release.get("ID", "")] + release.get("ID_LIKE", "").split():
+        for packager, family in _PACKAGERS:
+            if ident.strip().lower() in family:
+                return packager
+    return None
+
+
+SKILL_DIR = Path(__file__).resolve().parent.parent.parent   # scripts/va/environment.py -> the skill's folder
+
+
+def _above(path: str) -> list[str]:
+    """``path`` and every folder above it, up to the root of its disk."""
+    out = [path]
+    while os.path.dirname(out[-1]) != out[-1]:
+        out.append(os.path.dirname(out[-1]))
+    return out
+
+
+def _account_home() -> str | None:
+    """The folder the system's user database gives this account (macOS and Linux; None on Windows). HOME may
+    point somewhere else (a sandbox, a test), and the keys under the account's own folder are no less the
+    user's for that."""
+    try:
+        import pwd   # here, not at the top: Windows has no such module
+        return pwd.getpwuid(os.getuid()).pw_dir or None
+    except (ImportError, KeyError, OSError):
+        return None
+
+
+def _hidden(folder: str) -> bool:
+    """A name that starts with "." or, on Windows, a folder with the hidden attribute (AppData, where the
+    Startup folder and the programs' settings are)."""
+    if os.path.basename(folder).startswith("."):
+        return True
+    try:
+        return bool(getattr(os.stat(folder), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_HIDDEN)
+    except (OSError, ValueError):
+        return False
+
+
+def _refused_place(real: str, chomes: list) -> str | None:
+    """The rule of ``workspace_refusal`` that ``real``, a real path, breaks; None when it breaks none."""
+    chain = _above(real)
+    ids = [path_id(p) for p in chain]
+    if len(chain) == 1:
+        return "is the root of a disk"
+    homes = [os.path.realpath(user_home())]
+    account = _account_home()
+    if account and path_id(os.path.realpath(account)) != path_id(homes[0]):
+        homes.append(os.path.realpath(account))
+    for uhome in homes:
+        if ids[0] in [path_id(p) for p in _above(uhome)]:
+            return f"is the user's folder ({as_posix(uhome)}) or a folder above it"
+        if path_id(uhome) not in ids:
+            continue
+        top = chain[ids.index(path_id(uhome)) - 1]   # the folder directly inside the user's folder
+        kind = ("a hidden folder of the user's folder, where other programs keep their settings and keys"
+                if _hidden(top) else
+                "the Library of the user's folder, where macOS and its applications keep their data"
+                if path_id(top) == path_id(os.path.join(uhome, "Library")) else None)
+        if kind:
+            return f"is {kind}" if top == real else f"is inside {as_posix(top)}, {kind}"
+    for label, folder in [("the skill's own folder", SKILL_DIR)] + [("Claude Code's folder", c) for c in chomes]:
+        folder = os.path.realpath(os.fspath(folder))
+        if path_id(folder) in ids:
+            return f"is {label} ({as_posix(folder)}) or a folder inside it"
+        if ids[0] in [path_id(p) for p in _above(folder)]:
+            return f"has {label} ({as_posix(folder)}) inside it"
+    return None
+
+
+def workspace_refusal(home: str | os.PathLike, chome: str | os.PathLike | None = None) -> str | None:
+    """Why ``home`` cannot be the central folder, or None when it can. One rule for prepare.py and
+    check_environment.py, in every mode and before anything is created: the skill deletes and replaces whole
+    folders of its cache there, and the setup lets Claude Code read and edit everything under it without
+    asking. Refused:
+
+    - a path the contract cannot write (outside Windows, one with a "\\" in a folder name);
+    - the root of a disk;
+    - the user's folder, or a folder above it;
+    - a hidden folder directly inside the user's folder (``~/.ssh``, ``~/.aws``, ``~/.config``...; on
+      Windows also one with the hidden attribute, ``AppData``) or ``~/Library``, and anything under them.
+      The user's folder is ``user_home()`` and, on macOS and Linux,
+      also the one of the system's user database, which a HOME pointing elsewhere does not move;
+    - the skill's own folder and Claude Code's folder, with anything inside them, and a folder above one of
+      them, whose permission rules would cover it. Claude Code's folder is the one of ``claude_home()``,
+      ``chome`` when given (the checker's --claude-home) and the one in CLAUDE_CONFIG_DIR, which stays Claude
+      Code's own when VA_CLAUDE_HOME points the skill elsewhere.
+
+    What counts is the real path (a link to one of these folders is refused like the folder), and one
+    folder is told from another by the file system (``path_id``), not by the spelling."""
+    from . import contracts   # here, not at the top: only this check needs it
+
+    home = os.path.abspath(os.fspath(home))
+    shown = as_posix(home) if os.name == "nt" else home
+    if not contracts.is_abs_posix(shown):
+        # outside Windows a backslash belongs to a name: as_posix would turn it into "/", and every path in
+        # the JSON would point to another folder
+        why = 'is not an absolute path written with "/" (on macOS and Linux, a "\\" in a folder name is not supported)'
+    else:
+        try:
+            real = os.path.realpath(home)
+            config = os.environ.get(CLAUDE_CONFIG_ENV, "").strip().strip('"').strip()
+            why = _refused_place(real, [claude_home()] + ([chome] if chome is not None else [])
+                                 + ([os.path.expanduser(config)] if config else []))
+        except (OSError, ValueError) as exc:   # a name the system cannot even look up
+            real, why = home, f"is not a path this system accepts ({exc})"
+        if why and os.path.normcase(real) != os.path.normcase(home):
+            shown += f" (which is {as_posix(real)})"
+    if not why:
+        return None
+    return (f"the central folder cannot be used: {shown} {why}. Choose another folder with VIDEO_ANALYSIS_HOME, "
+            "or with --home")
+
+
+def workspace_status(home: str | os.PathLike, create: bool = True, chome: str | os.PathLike | None = None) -> dict:
+    """The central folder may be the one given (``workspace_refusal``; a refused one comes back with
+    ``"refused": True`` and nothing is created), and it and its subfolders exist (created when ``create``)
+    and accept writes."""
     home = Path(home)
+    refused = workspace_refusal(home, chome)
+    if refused:
+        return {"id": "central-folder", "ok": False, "refused": True, "detail": refused}
     try:
         if create:
             for sub in WORKSPACE_DIRS.values():
@@ -171,24 +383,42 @@ def workspace_status(home: str | os.PathLike, create: bool = True) -> dict:
 
 # --- permission rules -------------------------------------------------------------------------------
 
+# the path rules of this system (ntpath on Windows, posixpath on macOS and Linux); the tests swap it to
+# check the other system's rules
+_ospath = os.path
+
+
+def _posix() -> bool:
+    return _ospath.sep == "/"
+
+
 def _norm(p: str) -> str:
     """Comparable form: forward slashes, no trailing slash, case-folded (Windows paths)."""
     s = p.replace("\\", "/").rstrip("/")
-    return s.casefold() if os.name == "nt" or re.match(r"^[A-Za-z]:", s) else s
+    return s if _posix() else s.casefold()
 
 
 def workspace_rules(home: str | os.PathLike, uhome: str | os.PathLike | None = None) -> list[str]:
     """The allow rules for the workspace, derived from its real path: ``Tool(~/<rel>/**)`` when it
-    is under the user's home, and ``Tool(//<drive>/<path>/**)``. For C:\\Users\\<user>\\video-analysis
-    these are exactly the 6 rules of the plan."""
-    ws = Path(os.path.abspath(home))
-    uh = Path(os.path.abspath(uhome)) if uhome is not None else user_home()
+    is under the user's home, and ``Tool(//<drive>/<path>/**)`` on Windows. For C:\\Users\\<user>\\video-analysis
+    these are exactly the 6 rules of the plan. On macOS and Linux, a workspace outside the home (an external
+    disk: /Volumes/SSD/video-analysis) gets Claude Code's absolute spelling, ``Tool(//Volumes/SSD/video-analysis/**)``
+    (with a single slash it would be relative to the settings file). Empty when no rule can name the folder: a
+    network path on Windows, ``/`` itself on macOS and Linux."""
+    ws = _ospath.abspath(os.fspath(home))
+    uh = _ospath.abspath(os.fspath(uhome)) if uhome is not None else str(user_home())
     rules = []
-    ws_n, uh_n = _norm(str(ws)), _norm(str(uh))
-    if ws_n.startswith(uh_n + "/"):
-        rel = str(ws).replace("\\", "/")[len(str(uh).replace("\\", "/").rstrip("/")) + 1:]
+    ws_n, uh_n = _norm(ws), _norm(uh)
+    under_home = ws_n.startswith(uh_n + "/")
+    if under_home:
+        rel = ws.replace("\\", "/")[len(uh.replace("\\", "/").rstrip("/")) + 1:]
         rules += [f"{t}(~/{rel}/**)" for t in RULE_TOOLS]
-    drive, rest = os.path.splitdrive(str(ws))
+    if _posix():
+        path = ws.strip("/")
+        if path and not under_home:
+            rules += [f"{t}(//{path}/**)" for t in RULE_TOOLS]
+        return rules
+    drive, rest = _ospath.splitdrive(ws)
     if re.fullmatch(r"[A-Za-z]:", drive):
         path = rest.replace("\\", "/").strip("/")
         rules += [f"{t}(//{drive[0].lower()}/{path}/**)" for t in RULE_TOOLS]
@@ -201,21 +431,25 @@ _RULE_RE = re.compile(r"^\s*([A-Za-z][\w-]*)\s*(?:\((.*)\))?\s*$", re.DOTALL)
 def _rule_base(pattern: str, uhome: Path, settings_dir: Path) -> str | None:
     """Absolute, comparable base of a ``…/**`` path pattern; None when it is not one.
 
-    Claude Code's spellings only: ``~/…`` (user home), ``//c/…`` (absolute, Windows drive as a
-    folder) and ``/…`` (relative to the settings file). ``C:/…`` or ``//C:/…`` would be read as
-    relative paths by Claude Code, so they do not count."""
+    Claude Code's spellings only: ``~/…`` (user home), ``//…`` (absolute: ``//c/…`` on Windows, the drive
+    as a folder; on macOS and Linux, ``//data/…`` is ``/data/…``) and ``/…`` (relative to the settings file:
+    ``/**`` is the Claude folder, not the home). ``C:/…`` or ``//C:/…`` would be read as relative paths by
+    Claude Code, so they do not count."""
     p = pattern.strip()
     if "\\" in p or not p.endswith("/**"):
         return None
+    absolute = p.startswith("//")   # asked before the cut: "//**" is the root of the disk
     p = p[:-3]
-    if p in ("~", "") or p.startswith("~/"):
+    if p == "~" or p.startswith("~/"):
         base = str(uhome).replace("\\", "/").rstrip("/") + p[1:]
-    elif p.startswith("//"):
+    elif absolute and _posix():
+        base = "/" + p.lstrip("/")
+    elif absolute:
         m = re.match(r"^//([A-Za-z])(?=/|$)", p)
         if not m:
             return None
         base = f"{m.group(1)}:{p[m.end():] or '/'}"
-    elif p.startswith("/"):
+    elif p == "" or p.startswith("/"):
         base = str(settings_dir).replace("\\", "/").rstrip("/") + p  # relative to the settings file
     else:
         return None  # project-relative pattern: says nothing about the workspace
@@ -262,9 +496,10 @@ def permissions_status(workspace: str | os.PathLike, chome: str | os.PathLike | 
                        uhome: str | os.PathLike | None = None) -> dict:
     """Do the user settings allow Read, Edit and Write on the workspace without prompting?"""
     ch = Path(chome) if chome is not None else claude_home()
-    uh = Path(os.path.abspath(uhome)) if uhome is not None else user_home()
+    uh = Path(_ospath.abspath(os.fspath(uhome))) if uhome is not None else user_home()
     path = ch / "settings.json"
-    ws_n = _norm(os.path.abspath(workspace))
+    ws = _ospath.abspath(os.fspath(workspace))
+    ws_n = _norm(ws)
     out = {"id": "permissions", "ok": False, "settings_path": as_posix(path), "covered": dict.fromkeys(RULE_TOOLS),
            "missing": list(RULE_TOOLS), "blocked": [], "notes": [], "detail": ""}
     data, err = _load_settings(path)
@@ -288,11 +523,11 @@ def permissions_status(workspace: str | os.PathLike, chome: str | os.PathLike | 
     out["missing"] = [t for t in RULE_TOOLS if out["covered"][t] is None]
     out["ok"] = not out["missing"] and not out["blocked"]
     if out["ok"]:
-        out["detail"] = "Read, Edit and Write allowed for " + as_posix(os.path.abspath(workspace))
+        out["detail"] = "Read, Edit and Write allowed for " + as_posix(ws)
     elif out["blocked"]:
         out["detail"] = "rule that blocks the central folder: " + "; ".join(out["blocked"])
     else:
-        out["detail"] = f"missing rules {', '.join(out['missing'])} for {as_posix(os.path.abspath(workspace))} in {as_posix(path)}"
+        out["detail"] = f"missing rules {', '.join(out['missing'])} for {as_posix(ws)} in {as_posix(path)}"
     return out
 
 
@@ -305,10 +540,23 @@ def _indent_of(text: str) -> int | str:
     return 2
 
 
+def _keep_mode(path: Path, mode: int) -> None:
+    """Give a file this module has just written the permission bits of the original. It was made for the
+    owner only, so a disk that refuses the change (some network and external ones) leaves it closed to the
+    other users, and the merge goes on."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def merge_permissions(settings_path: str | os.PathLike, rules: list[str], now: float | None = None) -> dict:
     """Add the missing ``rules`` to ``permissions.allow``, keeping every other key and the existing
     rules as they are. Idempotent: nothing is written (and no backup made) when all are present.
-    Before writing an existing file, copies it to ``settings.json.bak-YYYYMMDD-HHMMSS``.
+    Before writing an existing file, copies it to ``settings.json.bak-YYYYMMDD-HHMMSS``. A settings.json
+    that is a symbolic link (kept in a dotfiles repository) stays one: the rules go into the file it points
+    to, and the backup stays next to the link. The backup and the new file keep the permission bits of the
+    original (a 0600 file may hold tokens).
     Raises SetupError (and writes nothing) when the file is not a valid JSON object."""
     path = Path(settings_path)
     raw = None
@@ -334,25 +582,34 @@ def merge_permissions(settings_path: str | os.PathLike, rules: list[str], now: f
     if not added:
         return {"changed": False, "added": [], "backup": None, "path": as_posix(path)}
     allow.extend(added)
-    backup = None
+    backup, mode = None, None
     if raw is not None:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() if now is None else now))
         candidate = path.with_name(f"{path.name}.bak-{stamp}")
         n = 2
         while candidate.exists():
             candidate = path.with_name(f"{path.name}.bak-{stamp}-{n}")
             n += 1
-        candidate.write_bytes(raw)
+        atomic_write_bytes(candidate, raw)   # made for the owner only, then opened as far as the original
+        _keep_mode(candidate, mode)
         backup = as_posix(candidate)
     out_text = json.dumps(data, ensure_ascii=False, indent=indent) + ("\n" if final_nl else "")
-    atomic_write_bytes(path, out_text.encode("utf-8"))
+    # replacing the link itself would leave the file it points to out of date
+    target = Path(os.path.realpath(path)) if path.is_symlink() else path
+    atomic_write_bytes(target, out_text.encode("utf-8"))
+    if mode is not None:
+        _keep_mode(target, mode)
     return {"changed": True, "added": added, "backup": backup, "path": as_posix(path)}
 
 
 # --- agents -----------------------------------------------------------------------------------------
 
 def role_files(skill_dir: str | os.PathLike) -> list[Path]:
-    return sorted((Path(skill_dir) / "agents").glob("*.md"), key=lambda p: p.name.lower())
+    """The skill's roles: ``<skill>/agents/*.md``, without the AppleDouble files that macOS leaves next to
+    them on some disks (``._<name>.md``): those are not roles, and are neither checked nor installed."""
+    return sorted((p for p in (Path(skill_dir) / "agents").glob("*.md") if not is_appledouble(p.name)),
+                  key=lambda p: p.name.lower())
 
 
 def agents_status(skill_dir: str | os.PathLike, chome: str | os.PathLike | None = None) -> dict:
@@ -595,21 +852,46 @@ def _run_step(cmd: list[str], timeout: float, env: dict | None = None) -> tuple[
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
+def _remove_new(folder: Path, before: set[str] | None) -> None:
+    """Remove what a failed step made in ``folder``: the folder itself when it did not exist before (``before``
+    is None), else the entries that were not among ``before``."""
+    if before is None:
+        shutil.rmtree(folder, ignore_errors=True)
+        return
+    for entry in list(folder.iterdir()) if folder.is_dir() else []:
+        if entry.name in before:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            try:
+                entry.unlink()
+            except OSError:
+                pass
+
+
 def install_deepface(env_dir: str | os.PathLike | None = None, base_python: str | None = None, runner=None,
                      timeout: float = 1800.0, opener=None) -> dict:
     """Create the DeepFace environment with ``python -m venv`` (``base_python``: the Python that runs this,
     by default), install ``deepface==<WEBCAM_DEFAULTS version>`` in it and download the YuNet weights (a
     damaged copy goes away first), skipping each step already done; then prove it all with a detection,
-    which always runs. When it fails, deepface is reinstalled with its dependencies (``--force-reinstall``:
-    a package that does not load, half an interrupted install) and the detection runs again.
+    which always runs. When it fails, deepface itself is reinstalled (``--force-reinstall --no-deps``: a
+    package that does not load, half an interrupted install; its dependencies are not resolved again) and the
+    detection runs again.
+    Before the environment is created, the base Python must have ensurepip, which venv needs to put pip in it
+    (Debian and Ubuntu ship it apart, in python3-venv): without it, nothing is created. A creation that fails
+    halfway leaves nothing behind (what it made in the folder is removed), and an environment whose Python
+    does not run, or that has no pip (such a creation cut short by an older setup), is removed and created
+    again.
     ``runner(cmd, timeout) -> (returncode, output)`` replaces the subprocess and ``opener`` the download
     (tests). Returns ``{"env", "done", "status"}``; raises SetupError with the end of the output of the
     step that failed."""
     d = deepface_env_dir(env_dir)
     run = runner or _run_step
     version = WEBCAM_DEFAULTS["deepface_version"]
-    pip = [deepface_python(d), "-m", "pip", "install", "--disable-pip-version-check"]
-    check = [deepface_python(d), "-B", "-c", _DEEPFACE_CHECK]
+    base, py = base_python or sys.executable, deepface_python(d)
+    pip = [py, "-m", "pip", "install", "--disable-pip-version-check"]
+    check = [py, "-B", "-c", _DEEPFACE_CHECK]
     done = []
 
     def attempt(cmd: list) -> tuple[int, str]:
@@ -625,9 +907,36 @@ def install_deepface(env_dir: str | os.PathLike | None = None, base_python: str 
             raise SetupError(f"could not {what} (exit {code}): {tail}")
         done.append(what)
 
-    if not deepface_python(d).is_file():
-        step([base_python or sys.executable, "-m", "venv", d], f"create the environment {as_posix(d)}")
-    if deepface_status(d)["problem"] in ("absent", "python", "modules", "version"):
+    venv_cfg = d / "pyvenv.cfg"
+    st = deepface_status(d) if py.is_file() else None
+    if st is not None and st["problem"] in ("python", "modules", "version"):
+        # pip is about to run: an environment without it (Debian's venv stops after making bin/python) or whose
+        # Python does not run cannot be repaired in place
+        no_pip = st["problem"] != "python" and venv_cfg.is_file() and attempt([py, "-m", "pip", "--version"])[0] != 0
+        if st["problem"] == "python" or no_pip:
+            if not venv_cfg.is_file():
+                raise SetupError(f"{as_posix(d)} is not a Python environment: move it away, or point "
+                                 f"{DEEPFACE_ENV} elsewhere")
+            shutil.rmtree(d, ignore_errors=True)
+            done.append(f"remove the environment {as_posix(d)}, "
+                        + ("which had no pip" if no_pip else "whose Python did not run"))
+            st = None
+    if not py.is_file():
+        if d.exists() and any(d.iterdir()) and not venv_cfg.is_file():
+            raise SetupError(f"{as_posix(d)} exists and is not a Python environment: move it away, or point "
+                             f"{DEEPFACE_ENV} elsewhere")
+        if attempt([base, "-c", "import ensurepip"])[0] != 0:
+            raise SetupError(f"{base} has no ensurepip, which python -m venv needs to put pip in the environment: on "
+                             "Debian and Ubuntu it comes in the python3-venv package (sudo apt install python3-venv), "
+                             f"then run it again; nothing was created in {as_posix(d)}")
+        before = {p.name for p in d.iterdir()} if d.is_dir() else None
+        try:
+            step([base, "-m", "venv", d], f"create the environment {as_posix(d)}")
+        except SetupError as exc:
+            _remove_new(d, before)
+            raise SetupError(f"{exc}; what it made in {as_posix(d)} was removed") from None
+        st = None
+    if (st or deepface_status(d))["problem"] in ("absent", "python", "modules", "version"):
         step(pip + [f"deepface=={version}"], f"install deepface {version}")
     weights = weights_state()
     if weights == "damaged":
@@ -638,7 +947,7 @@ def install_deepface(env_dir: str | os.PathLike | None = None, base_python: str 
         done.append("download the YuNet weights")
     code, output = attempt(check)
     if code != 0:
-        step(pip + ["--force-reinstall", f"deepface=={version}"],
+        step(pip + ["--force-reinstall", "--no-deps", f"deepface=={version}"],
              f"reinstall deepface {version}, since DeepFace did not run a detection ({_last_line(output)})")
         step(check, "run a detection with DeepFace after the reinstall")
     return {"env": as_posix(d), "done": done, "status": deepface_status(d)}
@@ -802,9 +1111,9 @@ def gpu_usable(info: dict | None) -> bool:
 
 def torch_backend(gpu: dict | None | bool = False) -> str | None:
     """The PyTorch build to install: VA_TORCH_BACKEND when set; None on macOS (PyPI's build, CPU and Metal);
-    else ``cu128``/``cu126`` by the NVIDIA driver (TRANSCRIBE_DEFAULTS["cuda_backends"]), or ``cpu`` (also for
-    a GPU older than Volta, see gpu_usable). ``gpu``: nvidia_info()'s answer (None: no GPU); left out,
-    nvidia-smi is asked."""
+    else ``cu128``/``cu126`` by the NVIDIA driver and this system's minimums (TRANSCRIBE_DEFAULTS["cuda_backends"]:
+    cu126 from 528 on Windows, from 525 on Linux), or ``cpu`` (also for a GPU older than Volta, see gpu_usable).
+    ``gpu``: nvidia_info()'s answer (None: no GPU); left out, nvidia-smi is asked."""
     forced = os.environ.get(TORCH_BACKEND_ENV, "").strip()
     if forced:
         return forced
@@ -813,7 +1122,7 @@ def torch_backend(gpu: dict | None | bool = False) -> str | None:
     info = nvidia_info() if gpu is False else gpu
     if not gpu_usable(info):
         return "cpu"
-    for min_driver, backend in TRANSCRIBE_DEFAULTS["cuda_backends"]:
+    for min_driver, backend in TRANSCRIBE_DEFAULTS["cuda_backends"].get(sys.platform, []):
         if info["driver_major"] >= min_driver:
             return backend
     return "cpu"
@@ -996,7 +1305,8 @@ def prepare_punkt(nltk_data: str | os.PathLike, languages: list[str] | None = No
                   force: bool = False) -> str:
     """NLTK's punkt_tab in ``<nltk_data>/tokenizers/punkt_tab``, whole for each language (the notebook's
     preparar_punkt). NLTK's own downloader refuses to run behind some proxies, so the package comes straight
-    from NLTK's repository. The rule is the languages being whole, not the folder existing: an extraction
+    from NLTK's repository, at the commit of TRANSCRIBE_DEFAULTS["punkt_url"], and nothing is written before its
+    SHA-256 is the expected one. The rule is the languages being whole, not the folder existing: an extraction
     cut short stops in alphabetical order. Published by a rename, so the folder is never half there. Returns
     what it did; raises SetupError."""
     import io
@@ -1013,13 +1323,21 @@ def prepare_punkt(nltk_data: str | os.PathLike, languages: list[str] | None = No
         if not has_mark and punkt_complete(punkt, langs):
             mark.touch()
             return "manual installation adopted"
+    url, expected = TRANSCRIBE_DEFAULTS["punkt_url"], TRANSCRIBE_DEFAULTS["punkt_sha256"]
+    by_hand = (f"download {url} by hand (that exact file, whose SHA-256 is {expected}) and extract it in "
+               f"{as_posix(tokenizers)}")
+    try:
+        data = _fetch(url, opener)
+        got = hashlib.sha256(data).hexdigest()
+        if got != expected:
+            raise SetupError(f"the download has SHA-256 {got}, not the expected {expected}")
+    except SetupError as exc:
+        raise SetupError(f"could not prepare NLTK's punkt ({exc}); {by_hand}") from None
     if has_mark:
         mark.unlink()
-    url = TRANSCRIBE_DEFAULTS["punkt_url"]
     shutil.rmtree(tmp, ignore_errors=True)
     tokenizers.mkdir(parents=True, exist_ok=True)
     try:
-        data = _fetch(url, opener)
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             names = z.namelist()
             if any(n.startswith(("/", "\\")) or ".." in Path(n).parts or ":" in n for n in names):
@@ -1037,27 +1355,33 @@ def prepare_punkt(nltk_data: str | os.PathLike, languages: list[str] | None = No
         shutil.rmtree(punkt, ignore_errors=True)
         os.replace(root, punkt)
     except SetupError as exc:
-        raise SetupError(f"could not prepare NLTK's punkt ({exc}); download {url} by hand and extract it in "
-                         f"{as_posix(tokenizers)}") from None
+        raise SetupError(f"could not prepare NLTK's punkt ({exc}); {by_hand}") from None
     except (OSError, zipfile.BadZipFile) as exc:
-        raise SetupError(f"could not prepare NLTK's punkt ({type(exc).__name__}: {exc}); download {url} by hand "
-                         f"and extract it in {as_posix(tokenizers)}") from None
+        raise SetupError(f"could not prepare NLTK's punkt ({type(exc).__name__}: {exc}); {by_hand}") from None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return "downloaded"
 
 
 def _uv_hint() -> str:
+    """How to install uv on this system, for when pip could not (PEP 668 refuses it on Homebrew's Python and on
+    most Linux distributions): never that same pip command again."""
     if sys.platform == "darwin":
         return "install uv with Homebrew (brew install uv) and run it again"
-    return "install uv (winget install --id=astral-sh.uv -e, or python -m pip install --user uv) and run it again"
+    if sys.platform == "win32":
+        return "install uv (winget install --id=astral-sh.uv -e) and run it again"
+    package = {"dnf": "sudo dnf install uv", "pacman": "sudo pacman -S uv"}.get(linux_packager())
+    if package:
+        return f"install uv ({package}) and run it again"
+    return "install uv with its installer (curl -LsSf https://astral.sh/uv/install.sh | sh) and run it again"
 
 
 def install_transcription(env_dir: str | os.PathLike | None = None, runner=None, opener=None, uv: list[str] | None = None,
                           backend: str | None | bool = False, base_python: str | None = None) -> dict:
-    """Create or repair the transcription environment, skipping what is already done: uv (pip's, when it is
-    missing), ``uv venv --python 3.12`` (uv downloads that Python when the machine lacks it: WhisperX needs
-    one older than 3.14), ``uv pip install`` of whisperx and the PyTorch build of this machine
+    """Create or repair the transcription environment, skipping what is already done: uv (pip's, in the version
+    of TRANSCRIBE_DEFAULTS["uv_version"], when it is missing), ``uv venv --python 3.12`` (uv downloads that
+    Python when the machine lacks it: WhisperX needs one older than 3.14), ``uv pip install`` of whisperx and
+    the PyTorch build of this machine
     (``torch_backend``), NLTK's punkt, and then the proof: transcribe.py --check loads the default Whisper
     model, the alignment models of the setup's languages and, with a token, pyannote, downloading them on the
     way. A proof that cannot import whisperx reinstalls it once. ``runner(cmd, timeout) -> (code, output)``,
@@ -1089,8 +1413,9 @@ def install_transcription(env_dir: str | os.PathLike | None = None, runner=None,
 
     uvc = uv if uv is not None else find_uv()
     if uvc is None:
-        step([base_python or sys.executable, "-m", "pip", "install", "--user", "--disable-pip-version-check", "uv"],
-             "install uv (python -m pip install --user uv)", 900.0, hint=_uv_hint())
+        uv_pin = f"uv=={TRANSCRIBE_DEFAULTS['uv_version']}"
+        step([base_python or sys.executable, "-m", "pip", "install", "--user", "--disable-pip-version-check", uv_pin],
+             f"install uv (python -m pip install --user {uv_pin})", 900.0, hint=_uv_hint())
         uvc = [base_python or sys.executable, "-m", "uv"]
     st = transcription_status(d) if py.is_file() else None
     if st is not None and st["problem"] == "python":       # a folder whose Python does not run: start over

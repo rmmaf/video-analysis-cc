@@ -11,7 +11,13 @@ sensor noise), instead of lavfi testsrc2, which is mostly static and not camera-
 
     python tests/synth.py OUT_DIR [scenario ...]        # render for manual inspection
 
-Videos are cached per SCENARIO_VERSION under %TEMP%/va-synth-v<N> (or env VA_SYNTH_DIR).
+Videos are cached per SCENARIO_VERSION under %TEMP%/va-synth-v<N> (or env VA_SYNTH_DIR, where a
+video of another version is rendered again).
+
+An ffmpeg without the libx264 encoder (Fedora's ffmpeg-free, for one) cannot render them: ``has_x264()``
+says so before anything is drawn, the tests that need the videos skip with ``X264_MISSING`` as the reason,
+and ``render()`` raises ``MissingEncoder``. The CI has x264, so there that skip fails the run
+(VA_STRICT_SKIPS, tests/strict_skips.py).
 """
 from __future__ import annotations
 
@@ -31,7 +37,7 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 
-SCENARIO_VERSION = 5
+SCENARIO_VERSION = 6
 W, H, FPS = 1280, 720, 30
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -44,7 +50,33 @@ def font(size: int, mono: bool = False) -> ImageFont.ImageFont:
     for f in (MONO_FILES if mono else FONT_FILES):
         if os.path.exists(f):
             return ImageFont.truetype(f, size)
-    return ImageFont.load_default(size=size)
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:   # Pillow before 10.1: load_default() takes no size and gives one small bitmap font
+        return ImageFont.load_default()
+
+
+X264_MISSING = "ffmpeg without the libx264 encoder: the synthetic videos of tests/synth.py are encoded with it"
+
+
+class MissingEncoder(RuntimeError):
+    """The ffmpeg on PATH has no libx264 encoder (``X264_MISSING``)."""
+
+
+@lru_cache(maxsize=None)
+def has_x264(ffmpeg: str | None = None) -> bool:
+    """Whether ``ffmpeg`` (default: the one on PATH) lists the libx264 encoder in ``ffmpeg -encoders``.
+    False without an ffmpeg, or when it cannot be run."""
+    ffmpeg = ffmpeg or shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    try:
+        proc = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-encoders"], capture_output=True, timeout=60,
+                              stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    # each encoder is a line "<flags> <name> <description>", as " V....D libx264  libx264 H.264 / AVC ..."
+    return any(line.split()[1:2] == ["libx264"] for line in proc.stdout.decode("utf-8", "replace").splitlines())
 
 
 def synth_dir() -> Path:
@@ -268,7 +300,7 @@ def sc_typing():
         t = i / FPS
         n, typing = state(t)
         b = typed(n).copy()
-        cx = 88 + int(f.getlength(text[:n])) + 1
+        cx = 88 + int(d.textlength(text[:n], font=f)) + 1    # not f.getlength: Pillow 9.1's bitmap font has none
         if typing or int(t * 1000 / 530) % 2 == 0:
             rect(b, cx, 136, cx + 2, 164, (0, 0, 0))
         blit(b, ptr, 1100, 600)
@@ -657,15 +689,18 @@ def render(name: str, out_dir: str | os.PathLike | None = None, *, crf: int = 28
     ref_npy = out / f"{tag}.ref.npy"
     if not force and mp4.exists() and tj.exists():
         truth = json.loads(tj.read_text(encoding="utf-8"))
-        if ref_npy.exists():
-            truth["reference"] = np.load(ref_npy)
-        return mp4, truth
+        if truth.get("version") == SCENARIO_VERSION:    # VA_SYNTH_DIR also holds what older scenarios left
+            if ref_npy.exists():
+                truth["reference"] = np.load(ref_npy)
+            return mp4, truth
     dur, frame_fn, truth = SCENARIOS[name]()
     ref = truth.pop("reference", None)
     n = int(round(dur * FPS))
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("ffmpeg not found")
+    if not has_x264(ffmpeg):
+        raise MissingEncoder(X264_MISSING)
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
     if vfr:

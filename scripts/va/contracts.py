@@ -6,11 +6,15 @@ Validators return a list of error strings; an empty list means the document is v
 All JSON: UTF-8, ensure_ascii=False, indent=1, allow_nan=False, "\\n" newlines, forward-slash
 absolute paths, times in seconds with 3 decimals (integer ms internally).
 
-No ``from __future__ import annotations`` here: it would hide NotRequired from TypedDict.
+Optional keys: ``typing.NotRequired`` came with Python 3.11, and the skill's minimum is 3.10. A key that
+may be absent is therefore declared in a class of its own with ``total=False``: a base class when the key
+comes first in the JSON (``_OptionalSchema``), a subclass when it comes last (``FrameEntry``,
+``WorkflowOptions``). tests/test_min_python.py pins every key, its position and whether it is required.
 """
 import math
+import os
 import re
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
 
 from . import CURATION_MODES, EFFORT_LEVELS, ROLES_MODES, SCHEMA_IDS, SCHEMA_VERSION, WORKFLOW_DEFAULTS
 from .common import cue_id, frame_filename, frame_id, s_to_ms
@@ -47,20 +51,24 @@ class FrameChange(TypedDict):
     blobs: int
 
 
-class FrameEntry(TypedDict):
+class _FrameEntryRequired(TypedDict):
     id: str                # "F0001" (5 digits above 9,999 frames)
     file: str              # "F0001_000000.jpg"; a revisit reuses its original's file
     start: float           # first detection of the change
     end: float             # next frame's start; the last one ends at the range end
     captured_at: float     # the image instant: start <= captured_at < end (last: <= end)
-    sample: int            # 0-based index on the sampling grid: captured_at = range[0] + sample / sample_fps
+    sample: int            # 0-based index on the sampling grid: captured_at = range[0] + (sample + 0.5) / sample_fps,
+                           # the instant up to which the grid looked for the image (never past range[1])
     kind: str              # FRAME_KINDS
     same_as: str | None    # revisit: id of an earlier frame showing the same screen
     change: FrameChange
     hot_frac: float
     bytes: int
     tokens: int            # image tokens = ceil(w/28) * ceil(h/28)
-    reencoded: NotRequired[bool]
+
+
+class FrameEntry(_FrameEntryRequired, total=False):
+    reencoded: bool        # optional: true on a frame re-encoded by the size safety net
 
 
 class HotSegment(TypedDict):
@@ -164,8 +172,12 @@ class TimelineBatch(TypedDict):
     frames: list[str]      # [first id, last id]
 
 
-class TimelineDoc(TypedDict):
-    schema: NotRequired[str]   # "va.timeline/1" (optional; first key when present)
+class _OptionalSchema(TypedDict, total=False):
+    schema: str            # optional; the first key when present
+
+
+class TimelineDoc(_OptionalSchema):
+    # schema: "va.timeline/1"
     frames: list[TimelineFrame]
     cue_frames: dict[str, list[str]]
     batches: list[TimelineBatch]
@@ -192,8 +204,8 @@ class BatchIndexEntry(TypedDict):
     sheet: str
 
 
-class BatchesDoc(TypedDict):
-    schema: NotRequired[str]   # "va.batches/1"
+class BatchesDoc(_OptionalSchema):
+    # schema: "va.batches/1"
     n_batches: int
     params: dict[str, Any]
     batches: list[BatchIndexEntry]
@@ -237,8 +249,8 @@ class BatchCue(TypedDict):
     cont: bool             # began before the batch's first frame
 
 
-class BatchDoc(TypedDict):
-    schema: NotRequired[str]   # "va.batch/1"
+class BatchDoc(_OptionalSchema):
+    # schema: "va.batch/1"
     video: BatchVideo
     batch: BatchIndexEntry
     prev: BatchNeighbor | None
@@ -266,8 +278,8 @@ class SummaryPaths(TypedDict):
     batches_json: str
 
 
-class SummaryDoc(TypedDict):
-    schema: NotRequired[str]   # "va.summary/1"
+class SummaryDoc(_OptionalSchema):
+    # schema: "va.summary/1"
     title: str
     video_path: str
     vtt_path: str
@@ -298,12 +310,15 @@ class SummaryDoc(TypedDict):
 
 # --- workflow_args v1 (plan, unified contract item 1) ----------------------------------------
 
-class WorkflowOptions(TypedDict):
+class _WorkflowOptionsRequired(TypedDict):
     max_batches: int | None        # None (or 0) = all batches
     max_parallel_videos: int       # default 3; the script clamps to 1..6
     analyst_effort: str            # EFFORT_LEVELS, default "high"
     curator_effort: str            # EFFORT_LEVELS, default "high"
-    curation: NotRequired[str]     # CURATION_MODES; absent = "plan"
+
+
+class WorkflowOptions(_WorkflowOptionsRequired, total=False):
+    curation: str                  # optional: CURATION_MODES; absent = "plan"
 
 
 class WorkflowVideo(TypedDict):
@@ -318,6 +333,8 @@ class WorkflowVideo(TypedDict):
     ledger_exists: bool
     start_prompt_exists: bool
     final_exists: bool
+    todo_batches: list[int]        # the batches this run analyses, increasing (resume: those without a report)
+    earlier_partial: list[int]     # batches an earlier run saw only in part (their report: "Coverage: partial")
 
 
 class WorkflowArgs(TypedDict):
@@ -408,9 +425,16 @@ def _int(x: Any) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def is_abs_posix(p: Any) -> bool:
-    """True for an absolute path written with forward slashes ("C:/..." or "//server/...")."""
-    return isinstance(p, str) and "\\" not in p and bool(_ABS_POSIX_RE.match(p))
+def is_abs_posix(p: Any, windows: bool | None = None) -> bool:
+    """True for an absolute path written with forward slashes: "C:/..." or "//server/..." on every
+    system and, outside Windows, also a path that starts with a single "/" ("/home/...", "/Users/...").
+    ``windows`` chooses the rule; None is the system this runs on. On Windows the single slash stays
+    refused: "/c/Users/..." is the Git Bash spelling of a folder, not a path Windows programs take."""
+    if not isinstance(p, str) or "\\" in p:
+        return False
+    if windows is None:
+        windows = os.name == "nt"
+    return bool(_ABS_POSIX_RE.match(p)) or (not windows and p.startswith("/") and not p.startswith("//"))
 
 
 def _missing(obj: dict, keys, where: str) -> list[str]:
@@ -543,8 +567,9 @@ def check_frames(doc: Any) -> list[str]:
             else:
                 if n_samples is not None and sample >= n_samples:
                     errors.append(f"{where}: sample {sample} >= n_samples {n_samples}")
-                if rng_ok and fps_ok and abs(cm - s_to_ms(rng[0] + sample / fps)) > 1:
-                    errors.append(f"{where}: captured_at {c} != range start + sample/sample_fps = {rng[0] + sample / fps:.3f}")
+                stamp = min(rng[1], rng[0] + (sample + 0.5) / fps) if rng_ok and fps_ok else None
+                if stamp is not None and abs(cm - s_to_ms(stamp)) > 1:
+                    errors.append(f"{where}: captured_at {c} != range start + (sample + 0.5)/sample_fps = {stamp:.3f}")
         same_as, file = f.get("same_as"), f.get("file")
         if same_as is None:
             unique += 1
@@ -700,7 +725,9 @@ _LEGACY_KEYS = {"cache_dir": "batches_dir", "batch_frames": "batch_images"}
 def check_workflow_args(args: Any) -> list[str]:
     """Validate workflow_args v1 exactly as the Workflow script consumes it: required keys and
     no unknown ones, schema_version 1, forward-slash absolute paths, out_dir inside run_dir,
-    batch_images positive ints, start_batch in 1..len+1, valid modes and efforts."""
+    batch_images positive ints, start_batch in 1..len+1, todo_batches and earlier_partial increasing
+    batches of the video with none in common (start_batch the first of todo_batches), valid modes and
+    efforts."""
     if not isinstance(args, dict):
         return ["workflow_args: expected an object"]
     errors = _missing(args, _required(WorkflowArgs), "workflow_args")
@@ -797,4 +824,21 @@ def check_workflow_args(args: Any) -> list[str]:
         for key in ("ledger_exists", "start_prompt_exists", "final_exists"):
             if key in v and not isinstance(v[key], bool):
                 errors.append(f"{where}: {key} must be a boolean")
+        lists: dict[str, list[int]] = {}
+        for key in ("todo_batches", "earlier_partial"):
+            ns = v.get(key)
+            if key not in v:
+                continue
+            if not (isinstance(ns, list) and all(_int(n) and n >= 1 for n in ns)
+                    and all(a < b for a, b in zip(ns, ns[1:]))):
+                errors.append(f"{where}: {key} must be a list of increasing ints >= 1")
+            elif images_ok and ns and ns[-1] > len(images):
+                errors.append(f"{where}: {key} has batch {ns[-1]} > number of batches ({len(images)})")
+            else:
+                lists[key] = ns
+        if set(lists.get("todo_batches", [])) & set(lists.get("earlier_partial", [])):
+            errors.append(f"{where}: todo_batches and earlier_partial have batches in common")
+        todo = lists.get("todo_batches")
+        if todo and _int(start) and start != todo[0]:
+            errors.append(f"{where}: start_batch {start} is not the first of todo_batches ({todo[0]})")
     return errors

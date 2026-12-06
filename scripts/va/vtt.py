@@ -8,14 +8,16 @@ Entry points
 - ``run_cues_stage(vtt_path, params, out_dir, duration_s) -> dict``: reads the .vtt, writes
   ``out_dir/cues.json`` and returns the document. ``stage.json`` belongs to the cache module.
 
-Pipeline (spec section 4, in this order): read (utf-8-sig, cp1252 fallback, newlines, NFC) ->
-blocks (NOTE/STYLE/REGION skipped, cue ids, a second timing line splits a block) -> payload
-(``<v Name>`` voices and ``SPEAKER_xx:`` / ``FALANTE_?:`` prefixes, tags stripped, entities
-decoded, invisible characters removed) -> times (end < start, offset, clip to [0, duration]) ->
-stable sort -> merges (same speaker only: identical text, rolling growth, 2-line scroll) ->
-minimum duration (after the merges, so a run of 20 ms stutter cues keeps its real end) ->
-repairs (long cues split, too-fast cues extended; both ``approx: true``) -> ids, speaker tags,
-language, style, stats.
+Pipeline (spec section 4, in this order): read (UTF-16 when the file says so, else utf-8-sig with
+cp1252 for the lines that are not valid UTF-8; newlines, NFC) -> blocks (split at empty lines,
+and at a whitespace-only line when a new block follows; NOTE/STYLE/REGION skipped, cue ids, a
+second timing line splits a block) -> payload (``<v Name>`` voices and ``SPEAKER_xx:`` /
+``[SPEAKER_xx]:`` / ``FALANTE_?:`` prefixes, tags stripped, entities decoded, invisible characters
+removed) -> times (end < start, offset, clip to [0, duration]) -> stable sort -> merges (only
+with the cue right before, of the same speaker: identical text; without a speaker, also rolling
+growth and 2-line scroll) -> minimum duration (after the merges, so a run of 20 ms stutter cues
+keeps its real end) -> repairs (long cues split, too-fast cues extended; both ``approx: true``)
+-> ids, speaker tags, language, style, stats.
 
 Times are integer milliseconds internally; cues.json stores seconds with 3 decimals. The output
 is deterministic: the same bytes and params always give byte-identical cues.json.
@@ -53,7 +55,8 @@ __all__ = [
 _TIME = r"(?:\d+:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?"
 _TIMING_RE = re.compile(rf"^\s*({_TIME})\s*-->\s*({_TIME})(.*)$")
 _VOICE_RE = re.compile(r"<v(?:\.[\w.-]+)?\s+([^>]+)>")
-_PREFIX_RE = re.compile(r"^\s*((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\s*:\s*")
+# "SPEAKER_00: text", or "[SPEAKER_00]: text" as the WhisperX command line writes it (3.8.6)
+_PREFIX_RE = re.compile(r"^\s*(?:\[((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?))\]|((?:SPEAKER|FALANTE)_(?:\d{1,3}|\?)))\s*:\s*")
 _TAG_RE = re.compile(r"<[^>]+>")
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 _UTT_RE = re.compile(r"/(\d+)-\d+\s*$")
@@ -75,6 +78,8 @@ _FLOAT_KEYS = ("offset_s", "min_duration_s", "end_before_start_s", "merge_gap_s"
                "warn_coverage_below")
 _BOOL_KEYS = ("merge_identical", "merge_rolling", "merge_scroll")
 _WARN_EXAMPLES = 3
+_AUDIO_TAIL_MS = 1000    # probe.AUDIO_TAIL_MIN_S: an audio tail shorter than this does not stretch the timeline
+_UTF16_HEADERS = ("WEBVTT".encode("utf-16-le"), "WEBVTT".encode("utf-16-be"))   # a UTF-16 file without a BOM
 
 
 # --- parameters ------------------------------------------------------------------------------
@@ -239,26 +244,71 @@ class _Warnings:
 # --- read and blocks ---------------------------------------------------------------------------
 
 def _decode(data: bytes, fallback: str, w: _Warnings) -> str:
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = data.decode(fallback, errors="replace")
-        if text.startswith("ï»¿"):      # a UTF-8 BOM seen through cp1252
-            text = text[3:]
-        w.flag(f"subtitles: not valid UTF-8; read as {fallback}")
+    """UTF-16 when the file says so: its byte order mark (what Windows PowerShell's ``>`` and
+    Notepad's "Unicode" write) or, without one, "WEBVTT" in UTF-16 at the start. Else UTF-8, and
+    ``fallback`` only for the lines that are not valid UTF-8 (``_decode_lines``)."""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = data.decode("utf-16", errors="replace")
+    elif data.startswith(_UTF16_HEADERS):
+        text = data.decode("utf-16-le" if data[1:2] == b"\x00" else "utf-16-be", errors="replace")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = _decode_lines(data, fallback, w)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     return unicodedata.normalize("NFC", text)
 
 
+def _decode_lines(data: bytes, fallback: str, w: _Warnings) -> str:
+    """Bytes that are not valid UTF-8 as a whole, decoded line by line: UTF-8 where the line is
+    valid, ``fallback`` where it is not, so one stray byte does not spoil the accents of the
+    other lines. The warning counts the lines read with the fallback."""
+    if data.startswith(codecs.BOM_UTF8):
+        data = data[len(codecs.BOM_UTF8):]
+    lines: list[str] = []
+    bad: list[int] = []
+    for n, raw in enumerate(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n"), 1):
+        try:
+            lines.append(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            lines.append(raw.decode(fallback, errors="replace"))
+            bad.append(n)
+    shown = ", ".join(str(n) for n in bad[:_WARN_EXAMPLES])
+    w.flag(f"subtitles: {len(bad)} line(s) not valid UTF-8; read as {fallback} (e.g. line {shown})")
+    return "\n".join(lines)
+
+
+def _starts_block(lines: list[str], i: int) -> bool:
+    """Whether a block starts at ``lines[i]`` for sure: a timing line, a cue id (the line right
+    before a timing line), or NOTE, STYLE or REGION."""
+    line = lines[i]
+    if _TIMING_RE.match(line) or _META_BLOCK_RE.match(line.strip()):
+        return True
+    return i + 1 < len(lines) and bool(_TIMING_RE.match(lines[i + 1]))
+
+
 def _split_blocks(text: str) -> list[list[str]]:
+    """Blocks end at an empty line. A line with only spaces or tabs is not empty in WebVTT: inside
+    a cue it is part of the text (and adds nothing to it). It ends the block only when a new block
+    follows (``_starts_block``) or the file ends, for the files that separate their cues with
+    such lines."""
+    lines = text.split("\n")
     blocks: list[list[str]] = []
     cur: list[str] = []
-    for line in text.split("\n"):
-        if line.strip():
-            cur.append(line)
-        elif cur:
+    i, n = 0, len(lines)
+    while i < n:
+        if lines[i].strip():
+            cur.append(lines[i])
+            i += 1
+            continue
+        j = i
+        while j < n and not lines[j].strip():      # the run of empty and whitespace-only lines
+            j += 1
+        if cur and (j == n or "" in lines[i:j] or _starts_block(lines, j)):
             blocks.append(cur)
             cur = []
+        i = j
     if cur:
         blocks.append(cur)
     return blocks
@@ -315,8 +365,8 @@ def _clean_lines(text: str) -> list[str]:
 
 def _segments(payload: list[str]) -> list[tuple[str | None, str | None, list[str]]]:
     """Split a payload into (speaker, kind, cleaned lines) parts: one per ``<v Name>`` voice,
-    or one per line starting with a ``SPEAKER_xx:`` / ``FALANTE_?:`` prefix. Text before the
-    first voice or prefix is a part without speaker."""
+    or one per line starting with a ``SPEAKER_xx:`` / ``FALANTE_?:`` prefix, with or without
+    brackets around the name. Text before the first voice or prefix is a part without speaker."""
     joined = "\n".join(payload)
     voices = list(_VOICE_RE.finditer(joined))
     parts: list[tuple[str | None, str | None, list[str]]] = []
@@ -339,7 +389,7 @@ def _segments(payload: list[str]) -> list[tuple[str | None, str | None, list[str
         if m:
             if started:
                 parts.append((spk, kind, lines))
-            spk, kind, lines, started = m.group(1), "prefix", [], True
+            spk, kind, lines, started = m.group(1) or m.group(2), "prefix", [], True
             rest = _clean_line(bare[m.end():])
         else:
             started = True
@@ -361,6 +411,10 @@ def _merge_kind(p: _Cue, c: _Cue, params: dict) -> str | None:
     tp, tc = _tokens(p.text), _tokens(c.text)
     if params["merge_identical"] and (tp == tc if (tp or tc) else p.text == c.text):
         return "dupe"
+    if c.spk is not None:
+        # growth and scroll are how rolling captions repeat themselves, and those carry no speaker;
+        # in a transcript with speakers, a sentence that starts like the one before is another sentence
+        return None
     if params["merge_rolling"] and tp and len(tc) > len(tp) and tc[:len(tp)] == tp:
         return "rolling"
     if params["merge_scroll"] and len(p.lines) >= 2 and c.lines:
@@ -371,15 +425,14 @@ def _merge_kind(p: _Cue, c: _Cue, params: dict) -> str | None:
 
 
 def _merge(cues: list[_Cue], params: dict, stats: dict) -> list[_Cue]:
-    """Same speaker only, gap <= merge_gap_s or overlapping. Compares each cue with the most
-    recent kept cue of the same speaker (another speaker's interjection may sit between)."""
+    """Each cue is compared only with the cue right before it, and only when both have the same
+    speaker (or none) and the gap is <= merge_gap_s (or they overlap). With another speaker's cue
+    in between nothing merges: the repeated "yes" after a question is an answer, not a stutter."""
     gap_ms = s_to_ms(params["merge_gap_s"])
     out: list[_Cue] = []
-    last_by_spk: dict[str | None, int] = {}
     for c in cues:
-        j = last_by_spk.get(c.spk)
-        if j is not None:
-            p = out[j]
+        p = out[-1] if out else None
+        if p is not None and p.spk == c.spk:
             kind = _merge_kind(p, c, params) if c.start - p.end <= gap_ms else None
             if kind is not None:
                 if kind == "dupe":
@@ -398,7 +451,6 @@ def _merge(cues: list[_Cue], params: dict, stats: dict) -> list[_Cue]:
                     p.utt = c.utt
                 continue
         out.append(c)
-        last_by_spk[c.spk] = len(out) - 1
     return out
 
 
@@ -586,6 +638,8 @@ def parse_vtt_bytes(data: bytes, params: dict | None = None, *, duration_s: floa
             if dur_ms is not None:
                 if s >= dur_ms:
                     w.count("past_end", f"#{src} {fmt_hms(s / 1000)}")
+                    if s >= dur_ms + _AUDIO_TAIL_MS:
+                        w.count("past_end_far")
                     continue
                 e = min(e, dur_ms)
             cues.append(_Cue(s, e, spk, kind, lines, [src], utt, (src, v, 0)))
@@ -670,8 +724,11 @@ def _render_warnings(w: _Warnings, cues: list[_Cue], dur_ms: int | None, p: dict
         out.append(f"subtitles: {n['before_start']} cue(s) before the start of the video dropped "
                    f"(offset {p['offset_s']:g} s)")
     if n.get("past_end") and dur_ms is not None:
+        # an offset is the likely cause only for a cue well past the end: one that starts within the second
+        # after it is the last speech of an audio track a little longer than the video
+        hint = "; you may need --vtt-offset" if n.get("past_end_far") else ""
         out.append(f"subtitles: {n['past_end']} cue(s) start after the end of the video ({fmt_hms(dur_ms / 1000)}) "
-                   f"and were dropped; you may need --vtt-offset{w.ex('past_end')}")
+                   f"and were dropped{hint}{w.ex('past_end')}")
     if not cues:
         out.append("subtitles: no cues in the subtitles")
     elif dur_ms:

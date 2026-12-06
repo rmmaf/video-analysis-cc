@@ -79,7 +79,8 @@ def make_shots(*, video: Any, video_dir: str | Path, video_key: str, info: Any, 
     cached = doc is not None
     if doc is None:
         from .ffmpeg_io import CREATE_NO_WINDOW, seek_jpeg_cmd
-        duration = float(cache.info_get(info, "duration_s", "duration", default=0.0) or 0.0)
+        # the video track's own duration: the timeline may go on after it with audio alone
+        duration = float(cache.info_get(info, "video_duration_s", "duration_s", "duration", default=0.0) or 0.0)
         size = shot_size(cache.info_get(info, "width", default=1920), cache.info_get(info, "height", default=1080),
                          int(p["max_edge"]))
         stream = int(cache.info_get(info, "stream_index", default=0) or 0)

@@ -1,4 +1,6 @@
 """va.batching: deterministic greedy batch planner and token estimates (spec section 5)."""
+import random
+
 import pytest
 
 from va import BATCH_DEFAULTS
@@ -15,6 +17,12 @@ def plan(frames, cues=(), **overrides):
     cues = list(cues)
     frame_cues, _ = align([(s, e) for s, e, _ in frames], [(s, e) for s, e, _ in cues])
     return plan_batches(frames, cues, frame_cues, effective_batch_params(overrides))
+
+
+def chars(frames, cues, **overrides):
+    """Distinct cue characters of each planned batch: what render.py compares with max_text_chars."""
+    frame_cues, _ = align([(s, e) for s, e, _ in frames], [(s, e) for s, e, _ in cues])
+    return [sum(cues[j][2] for j in batch_cues(i0, i1, frame_cues)) for i0, i1 in plan(frames, cues, **overrides)]
 
 
 def test_exact_multiples_and_empty():
@@ -37,6 +45,35 @@ def test_text_budget_limits_the_batch():
     frames = frames_n(10)
     cues = [(i * 5_000 + 100, i * 5_000 + 4_900, 3_000) for i in range(10)]  # one 3,000-char cue per frame
     assert plan(frames, cues) == [(0, 2), (2, 4), (4, 6), (6, 10)]  # tail of 2 merged (spec: frames only)
+
+
+def test_tail_rule_can_take_the_last_batch_to_twice_the_text_budget():
+    """The tail rule counts frames only (spec, step 4): it does not look at the text budget again. The last
+    batch it leaves holds at most the text of the two batches it came from, so up to twice the budget."""
+    # merged: 4 frames with 4,000 chars each -> [0, 2) and [2, 4), both at the budget; the tail of 2 joins
+    frames = frames_n(4)
+    cues = [(i * 5_000 + 100, i * 5_000 + 4_900, 4_000) for i in range(4)]
+    assert plan(frames, cues) == [(0, 4)] and chars(frames, cues) == [16_000]
+    # split: 26 frames, 8,000 chars in frame 13 and 8,000 in frame 20 -> [0, 20) and a tail of 6; 26 > 25, so
+    # 13 + 13: the first half is part of the batch that was within the budget, the second half gets all the text
+    frames = frames_n(26)
+    cues = [(13 * 5_000 + 100, 13 * 5_000 + 4_900, 8_000), (20 * 5_000 + 100, 20 * 5_000 + 4_900, 8_000)]
+    assert plan(frames, cues, soft_cuts=False) == [(0, 13), (13, 26)]
+    assert chars(frames, cues, soft_cuts=False) == [0, 16_000] == chars(frames, cues)   # with soft cuts too
+
+
+def test_text_budget_holds_in_every_batch_but_the_last():
+    """Random plans in which no frame exceeds the budget alone: every batch before the last stays within it,
+    and the last one, which the tail rule may have merged or split again by frames, within twice the budget."""
+    rng = random.Random(16)
+    over = 0
+    for _ in range(300):
+        frames = frames_n(rng.randint(1, 60), dur_ms=rng.choice([2_000, 5_000, 30_000]))
+        cues = [(s + 100, e - 100, rng.choice([0, 0, 200, 1_000, 2_500, 4_000, 8_000])) for s, e, _ in frames]
+        *before, last = chars(frames, cues, max_frames=rng.choice([5, 10, 20]))
+        assert all(c <= 8_000 for c in before) and last <= 16_000
+        over += last > 8_000
+    assert over >= 10       # and in many of these plans the last batch does exceed it
 
 
 def test_a_cue_spanning_frames_counts_once():
