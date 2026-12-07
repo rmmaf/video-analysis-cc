@@ -25,20 +25,11 @@ tool
   on screen.
 
 Reports are written in the language of the objective (`--language` overrides it; `en` when in doubt).
-**2.0** is English-only: the Portuguese names of 1.x are gone, a run made by 1.x cannot be resumed (start a
-new analysis: the cache is reused), and after updating the setup must run again.
 
 ## How it works
 
-1. **Deterministic layer** (`scripts/`, Python). `prepare.py` first transcribes a video without subtitles
-   (`scripts/transcribe.py`, WhisperX in its own environment, in checkpointed blocks of about 10 minutes)
-   and, with DeepFace, maps the webcams over time (`scripts/webcam_mask.py`). It then decodes the video
-   once at 2 samples per second, compares each sample in grayscale with the last frame kept, and keeps
-   only what changed, as JPEGs of 1568 px on the longer side. Finally it aligns the subtitle cues to the
-   frames and writes the batches: a timeline, a contact sheet and the transcript.
-2. **Agentic layer** (`workflow/`, `agents/`). A Claude Code Workflow runs each video's batches in series,
-   up to 3 videos in parallel. The curator plans in a ledger, the analyst opens every image of a batch and
-   writes its report, and the curator writes the video's report and the synthesis.
+Python keeps only the frames that changed and aligns the subtitles to them; a Claude Code Workflow then has
+an Opus curator and Sonnet analysts read them, in batches of up to 20 frames.
 
 ```mermaid
 flowchart TD
@@ -57,13 +48,40 @@ flowchart TD
     I --> J["Opus curator<br/>combined final.md, with 2+ videos"]
 ```
 
+<details>
+<summary><b>The two layers, step by step</b></summary>
+
+1. **Deterministic layer** (`scripts/`, Python). `prepare.py` first transcribes a video without subtitles
+   (`scripts/transcribe.py`, WhisperX in its own environment, in checkpointed blocks of about 10 minutes)
+   and, with DeepFace, maps the webcams over time (`scripts/webcam_mask.py`). It then decodes the video
+   once at 2 samples per second, compares each sample in grayscale with the last frame kept, and keeps
+   only what changed, as JPEGs of 1568 px on the longer side. Finally it aligns the subtitle cues to the
+   frames and writes the batches: a timeline, a contact sheet and the transcript.
+2. **Agentic layer** (`workflow/`, `agents/`). A Claude Code Workflow runs each video's batches in series,
+   up to 3 videos in parallel. The curator plans in a ledger, the analyst opens every image of a batch and
+   writes its report, and the curator writes the video's report and the synthesis.
+
+</details>
+
+<details>
+<summary><b>What a video costs in agents, and what each agent reads</b></summary>
+
 The main agent never opens frames or batch reports, only the JSON from `prepare.py` and the final
 summaries; only unique frames reach the analyst; the curator reads the transcript once, into the ledger.
 A video costs one agent per batch plus two (plan and report), and two or more videos one more for the
 combined report; `--curation batches` roughly doubles that. Above 80 agents the skill asks; above 800 it
 refuses.
 
+</details>
+
 ## Requirements
+
+Python 3.10+, ffmpeg and ffprobe 5.1+, numpy and Pillow, and Claude Code with the Workflow tool. The setup
+makes the WhisperX environment that transcribes a video without subtitles; a Hugging Face token (speakers)
+and DeepFace (webcams) are optional.
+
+<details>
+<summary><b>Versions, sizes and install commands</b></summary>
 
 | item | version | notes |
 |---|---|---|
@@ -79,6 +97,8 @@ refuses.
 Install commands for each system (winget, Homebrew, apt, dnf, pacman), with the caveats of Ubuntu 22.04
 and Fedora: [`setup.md`](setup.md#step-1--tools-python-and-ffmpeg), step 1. `check_environment.py` checks
 the versions.
+
+</details>
 
 ## Installation
 
@@ -98,18 +118,38 @@ Then, in Claude Code:
 /video-analysis setup
 ```
 
+Reopen Claude Code afterwards, so it loads the agents and the workflow, and start with `--max-batches 1`:
+it shows that the run does not ask for permission at every frame.
+
+<details>
+<summary><b>What the setup asks, and what it writes</b></summary>
+
 - It goes one item at a time (dependencies, central folder, agents and workflow, permission rules,
   transcription, and optionally the Hugging Face token and DeepFace) and changes nothing without your
   confirmation. The token you save yourself, in your own terminal.
 - What it writes outside the central folder, and how to undo each item:
   [`setup.md`](setup.md#what-the-setup-writes-and-the-one-secret).
-- Then reopen Claude Code, so it loads the agents and the workflow, and start with `--max-batches 1`: it
-  shows that the run does not ask for permission at every frame.
 
-**To update:** `git -C ~/.claude/skills/video-analysis pull` (on Windows,
-`git -C "$env:USERPROFILE\.claude\skills\video-analysis" pull`), then run the setup again, which copies
-the agents and the workflow again when they changed. From 1.x to 2.0 this is required: the workflow saved
-by 1.x refuses the arguments of 2.0.
+</details>
+
+<details>
+<summary><b>Updating, and moving from 1.x to 2.0</b></summary>
+
+```bash
+git -C ~/.claude/skills/video-analysis pull
+```
+
+```powershell
+git -C "$env:USERPROFILE\.claude\skills\video-analysis" pull
+```
+
+Then run `/video-analysis setup` again: it copies the agents and the workflow again when they changed.
+
+**From 1.x to 2.0** the setup is required: the workflow saved by 1.x refuses the arguments of 2.0. Version
+2.0 is English-only: the Portuguese names of 1.x are gone, and a run made by 1.x cannot be resumed (start a
+new analysis: the cache is reused).
+
+</details>
 
 ## Usage
 
@@ -121,6 +161,10 @@ by 1.x refuses the arguments of 2.0.
 ```
 
 - **Paths in quotes**, so folders and names with spaces are recognized.
+
+<details>
+<summary><b>Subtitles, video formats, the flow of a run, resume, languages</b></summary>
+
 - **Subtitles:** `meeting.mp4` uses `meeting.vtt` from the same folder. Without it, the skill asks how many
   people speak and transcribes the video. Say it in the call ("3 people speak", `--num-speakers 3`) and
   nobody is asked; answer "Not sure" and an agent counts the people in 12 screenshots.
@@ -134,7 +178,15 @@ by 1.x refuses the arguments of 2.0.
 - **Any language:** the objective, and the conversation, can be in any language; the skill answers in it.
   The options and the keywords are always the English ones.
 
+</details>
+
 ### Options
+
+The ones used most: `--max-batches N` tests an objective on the first batches, `--range hh:mm:ss-hh:mm:ss`
+analyses one segment, and `--num-speakers N` skips the question asked before a transcription.
+
+<details>
+<summary><b>All 16 options</b></summary>
 
 | option | default | effect |
 |---|---|---|
@@ -155,9 +207,17 @@ by 1.x refuses the arguments of 2.0.
 | `--ignore-timeline FILE.json` | — | regions left out only during spans (`scripts/webcam_mask.py --timeline`); replaces the video's automatic timeline, even without spans |
 | `--webcam-timeline auto\|on\|off` | `auto` | with DeepFace: `auto` runs the full scan only if a probe finds a face (about 24 min per hour of 1080p, once per video); `on` always; `off` never |
 
+</details>
+
 When to change each one and what it costs: [`reference/parameters.md`](reference/parameters.md).
 
 ### Outputs
+
+Everything goes to `~/video-analysis` on all three systems. Each run gets a folder in `runs/`, with one
+`final.md` per video and a combined one for two or more videos.
+
+<details>
+<summary><b>The central folder, and what makes a video be extracted again</b></summary>
 
 ```text
 ~/video-analysis/
@@ -170,29 +230,42 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
 └── logs/
 ```
 
-- `~/video-analysis` is the central folder on all three systems; `VIDEO_ANALYSIS_HOME` moves it, and
-  `check_environment.py --paths` prints where it is.
+- `VIDEO_ANALYSIS_HOME` moves the central folder, and `check_environment.py --paths` prints where it is.
 - The agents only read the cache and only write to `runs/`.
 - Moving, renaming or editing a video extracts it again (and transcribes it again if its `.vtt` stays
   behind). Changing the objective does not.
 - A generated `.vtt` goes next to the video, with a copy in the run (`v1/subtitles.vtt`), and never over a
   file of yours.
 
+</details>
+
 ## Data and privacy
 
-- **Local.** Videos, frames and audio stay on the machine; the transcription runs there. The setup
-  downloads WhisperX, PyTorch and the models (PyPI, the PyTorch index, Hugging Face), and with DeepFace the
-  YuNet weights, checked by SHA-256. A language other than Portuguese downloads its alignment model at
-  first use.
+- **Local.** Videos, frames and audio stay on the machine; the transcription runs there.
 - **One optional secret:** the Hugging Face token. You save it in your own terminal (`hf auth login`);
   Claude never sees it.
+
+<details>
+<summary><b>What is downloaded, sensitive values, generated subtitles</b></summary>
+
+- **Downloads.** The setup downloads WhisperX, PyTorch and the models (PyPI, the PyTorch index, Hugging
+  Face), and with DeepFace the YuNet weights, checked by SHA-256. A language other than Portuguese
+  downloads its alignment model at first use.
 - **Sensitive values** on screen or in the speech (passwords, tokens, keys, connection strings, national ID
   numbers (such as Brazil's CPF), phone numbers, personal e-mails) are not copied by the agents: they
   record only that one appeared, in which frame and when.
 - **Generated subtitles** say so in a `NOTE` at the top. The skill writes one only where there was none,
   and replaces it only while nobody has edited it.
 
+</details>
+
 ## Known limitations
+
+Whole analyses ran only on Windows 11 (x64); the CI runs the tests on Windows, macOS and Linux. Intel Macs
+cannot transcribe locally, and long videos are slow and costly.
+
+<details>
+<summary><b>All known limitations</b></summary>
 
 - **Where it was tried:** whole analyses with the agents, the setup, the transcription and the webcam
   timeline ran only on Windows 11 (x64), with real videos. The CI runs the tests on Windows, macOS (Apple
@@ -214,12 +287,20 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
 - **A `.vtt` under another name** (a Teams transcript under the meeting's title) is not used on its own:
   the skill asks.
 
+</details>
+
 ## Troubleshooting
 
 `prepare.py`'s exit codes and the fix for each symptom, per system:
 [`reference/troubleshooting.md`](reference/troubleshooting.md).
 
 ## Documentation
+
+Setup and every command of each system: [`setup.md`](setup.md). What each parameter does:
+[`reference/parameters.md`](reference/parameters.md). Tests and CI: [`docs/development.md`](docs/development.md).
+
+<details>
+<summary><b>All documentation files</b></summary>
 
 | file | contents |
 |---|---|
@@ -239,3 +320,5 @@ When to change each one and what it costs: [`reference/parameters.md`](reference
 
 `docs/plan.md` and `docs/design-*.md` are the design record: they keep the paths and commands of their
 time, written for Windows.
+
+</details>
