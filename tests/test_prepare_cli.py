@@ -38,8 +38,10 @@ ENVELOPE_KEYS = ["ok", "mode", "version", "home", "run_id", "run_dir", "json_pat
 
 FAKE_SRC = r'''
 """Fake stage functions for the prepare.py tests (driven by a JSON spec inside the fake video)."""
+import contextlib
 import json
 import os
+import time
 from pathlib import Path
 
 JPEG = b"\xff\xd8\xff\xe0fake-jpeg\xff\xd9"
@@ -53,10 +55,41 @@ def _spec(path):
         return {}
 
 
+@contextlib.contextmanager
+def _call_log_turn(target):
+    """The pool workers of a --jobs 2 run append to the call log at the same time. On macOS and Linux each append
+    lands at the end of the file (O_APPEND). On Windows the C runtime moves to the end, then writes: two workers
+    could write at the same place, and a line was lost. There they take turns, with a lock on the first byte of
+    <log>.lock (released by Windows if a worker dies holding it)."""
+    if os.name != "nt":
+        yield
+        return
+    import msvcrt
+    fd = os.open(target + ".lock", os.O_RDWR | os.O_CREAT)
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)          # a lock starts where the file position is
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.001)
+        try:
+            yield
+        finally:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+
+
 def _log(stage, out_dir):
     target = os.environ.get("VA_FAKE_CALLS")
     if target:
-        with open(target, "a", encoding="utf-8") as fh:
+        with _call_log_turn(target), open(target, "a", encoding="utf-8") as fh:
             fh.write(f"{stage} {Path(out_dir).parent.name} {Path(out_dir).name}\n")
 
 
@@ -2090,6 +2123,48 @@ def test_jobs_2_spawn_pool_subprocess(sb, skill_dir):
     assert "2 in parallel" in err
     assert sorted(calls(sb)) == sorted(["cues", "frames", "batches"] * 3)
     assert not list((skill_dir / "scripts").rglob("__pycache__"))
+
+
+# A pool worker that loads the fake stages and writes the call log: it says it is ready, waits for the go, then
+# appends its lines (argv: shim, folder of the ready and go files, worker number, number of lines).
+CALL_LOG_WORKER = """
+import importlib.util, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("va_stages_shim", sys.argv[1])
+shim = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shim)
+flags, k, n = Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+(flags / f"ready-{k}").write_text("", encoding="utf-8")
+while not (flags / "go").exists():
+    time.sleep(0.001)
+for i in range(n):
+    shim._log("stage", f"cache/worker{k}/line{i}")
+"""
+
+
+def test_the_call_log_keeps_every_line_of_parallel_workers(tmp_path):
+    """The workers of a --jobs 2 run write the fake stages' call log at the same time. On Windows an append is two
+    steps (the C runtime moves to the end of the file, then writes), so two workers could write at the same place
+    and one line was lost: test_jobs_2_spawn_pool_subprocess once counted 2 cues stages of 3 (main, Windows).
+    Four processes append 400 lines each, all started together: every line is there, whole."""
+    shim, flags, log = tmp_path / "shim_stages.py", tmp_path / "flags", tmp_path / "calls.txt"
+    shim.write_text(FAKE_SRC, encoding="utf-8")
+    flags.mkdir()
+    env = {**os.environ, "VA_FAKE_CALLS": str(log)}
+    workers = [subprocess.Popen([sys.executable, "-B", "-c", CALL_LOG_WORKER, str(shim), str(flags), str(k), "400"],
+                                env=env) for k in range(4)]
+    try:
+        assert wait_for(lambda: len(list(flags.glob("ready-*"))) == 4 or any(w.poll() is not None for w in workers),
+                        120), "the workers did not start in 2 min"
+        (flags / "go").write_text("", encoding="utf-8")
+        assert [w.wait(timeout=120) for w in workers] == [0] * 4
+    finally:
+        for w in workers:
+            if w.poll() is None:
+                w.kill()
+                w.wait(timeout=60)
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1600 and sorted(lines) == sorted(f"stage worker{k} line{i}" for k in range(4) for i in range(400))
 
 
 # --- real processes: stopped from outside --------------------------------------------------------------------------
