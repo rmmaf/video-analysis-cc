@@ -858,22 +858,16 @@ def test_install_proof_that_crashes(machine, monkeypatch, apple, build, hint):
      "was stopped from outside (SIGTERM): [10:00:00] loading large-v3-turbo"),
     (0xC0000005, "[10:00:00] loading\nWindows fatal exception: access violation\n\nThread 0x1:\n",
      "crashed (0xC0000005, access violation): [10:00:00] loading"),
-], ids=["no-output", "dump", "sigterm", "windows-crash"])
+    *([(-int(signal.SIGKILL), "loading pyannote\n",          # POSIX's: the system's, short of memory
+        "was killed (SIGKILL: by the system, short of memory, or from outside): loading pyannote")]
+      if hasattr(signal, "SIGKILL") else []),
+], ids=["no-output", "dump", "sigterm", "windows-crash", *(["sigkill"] if hasattr(signal, "SIGKILL") else [])])
 def test_install_proof_that_ends_otherwise(machine, monkeypatch, code, output, expected):
     monkeypatch.setattr(E, "apple_silicon", lambda: False)
     monkeypatch.setattr(E, "platform_supported", lambda: (True, ""))
     with pytest.raises(E.SetupError) as exc:
         E.install_transcription(runner=proof_ending(machine, code, output), uv=["uv"], backend="cpu")
     assert str(exc.value) == f"the proof of the environment {expected}"
-
-
-@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="SIGKILL is POSIX's")
-def test_install_proof_killed_for_lack_of_memory(machine, monkeypatch):
-    with pytest.raises(E.SetupError) as exc:
-        E.install_transcription(runner=proof_ending(machine, -int(signal.SIGKILL), "loading pyannote\n"), uv=["uv"],
-                                backend="cpu")
-    assert str(exc.value) == ("the proof of the environment was killed (SIGKILL: by the system, short of memory, or "
-                              "from outside): loading pyannote")
 
 
 def test_install_proof_failure(machine):
