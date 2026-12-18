@@ -49,7 +49,7 @@ from typing import Any
 
 from . import (CRASH_WARNING, GPU_LABELS, GPU_PART_LABELS, TRANSCRIBE_DEFAULTS, TRANSCRIBE_DEVICE_ENV,
                TRANSCRIBE_VERSION, WHISPER_ALIASES, WHISPER_MLX_MODELS, WHISPER_MODELS, cache, common)
-from .common import (as_posix, atomic_create_bytes, atomic_write_bytes, before_crash_dump, crash_name, ended_by,
+from .common import (as_posix, atomic_create_bytes, atomic_write_bytes, before_crash_dump, crash_of, ended_by,
                      nfc_casefold, read_json, write_json)
 
 __all__ = [
@@ -341,8 +341,8 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
         out.update(state="cached", device=ran)
     elif done:
         out.update(state="pending", phase="diar")
-        if done.get("mps_refused"):           # the speakers of this video run on the CPU (transcribe.py's rule)
-            out["device"] = "cpu"
+        if done.get("mps_refused") and MAC:   # the speakers of this video run on the CPU, not on MPS (transcribe.py's
+            out["device"] = "cpu"             # rule: a machine without MPS keeps its device)
     else:
         out.update(state="pending", phase="asr")
     if vtt is None and candidates and given is None and out["state"] != "cached":
@@ -827,25 +827,41 @@ def driver_env(nltk_data: str | os.PathLike | None) -> dict:
     return env
 
 
-def _tail(path: Path, lines: int = 2, crashed: bool = False) -> str:
-    """The last lines of transcribe.log; after a crash, those before faulthandler's dump (the stacks stay in the
-    log)."""
+def _log_size(path: Path) -> int:
     try:
-        text = path.read_bytes().decode("utf-8", errors="replace")
+        return path.stat().st_size
     except OSError:
+        return 0
+
+
+def _run_lines(path: Path, start: int = 0) -> list[str] | None:
+    """The lines transcribe.log took from ``start`` on (its size before a run: the runner appends, so the log keeps
+    every run of the video), not blank; the whole log when it is shorter than that. None without a log."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    text = (data[start:] if 0 <= start <= len(data) else data).decode("utf-8", errors="replace")
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _tail(path: Path, lines: int = 2, start: int = 0) -> str:
+    """The last lines a run wrote to transcribe.log (from ``start``: _run_lines), before faulthandler's dump when
+    it crashed (the stacks stay in the log). A crash that leaves no dump (SIGTRAP, a Windows fail-fast) gives the
+    run's last lines, never an earlier run's."""
+    last = _run_lines(path, start)
+    if last is None:
         return "no log"
-    last = [line.strip() for line in text.splitlines() if line.strip()]
-    if crashed:
-        last = before_crash_dump(last)
+    last = before_crash_dump(last)
     return " | ".join(last[-lines:])[-500:] or "empty log"
 
 
-def _exit_reason(code: int) -> str:
-    """What the end of transcribe.py means: DRIVER_EXIT's codes, else how it ended (a crash, a signal: ended_by),
-    else its exit code."""
-    if code in DRIVER_EXIT:
+def _exit_reason(code: int, crash: str | None = None) -> str:
+    """What the end of transcribe.py means: a crash (``crash``: crash_of, which reads a Windows abort's exit 3 in
+    the log), DRIVER_EXIT's codes, else how it ended (a signal: ended_by), else its exit code."""
+    if code in DRIVER_EXIT and not crash:
         return DRIVER_EXIT[code]
-    how = ended_by(code)
+    how = ended_by(code, crash)
     return f"transcribe.py {how}" if how else f"transcribe.py exited with {code}"
 
 
@@ -854,7 +870,7 @@ def _gpu_crash(code: int, mark: Path) -> dict | None:
     transcribe.py's own exit 3, an environment that does not load, comes before any part runs), the part of the
     run that was on a GPU then: ``mark`` (partial/gpu.json, which transcribe.py keeps while a part runs there),
     as ``{"part", "device", "crash"}``; None after another end, or a crash elsewhere."""
-    crash = crash_name(code) or ("exit 3, an abort" if common.WINDOWS and code == 3 else None)
+    crash = common.crash_name(code) or ("exit 3, an abort" if common.WINDOWS and code == 3 else None)
     if crash is None:
         return None
     try:
@@ -878,6 +894,18 @@ def _write_progress(path: str | None, vid: str, info: dict) -> None:
         write_json(path, {"vid": vid, "stage": STAGE, "state": "processing", "updated": cache.iso_now(), "info": info})
     except (OSError, ValueError):
         pass
+
+
+def _write_stage(sdir: Path, p: dict, video: Any, asr: dict, lock) -> None:
+    """stage.json of Whisper's stage, from asr.json (``asr``): what ran, where, and the records of a crash."""
+    lock.check()   # cache.LockLost: another prepare.py took the lock meanwhile; nothing is published
+    extra = {k: asr.get(k) for k in ("engine", "engine_version", "gpu", "align_device", "mps_refused") if asr.get(k)}
+    cache.write_stage_json(sdir, STAGE, p["akey"], model=asr.get("model") or p["model"],
+                           language=asr.get("language"), language_probability=asr.get("language_probability"),
+                           language_requested=p["language"], device=asr.get("device"),
+                           compute_type=asr.get("compute_type"), aligned=asr.get("aligned"),
+                           whisperx=asr.get("whisperx"), timing_s=asr.get("timing_s"),
+                           inputs={"video": as_posix(video)}, **extra)
 
 
 def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video: Any, video_dir: str | os.PathLike,
@@ -928,6 +956,7 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
                     pass
                 after = [a for c in crashed.values()
                          for a in ("--after-crash", f"{c['part']}:{c['device']}:{c['crash']}")]
+                start = _log_size(log_path)     # where this run's lines begin: the log keeps every run
                 code = run(cmd + after, str(log_path), driver_env(nltk_data))
                 crash = _gpu_crash(code, mark)
                 # a crash in the GPU's own code (Metal's, a driver's) kills transcribe.py past every except: the
@@ -940,25 +969,25 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
                 say(_crash_warning(crash))
                 warnings.append(_crash_warning(crash))
             if code != 0:
+                ended = crash_of(code, _run_lines(log_path, start))
                 forced = os.environ.get(TRANSCRIBE_DEVICE_ENV, "").strip().lower() == "cpu"
-                hint = (f" ({TRANSCRIBE_DEVICE_ENV}=cpu runs every part on the CPU)" if crash_name(code)
+                hint = (f" ({TRANSCRIBE_DEVICE_ENV}=cpu runs every part on the CPU)" if ended
                         and "whisper" not in crashed and not forced and p.get("gpu_able", True) else "")
                 before = "".join(f"{_crash_warning(c)}, where " for c in crashed.values())
-                raise TranscriptError(f"{before}{_exit_reason(code)}{hint}: "
-                                      f"{_tail(log_path, crashed=crash_name(code) is not None)}")
+                if crashed and not need_asr:
+                    # the speakers' run on the CPU failed in turn, after its record (mps_refused) went to the
+                    # complete asr.json: stage.json takes it, so the plan of other counts says where they run
+                    try:
+                        _write_stage(sdir, p, video, load_asr(sdir / "asr.json"), lock)
+                    except (TranscriptError, cache.LockLost, OSError, ValueError):
+                        pass                    # the run's own error is the one to report
+                raise TranscriptError(f"{before}{_exit_reason(code, ended)}{hint}: "
+                                      f"{_tail(log_path, start=start)}")
             asr = load_asr(sdir / "asr.json")
         else:
             asr = load_asr(sdir / "asr.json")
         if has_audio and (need_asr or crashed):   # crashed: asr.json may have taken the record of the crash
-            lock.check()   # cache.LockLost: another prepare.py took the lock meanwhile; nothing is published
-            extra = {k: asr.get(k) for k in ("engine", "engine_version", "gpu", "align_device", "mps_refused")
-                     if asr.get(k)}
-            cache.write_stage_json(sdir, STAGE, p["akey"], model=asr.get("model") or p["model"],
-                                   language=asr.get("language"), language_probability=asr.get("language_probability"),
-                                   language_requested=p["language"], device=asr.get("device"),
-                                   compute_type=asr.get("compute_type"), aligned=asr.get("aligned"),
-                                   whisperx=asr.get("whisperx"), timing_s=asr.get("timing_s"),
-                                   inputs={"video": as_posix(video)}, **extra)
+            _write_stage(sdir, p, video, asr, lock)
         turns, diarized, reason, found = None, p["mode"] == "single", None, None
         if p["mode"] == "pyannote" and has_audio:
             d = load_diar(diar_path)

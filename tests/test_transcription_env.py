@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from conftest import isolate_home
-from va import TRANSCRIBE_DEFAULTS, environment as E
+from va import TRANSCRIBE_DEFAULTS, common, environment as E
 
 PUNKT_FILES = TRANSCRIBE_DEFAULTS["punkt_files"]
 VERSIONS = {"whisperx": "3.8.6", "torch": "2.8.0+cpu", "ctranslate2": "4.6.0", "faster-whisper": "1.2.0",
@@ -477,6 +477,8 @@ class Machine:
             st.update(device="mlx", mlx="0.4.3", gpu={"name": "Apple M4 Pro"})
         elif self.mlx == "files":                         # mlx-whisper's metadata, without its module
             st.update(mlx="0.4.3", mlx_problem="absent", mlx_detail="mlx: absent")
+        elif self.mlx == "other":                         # another mlx-whisper, whole
+            st.update(mlx="0.4.2", mlx_problem="version", mlx_detail="mlx-whisper: 0.4.2, not 0.4.3")
         elif self.mlx:
             st.update(mlx_problem=self.mlx, mlx_detail=f"mlx: {self.mlx}")
         return st
@@ -575,6 +577,31 @@ def test_install_again_on_apple_silicon(machine, env_dir, problem, installs):
     kinds = ["check" if "--check" in c else c[-2] for c in machine.cmds]
     assert kinds == (["mlx-whisper==0.4.3", "check"] if installs else ["check"])
     assert r["done"][-1].endswith(" on cpu")
+
+
+def test_install_over_another_mlx_whisper_and_repair_it_in_the_same_run(machine, env_dir):
+    """Another mlx-whisper, whole: installed in the setup's version with no --reinstall-package (its files are
+    there; the flag would read PyPI's index again for nothing), so a proof that then finds MLX's packages broken
+    still has them installed again, and proved again, in the same run."""
+    machine.state, machine.mlx = "ok", "other"
+    py = E.whisperx_python(env_dir)
+    py.parent.mkdir(parents=True)
+    py.write_bytes(b"")
+    broken = {**machine.proof, "mlx_error": "ImportError: dlopen(libmlx.dylib)", "mlx_broken": True}
+    proofs = [broken, {**machine.proof, "device": "mlx"}]
+
+    def runner(cmd, timeout):
+        if "--check" in cmd:
+            machine.cmds.append(cmd)
+            return 0, json.dumps(proofs.pop(0)) + "\n"
+        return machine(cmd, timeout)
+    r = E.install_transcription(runner=runner, uv=["uv"], backend=None)
+    mlx, check, again, check2 = machine.cmds
+    assert mlx[-2:] == ["mlx-whisper==0.4.3", "mlx==0.32.5"] and "--reinstall-package" not in mlx
+    assert "--check" in check and "--check" in check2 and again.count("--reinstall-package") == 3
+    assert ("install mlx-whisper==0.4.3 and mlx==0.32.5 again (Whisper did not run with MLX: ImportError: "
+            "dlopen(libmlx.dylib))") in r["done"]
+    assert r["done"][-1].endswith("on the Apple GPU (MLX) and the alignment of pt on cpu")
 
 
 def test_install_when_mlx_does_not_run(machine, env_dir):
@@ -868,6 +895,24 @@ def test_install_proof_that_ends_otherwise(machine, monkeypatch, code, output, e
     with pytest.raises(E.SetupError) as exc:
         E.install_transcription(runner=proof_ending(machine, code, output), uv=["uv"], backend="cpu")
     assert str(exc.value) == f"the proof of the environment {expected}"
+
+
+@pytest.mark.parametrize("build, hint", [("cu128", True), ("cpu", False)])
+def test_install_proof_that_aborts_on_windows(machine, monkeypatch, build, hint):
+    """Windows: abort() ends the proof with exit 3, after faulthandler's dump. A crash, not whisperx that does not
+    import: no --reinstall of every package, and the error names it, with the way around it where a GPU can be in
+    the proof; transcribe.py's own exit 3 (no dump) still reinstalls (test_install_proof_that_prints_no_json)."""
+    monkeypatch.setattr(common, "WINDOWS", True)
+    monkeypatch.setattr(E, "apple_silicon", lambda: False)
+    monkeypatch.setattr(E, "platform_supported", lambda: (True, ""))
+    monkeypatch.setattr(E, "transcription_status", lambda *a, **k: {**machine.status(*a, **k), "backend": build})
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    out = "[10:00:00] loading\nCould not load library cudnn_ops64_9.dll\nFatal Python error: Aborted\n\nThread 0x1:\n"
+    with pytest.raises(E.SetupError) as exc:
+        E.install_transcription(runner=proof_ending(machine, 3, out), uv=["uv"], backend="cpu")
+    assert str(exc.value) == ("the proof of the environment crashed (exit 3, an abort): Could not load library "
+                              "cudnn_ops64_9.dll" + (GPU_HINT if hint else ""))
+    assert not any("--reinstall" in c for c in machine.cmds)
 
 
 def test_install_proof_failure(machine):

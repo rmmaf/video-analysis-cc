@@ -592,8 +592,28 @@ def metal_reason(mx):
 
 def mlx_broken(asr, exc):
     """The MLX packages themselves fail, not the GPU: mlx or mlx_whisper that do not import (a dependency moved
-    since, a damaged file), or MLX's Metal library that does not load. The setup installs them again."""
-    return asr is not None and (not asr.imported or isinstance(exc, ImportError) or "metallib" in str(exc).lower())
+    since, a damaged file), MLX's Metal library that does not load, or a file of theirs missing or unreadable
+    (mlx_whisper reads its mel filters and tokenizers at the first decode). The setup installs them again."""
+    return asr is not None and (not asr.imported or isinstance(exc, ImportError) or "metallib" in str(exc).lower()
+                                or (isinstance(exc, OSError) and package_file(getattr(exc, "filename", None))))
+
+
+def package_file(path) -> bool:
+    """Whether ``path`` lies in the folder of mlx_whisper or mlx (one of their own files), not the video's or a
+    model's."""
+    try:
+        where = os.path.realpath(os.fspath(path))
+    except (TypeError, ValueError):
+        return False
+    for name in ("mlx_whisper", "mlx"):
+        for folder in list(getattr(sys.modules.get(name), "__path__", None) or []):
+            folder = os.path.realpath(folder)
+            try:
+                if os.path.commonpath([where, folder]) == folder:
+                    return True
+            except ValueError:            # another drive (Windows)
+                continue
+    return False
 
 
 def clear_mlx_cache(mx):

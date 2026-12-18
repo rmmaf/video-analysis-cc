@@ -527,6 +527,11 @@ def test_mlx_out_of_memory_twice_and_other_failures(mlx, capsys):
     mlx.results = [ValueError("a broken model")]
     with pytest.raises(ValueError, match="broken"):
         asr.transcribe(np.zeros(3 * SR, np.float32), "en", lambda p: None)
+    calls, cleared = len(mlx.calls), mlx.cleared
+    mlx.results = [MemoryError("Unable to allocate 2.00 GiB for an array with shape (1,) and data type float32")]
+    with pytest.raises(MemoryError):                     # numpy's, the RAM: no retry with MLX's cache cleared
+        asr.transcribe(np.zeros(3 * SR, np.float32), "en", lambda p: None)
+    assert (len(mlx.calls), mlx.cleared) == (calls + 1, cleared)
     with pytest.raises(ValueError, match="distil-large-v2 has no MLX conversion"):
         TX.MlxAsr(None, FakeTorch(), "distil-large-v2", "en", 4)
     mlx.metal = False
@@ -1231,6 +1236,20 @@ def test_mlx_says_why_it_does_not_see_the_metal_gpu(mlx, monkeypatch):
     assert TX.mlx_broken(None, ImportError("x")) is False
 
 
+def test_a_missing_file_of_mlx_whisper_is_its_packages_fault(mlx, monkeypatch, tmp_path):
+    """mlx_whisper reads its mel filters and tokenizers at the first decode: a file of the package that is missing
+    is for the setup to install again (mlx_broken), not a file of the run (the video, a model)."""
+    pkg = tmp_path / "site-packages" / "mlx_whisper"
+    (pkg / "assets").mkdir(parents=True)
+    monkeypatch.setattr(sys.modules["mlx_whisper"], "__path__", [str(pkg)], raising=False)
+    asr = TX.MlxAsr(None, FakeTorch(), "large-v3-turbo", "en", 4).load()          # its modules imported
+    gone = FileNotFoundError(2, "No such file or directory", str(pkg / "assets" / "mel_filters.npz"))
+    assert TX.mlx_broken(asr, gone) is True
+    assert TX.mlx_broken(asr, FileNotFoundError(2, "No such file or directory", str(tmp_path / "v.wav"))) is False
+    assert TX.mlx_broken(asr, FileNotFoundError("no file named")) is False          # no filename
+    assert TX.package_file(pkg) and not TX.package_file(None) and not TX.package_file(tmp_path)
+
+
 def test_the_proof_tells_the_setup_the_mlx_packages_fail(mlx, monkeypatch, capsys):
     """mlx_whisper that does not import: the proof proves the CPU and says the packages failed (mlx_broken), for
     the setup to install them again."""
@@ -1464,6 +1483,42 @@ def test_a_kept_transcript_takes_the_crash_of_its_speakers(mlx, monkeypatch, tmp
     seen.clear()
     assert TX.main(argv) == 0                       # later: the speakers on the CPU, by the refusal
     assert seen == [("speakers:cpu", None)]
+
+
+def test_a_run_after_a_crash_of_cudas_alignment(mlx, monkeypatch, tmp_path):
+    """The alignment or the speakers crashed on CUDA: they run on the CPU, and no refusal of MPS is recorded (it
+    is the Apple GPU's alone)."""
+    seen, argv, asr_path = a_run(mlx, monkeypatch, tmp_path)
+    assert TX.main(argv + ["--after-crash", "torch:cuda:SIGABRT"]) == 0
+    doc = json.loads(asr_path.read_text(encoding="utf-8"))
+    assert doc["align_device"] == "cpu" and "mps_refused" not in doc
+
+
+@pytest.mark.parametrize("exc, code", [
+    (MemoryError("Unable to allocate 36.4 TiB for an array with shape (100000, 100000, 1000) and data type float32"),
+     1),                                                          # numpy's: the RAM, which no smaller batch helps
+    (RuntimeError("[malloc] Unable to allocate 1073741824 bytes."), 5),             # MLX's: out of memory
+])
+def test_main_ends_a_run_that_fails_with_its_mark_cleared(tmp_path, monkeypatch, capsys, exc, code):
+    """An error that reaches main(): exit 5 only for the GPU's memory (prepare suggests a smaller model), else exit 1
+    with its ERROR line; either way partial/gpu.json goes (an error is no crash of the GPU), and faulthandler is on
+    for a crash's stacks."""
+    import faulthandler
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    mark = tmp_path / "work" / "partial" / "gpu.json"
+
+    def transcribe(args):
+        TX.GpuMark(args.work)("whisper", "mlx")
+        assert mark.exists()
+        raise exc
+    monkeypatch.setattr(TX, "transcribe", transcribe)
+    enabled = []
+    monkeypatch.setattr(faulthandler, "enable", lambda **kw: enabled.append(kw))
+    assert TX.main([str(video), "--work", str(tmp_path / "work"), "--asr-out", str(tmp_path / "a.json")]) == code
+    assert not mark.exists() and enabled == [{"all_threads": True}]
+    errors = [line.split("ERROR: ", 1)[1] for line in capsys.readouterr().out.splitlines() if "ERROR: " in line]
+    assert errors == ([f"MemoryError: {exc}"] if code == 1 else [])
 
 
 def test_the_mark_never_fails_the_run(tmp_path):

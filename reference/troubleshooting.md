@@ -490,7 +490,7 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   changed by hand), when macOS is older than 14 (`macos`: MLX has no build for it), or when the proof of
   step 6 found that MLX does not run on this Mac (`refused`: the detail has the error; the environment keeps
   it in `va-mlx-refused.json`, so every transcription starts on the CPU, and its warnings say `transcribed on
-  the CPU, not on the Apple GPU: the setup's proof found Whisper failing with MLX (…)`). A transcription
+  the CPU, not on the Apple GPU: the setup's proof had found Whisper failing with MLX (…)`). A transcription
   whose warnings say `transcribed on the CPU, not on the Apple GPU: Whisper did not run with MLX (…)` had
   MLX installed, but it did not load or did not decode a second of audio on the GPU on that run (the end of
   the error is there; `transcribe.log` has all of it). A model without an MLX conversion
@@ -500,7 +500,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   is left of it, when an install was cut short) and proves it on the GPU. `refused`, or MLX that did not run
   on a transcription and keeps failing → the error says why; step 6 tries MLX again (after a macOS update, or
   with memory freed when the error was out of memory), and when MLX's own packages fail (a module that does
-  not import, such as an `ImportError`, or MLX's Metal library that does not load: `metallib`), it installs
+  not import, such as an `ImportError`, MLX's Metal library that does not load, `metallib`, or a file of
+  theirs that is missing), it installs
   MLX Whisper and MLX again and tries once more, in the same run; if MLX still fails, the transcription goes
   on, on the CPU. `MLX does not see the Metal GPU` (a virtual machine, for instance) is no package's fault:
   the CPU transcribes there. `macos` → update macOS to 14 or newer and run step 6 again, or leave it: it
@@ -520,12 +521,13 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   videos already transcribed keep their subtitles (the transcript does not depend on the device): to redo
   one, see "To transcribe a video again from scratch".
 
-### `transcribe.py crashed (SIGABRT)` (or `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`, `0xC0000005, …`)
+### `transcribe.py crashed (SIGABRT)` (or `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`, `0xC0000005, …`, `exit 3, an abort`)
 
 - **Cause:** a crash in native code, which kills the process past Python's own errors: on a Mac, usually the
   GPU's code (Metal, under MLX or PyTorch's MPS); with an NVIDIA GPU, its driver. On Windows the crash is a
-  code such as `0xC0000005, access violation` or `0xC0000409` (where `abort()` can end), and an `abort()`
-  that ends with exit 3 while a part runs on the GPU counts as one too. While a part of the transcription
+  code such as `0xC0000005, access violation` or `0xC0000409` (a fail-fast), or `exit 3, an abort`: an
+  `abort()` ends with exit 3 there, after the stacks of its threads (an exit 3 without them, or anywhere else,
+  is the environment that does not load: see above). While a part of the transcription
   runs on a GPU, `partial/gpu.json` in `transcript-<a8>/` names it, and after such a crash the video is
   transcribed again at once with that part on the CPU: Whisper (every part on the CPU then; after MLX,
   Whisper starts over, since MLX's blocks are another engine's, and after CUDA it resumes from its blocks),
@@ -534,14 +536,17 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   once. The video's warnings say `transcribe.py crashed (…) with … on …: run again on the CPU`, in this
   run and whenever its subtitles are rendered again. The error comes when the crash happened outside those
   parts (no `gpu.json`), or again once they were on the CPU; it names the crashes before it.
-- **What to do:** `transcribe.log` in `transcript-<a8>/` has the crash's own message and, after it, the
-  stack of every thread at the crash (`Fatal Python error: …`; on Windows `Windows fatal exception: …`); the
-  error ends with the lines before them. If the GPU crashes on video after video, `VA_TRANSCRIBE_DEVICE=cpu`
+- **What to do:** `transcribe.log` in `transcript-<a8>/` keeps every run of the video; the crashed run's
+  part ends with the stack of every thread at the crash (`Fatal Python error: …`; on Windows `Windows fatal
+  exception: …`), after the crash's own message when the native code wrote one (Metal's failed assertions
+  do). The error ends with that run's last lines before the stacks. `SIGTRAP` and a Windows fail-fast
+  (`0xC0000409`) leave no stacks: the error ends with the run's last lines. If the GPU crashes on video after video, `VA_TRANSCRIBE_DEVICE=cpu`
   in the environment of Claude Code keeps every part on the CPU. The error suggests it where a GPU can take
   part (a Mac with Apple silicon, a CUDA build of PyTorch), unless the variable is set already or a crash of
   Whisper had put every part there; elsewhere the crash is in native code on the CPU, and the end of the log
   says where. `the proof of the environment crashed (…)` in step 6 is the same crash in the setup's proof,
-  with the same rule: with that variable the proof, and the transcriptions, run on the CPU.
+  with the same rule: with that variable the proof, and the transcriptions, run on the CPU (an abort's exit
+  3 there is not taken for an environment to install again).
 - **Killed or stopped, not crashed:** `was killed (SIGKILL: …)` is usually the system, short of memory (see
   "Out of memory"); `was stopped from outside (SIGTERM)`, something else ended the process. Neither moves a
   part to the CPU: run it again.

@@ -53,7 +53,7 @@ import urllib.request
 from pathlib import Path
 
 from . import TRANSCRIBE_DEFAULTS, WEBCAM_DEFAULTS, WHISPER_MLX_MODELS, WHISPER_MODELS, WORKSPACE_DIRS
-from .common import as_posix, atomic_write_bytes, before_crash_dump, crash_name, ended_by, is_appledouble, path_id
+from .common import as_posix, atomic_write_bytes, before_crash_dump, crash_of, ended_by, is_appledouble, path_id
 
 __all__ = [
     "CLAUDE_CONFIG_ENV", "CLAUDE_HOME_ENV", "DEEPFACE_ENV", "MIN_PYTHON", "RULE_TOOLS", "WORKFLOW_SCRIPT", "SetupError",
@@ -1635,14 +1635,14 @@ def install_transcription(env_dir: str | os.PathLike | None = None, runner=None,
                 break
         if code == 0 and isinstance(proof, dict):
             return proof
-        crash = crash_name(code)
+        crash = crash_of(code, output)    # on Windows also an abort's exit 3 (faulthandler's dump comes with it)
         detail = (proof or {}).get("error") or "; ".join(
             f"{k}: {v}" for k, v in ((proof or {}).get("align") or {}).items() if v != "ok") or _error_line(
             output, crashed=crash is not None) or "no output"
         if crash:     # killed past every except: native code, the GPU's own (Metal's, a driver's) where one runs
             # a CUDA build of PyTorch: the proof runs on the NVIDIA GPU when PyTorch sees it, nvidia-smi or not
             gpu = forced_device() != "cpu" and (apple_silicon() or str(st.get("backend") or "").startswith("cu"))
-            raise SetupError(f"the proof of the environment {ended_by(code)}: {detail}" + (
+            raise SetupError(f"the proof of the environment {ended_by(code, crash)}: {detail}" + (
                 f". A crash in the GPU's own code does this: with {DEVICE_ENV}=cpu the proof and the transcriptions "
                 "run on the CPU" if gpu else ""))
         how = ended_by(code) if code != -1 else None     # -1: attempt's own (the time ran out, or no start)
@@ -1653,7 +1653,8 @@ def install_transcription(env_dir: str | os.PathLike | None = None, runner=None,
             ". A download that failed resumes when you run it again" if code in (4, -1) else ""))
 
     code, output = attempt(check, timeouts["check_timeout_s"], env)
-    if code == 3:                         # whisperx does not import: reinstall it, once
+    if code == 3 and not crash_of(code, output):    # whisperx does not import: reinstall it, once (a Windows
+        # abort's exit 3 comes with faulthandler's dump: a crash, which proved reports, not a package to reinstall)
         step(install + ["--reinstall"] + pkgs + with_mlx(st), "reinstall whisperx, which did not load "
              f"({_error_line(output)})", timeouts["install_timeout_s"])
         code, output = attempt(check, timeouts["check_timeout_s"], env)

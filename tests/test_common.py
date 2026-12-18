@@ -812,6 +812,22 @@ def test_how_a_child_process_ended_by_a_crash_on_windows():
     assert [C.ended_by(c) for c in (3, 0xC0000135, 0xFFFFFFFF)] == [None] * 3
 
 
+def test_an_abort_on_windows_is_read_in_the_output(monkeypatch):
+    """Windows: abort() ends a process with exit 3, after faulthandler's dump (its SIGABRT handler); an exit 3
+    without one is the process's own (transcribe.py's environment that does not load). Not on POSIX, where an
+    abort is SIGABRT; crash_name's crashes everywhere."""
+    import signal
+    dump = "[10:00:00] loading\nFatal Python error: Aborted\n\nThread 0x1:\n"
+    monkeypatch.setattr(C, "WINDOWS", True)
+    assert C.crash_of(3, dump) == C.crash_of(3, dump.splitlines()) == "exit 3, an abort"
+    assert C.crash_of(3, "  Windows fatal exception: code 0xc0000005") == "exit 3, an abort"
+    assert [C.crash_of(3, out) for out in ("ERROR: the WhisperX environment does not load", "", None, [])] == [None] * 4
+    assert (C.crash_of(1, dump), C.crash_of(0xC0000005, None)) == (None, "0xC0000005, access violation")
+    assert C.ended_by(3, C.crash_of(3, dump)) == "crashed (exit 3, an abort)" and C.ended_by(3) is None
+    monkeypatch.setattr(C, "WINDOWS", False)
+    assert C.crash_of(3, dump) is None and C.crash_of(-int(signal.SIGSEGV), None) == "SIGSEGV"
+
+
 def test_what_a_crashed_process_said_before_its_dump():
     """faulthandler's dump (its first line, then the stacks) is cut; what the process logged before it stays."""
     log = ["[10:00:00] loading", "[10:00:05] block 1/2", "Fatal Python error: Segmentation fault", "",

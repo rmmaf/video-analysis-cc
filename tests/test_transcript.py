@@ -755,6 +755,7 @@ class MpsRefusedDriver(MlxDriver):
 def test_the_estimate_of_the_speakers_again_on_a_mac_whose_gpu_failed_the_alignment(tmp_path, video, monkeypatch):
     """Only the speakers again, on a video whose alignment found the Apple GPU failing (stage.json keeps
     mps_refused from asr.json): transcribe.py separates them on the CPU, and the plan estimates them there."""
+    monkeypatch.setattr(T, "MAC", True)
     mac = {**STATUS, "device": "mlx"}
     first = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status=mac)
     res = make(tmp_path, video, monkeypatch, MpsRefusedDriver(), p=first)
@@ -769,6 +770,10 @@ def test_the_estimate_of_the_speakers_again_on_a_mac_whose_gpu_failed_the_alignm
         10 * T.estimate_seconds(3600, "mlx", "large-v3-turbo", "diar", "pyannote")
     res = make(tmp_path, video, monkeypatch, FakeDriver(), p=again)              # only the speakers: asr.json stays
     assert (res["state"], res["device"]) == ("made", "mlx")                    # where Whisper ran, as stage.json says
+    monkeypatch.setattr(T, "MAC", False)          # the cache on a PC with CUDA: no MPS there, its speakers on CUDA
+    pc = plan(tmp_path, {"num_speakers": T.parse_num_speakers("4")}, status={**STATUS, "device": "cuda",
+                                                                             "backend": "cu128"})
+    assert (pc["state"], pc["phase"], pc["device"]) == ("pending", "diar", "cuda")
 
 
 def test_the_plans_device_comes_from_the_transcript_where_there_is_one(tmp_path):
@@ -862,17 +867,29 @@ def test_make_driver_failures(tmp_path, video, monkeypatch, code, needle):
     assert not video.with_name("lesson.vtt").exists()
 
 
+def faulthandler_dumps(code, part) -> bool:
+    """Whether faulthandler writes its dump at such an end: its signals (SIGTRAP is not one), Windows' exceptions
+    (a fail-fast skips every handler) and abort()'s exit 3 (CrashingDriver's exit 3 with a part)."""
+    if common.WINDOWS and code == 3:
+        return part is not None
+    if code & 0xFFFFFFFF == 0xC0000409 or (hasattr(signal, "SIGTRAP") and code == -int(signal.SIGTRAP)):
+        return False
+    return common.crash_name(code) is not None
+
+
 class CrashingDriver(FakeDriver):
     """transcribe.py that crashes, as a crash in the GPU's own code ends it: killed by a signal (a negative return
     code; on Windows an NTSTATUS, or abort()'s exit 3), with partial/gpu.json naming the part that was on a GPU
-    then, and faulthandler's dump at the end of the log (``dump``: its first line). ``crashes``: (code, part) of
-    the first runs (part None: no file), then it succeeds, keeping in asr.json what each --after-crash says, as
-    transcribe.py does (``refuse``: mps_refused after the Apple GPU's); ``stale``: whether a file was there when a
-    run started."""
+    then, and faulthandler's dump at the end of its part of the log (``dump``: its first line), which takes every
+    run, as the real runner's. ``crashes``: (code, part) of the first runs (part None: no file), or (code, part,
+    dumped) to say whether the dump is written (else faulthandler_dumps), then it succeeds, keeping in asr.json what
+    each --after-crash says, as transcribe.py does (``refuse``: mps_refused after the Apple GPU's; ``amend``: also
+    in a crashing run, when asr.json is complete, as transcribe.py does before the speakers); ``stale``: whether a
+    file was there when a run started."""
 
-    def __init__(self, crashes, dump="Fatal Python error: Aborted", refuse=True, **kw):
+    def __init__(self, crashes, dump="Fatal Python error: Aborted", refuse=True, amend=False, **kw):
         super().__init__(**kw)
-        self.crashes, self.stale, self.dump, self.refuse = list(crashes), [], dump, refuse
+        self.crashes, self.stale, self.dump, self.refuse, self.amend = list(crashes), [], dump, refuse, amend
 
     def __call__(self, cmd, log_path, env=None):
         mark = Path(cmd[cmd.index("--work") + 1]) / "partial" / "gpu.json"
@@ -881,12 +898,15 @@ class CrashingDriver(FakeDriver):
             code = super().__call__(cmd, log_path, env)
             self.keep(cmd[3:])
             return code
-        code, part = self.crashes.pop(0)
+        code, part, *dumped = self.crashes.pop(0)
         self.calls.append(cmd[3:])
-        text = f"block 1/1\n{abs(code)}: failed assertion in the GPU's code\n"
-        if self.dump and (common.crash_name(code) or (common.WINDOWS and code == 3 and part)):   # faulthandler's
+        if self.amend and "--after-crash" in cmd and (Path(cmd[cmd.index("--asr-out") + 1])).is_file():
+            self.keep(cmd[3:])
+        text = f"run {len(self.calls)}\nblock 1/1\n{abs(code)}: failed assertion in the GPU's code\n"
+        if self.dump and (dumped[0] if dumped else faulthandler_dumps(code, part)):   # faulthandler's
             text += f"{self.dump}\n\nCurrent thread 0x7f (most recent call first):\n  File \"x.py\", line 9\n"
-        Path(log_path).write_text(text, encoding="utf-8")
+        with open(log_path, "a", encoding="utf-8") as log:                         # the log keeps every run
+            log.write(text)
         if part:
             mark.parent.mkdir(parents=True, exist_ok=True)
             write_json(mark, {"part": part[0], "device": part[1]})
@@ -956,6 +976,7 @@ def test_make_runs_a_part_that_crashed_on_the_gpu_again_on_the_cpu(tmp_path, vid
     ([(ABRT, ("torch", "mps")), (5, None)], 2, f"{MPS_CRASH}, where out of memory even with the smallest batch"),
     ([(ABRT, ("other", "mps"))], 1, "transcribe.py crashed (SIGABRT) (VA_TRANSCRIBE_DEVICE=cpu runs every part on "),
     ([(3, ("whisper", "mlx"))], 1, "the WhisperX environment does not load"),         # POSIX: abort() is SIGABRT
+    ([(3, None, True)], 1, "the WhisperX environment does not load"),
 ])
 def test_make_after_a_crash_elsewhere_or_again(tmp_path, video, monkeypatch, posix, crashes, calls, needle):
     """A crash outside the GPU (no partial/gpu.json), or again in a part already on the CPU, ends the video, as
@@ -1037,6 +1058,8 @@ def test_make_after_a_crash_on_windows(tmp_path, video, monkeypatch, crashes, ru
     ([(3, None)], 1, "the WhisperX environment does not load: run /video-analysis setup (step 6 repairs it): "),
     ([(0xC0000409, None)], 1, "transcribe.py crashed (0xC0000409, fail-fast, as abort() can end) "
                               "(VA_TRANSCRIBE_DEVICE=cpu runs every part on the CPU): "),
+    ([(3, None, True)], 1, "transcribe.py crashed (exit 3, an abort) (VA_TRANSCRIBE_DEVICE=cpu runs every part on "
+                           "the CPU): block 1/1 | 3: failed assertion in the GPU's code"),     # outside the GPU parts
     ([(WIN_AV, ("whisper", "mlx")), (WIN_AV, None)], 2,
      "run again on the CPU, where transcribe.py crashed (0xC0000005, access violation): block 1/1"),
 ])
@@ -1070,6 +1093,40 @@ def test_make_records_a_crash_of_the_speakers_on_the_apple_gpu(tmp_path, video, 
     assert stage["mps_refused"] is True and stage["device"] == first["device"]
     p4 = plan(tmp_path, {"num_speakers": T.parse_num_speakers("4")}, status=mac)
     assert (p4["state"], p4["phase"], p4["device"]) == ("pending", "diar", "cpu")
+
+
+def test_make_records_a_crash_of_the_speakers_whose_cpu_run_fails(tmp_path, video, monkeypatch, posix):
+    """MPS crashes under the speakers, and their run on the CPU fails in turn (out of memory, stopped): asr.json
+    has the refusal already, and stage.json takes it before the error, so the plan of every later count says the
+    CPU, where transcribe.py runs them."""
+    mac = {**STATUS, "device": "mlx", "default_model": "large-v3-turbo"}
+    first = make(tmp_path, video, monkeypatch, FakeDriver(), p=plan(tmp_path, status=mac))
+    p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("3")}, status=mac)
+    drv = CrashingDriver([(ABRT, ("torch", "mps")), (5, None)], amend=True)
+    with pytest.raises(T.TranscriptError) as exc:
+        make(tmp_path, video, monkeypatch, drv, p=p)
+    assert str(exc.value).startswith(f"{MPS_CRASH}, where out of memory")
+    stage = read_json(Path(first["sdir"]) / "stage.json")
+    assert stage["mps_refused"] is True and stage["device"] == first["device"]
+    p4 = plan(tmp_path, {"num_speakers": T.parse_num_speakers("4")}, status=mac)
+    assert (p4["state"], p4["phase"], p4["device"]) == ("pending", "diar", "cpu")
+
+
+@pytest.mark.parametrize("windows, first, then", [
+    *([(False, (ABRT, ("whisper", "mlx")), -int(signal.SIGTRAP))] if hasattr(signal, "SIGTRAP") else []),
+    (True, (WIN_AV, ("whisper", "cuda")), 0xC0000409),
+], ids=[*(["sigtrap"] if hasattr(signal, "SIGTRAP") else []), "fail-fast"])
+def test_a_crash_without_a_dump_shows_its_own_runs_lines(tmp_path, video, monkeypatch, posix, windows, first, then):
+    """transcribe.log keeps every run of the video. A crash that leaves no faulthandler dump (SIGTRAP, a Windows
+    fail-fast) after one that did: the error ends with the lines of the run that crashed, not the earlier run's."""
+    monkeypatch.setattr(common, "WINDOWS", windows)
+    with pytest.raises(T.TranscriptError) as exc:
+        make(tmp_path, video, monkeypatch, CrashingDriver([first, (then, None)]))
+    said = str(exc.value)
+    assert said.endswith(f"block 1/1 | {abs(then)}: failed assertion in the GPU's code")
+    assert f"{abs(first[0])}: failed" not in said
+    log = (Path(plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")})["sdir"]) / "transcribe.log").read_text()
+    assert "run 1\n" in log and "run 2\n" in log                       # the first run's lines stay in the log
 
 
 def test_make_takes_no_crash_for_the_gpus_from_an_earlier_run(tmp_path, video, monkeypatch, posix):
@@ -1196,6 +1253,15 @@ def plan_again(tmp_path, video, opts=None, status=None, video_key="lesson-1a2b3c
     side, vdir = video.with_name("lesson.vtt"), tmp_path / "cache"
     return T.plan(video=video, video_dir=vdir, video_key=video_key, vid="v1", slug="lesson", opts=opts or {},
                   status=status, vtt=side, own=T.own_sidecar(side, vdir))
+
+
+def test_the_plan_to_render_again_says_where_whisper_ran(tmp_path, video, monkeypatch):
+    """The plan that renders subtitles of another revision again (no status, nothing run) reports the device of
+    the transcript, as stage.json says: the estimate's videos[].transcript.device."""
+    first = made_by_revision("r0", tmp_path, video, monkeypatch, MlxDriver())
+    p = plan_again(tmp_path, video)
+    assert (p["state"], p["replace"]) == ("cached", True)
+    assert p["device"] == read_json(Path(first["sdir"]) / "stage.json")["device"] == "mlx"
 
 
 def test_our_subtitles_of_another_revision_are_rendered_again_from_the_cache(tmp_path, video, monkeypatch):

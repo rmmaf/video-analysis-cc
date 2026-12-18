@@ -36,6 +36,7 @@ __all__ = [
     "batch_id",
     "before_crash_dump",
     "crash_name",
+    "crash_of",
     "cue_id",
     "dumps_json",
     "ended_by",
@@ -248,6 +249,17 @@ def crash_name(returncode: Any) -> str | None:
 CRASH_DUMP = ("Fatal Python error:", "Windows fatal exception:")   # the first line of faulthandler's dump
 
 
+def crash_of(returncode: Any, output: str | list[str] | None) -> str | None:
+    """The crash that ended a child process, from its return code and its ``output`` (text or lines): crash_name,
+    or on Windows an exit 3 that faulthandler's dump comes with: abort() ends a process so there, after the dump of
+    its SIGABRT handler (transcribe.py's own exit 3, an environment that does not load, writes none)."""
+    crash = crash_name(returncode)
+    if crash or not (WINDOWS and returncode == 3):
+        return crash
+    lines = output.splitlines() if isinstance(output, str) else (output or [])
+    return "exit 3, an abort" if any(line.lstrip().startswith(CRASH_DUMP) for line in lines) else None
+
+
 def before_crash_dump(lines: list[str]) -> list[str]:
     """``lines`` of the output of a process that crashed, up to faulthandler's dump (its "Fatal Python error: ..."
     and the stacks of the threads, which stay in the log): what the process said last."""
@@ -255,10 +267,11 @@ def before_crash_dump(lines: list[str]) -> list[str]:
     return lines[:cut[-1]] if cut else lines
 
 
-def ended_by(returncode: Any) -> str | None:
+def ended_by(returncode: Any, crash: str | None = None) -> str | None:
     """How a child process ended when it did not exit by itself: ``crashed (SIGSEGV)``, ``was killed (SIGKILL:
-    ...)`` or ``was stopped from outside (SIGTERM)``; None for an exit code."""
-    crash = crash_name(returncode)
+    ...)`` or ``was stopped from outside (SIGTERM)``; None for an exit code. ``crash``: the crash crash_of found in
+    its output (a Windows abort's exit 3)."""
+    crash = crash or crash_name(returncode)
     if crash:
         return f"crashed ({crash})"
     name = signal_name(returncode)
