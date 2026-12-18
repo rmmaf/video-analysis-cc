@@ -118,7 +118,7 @@ below are in `TRANSCRIBE_DEFAULTS` (`scripts/va/__init__.py`).
 | option | when to use | what it costs |
 |---|---|---|
 | `num_speakers` | always worth giving, and the skill asks for it: it guides pyannote when it splits the voices. `3` when you know it; `2-4` or `4+` when you only know roughly; `1` for a lecture or a monologue (pyannote does not run, and every cue is `SPEAKER_00`); `auto` when nobody knows. The numbers go from 1 to 20: for more people than that, give a minimum (`20+`, or `5+` when only some of them speak). The form's `Not sure` gives a range instead: an agent counts the people in 12 screenshots of the video ([`speaker-count.md`](speaker-count.md)): the ones seen speaking are the minimum, the ones in the meeting the maximum (with more than 20 in the meeting, only the minimum: `4+`) | on a transcribed video, another count redoes only the speakers, not the speech: on a CPU, about the length of the video (40% of the whole) |
-| `whisper_model` | `large-v3` on a CPU when `large-v3-turbo` gets names or technical terms wrong; `medium` or `small` for a quicker, rougher pass; `large-v3-turbo` on an NVIDIA GPU that runs out of memory | another model transcribes the video again; on a CPU, `large-v3` takes two to three times as long as `large-v3-turbo` |
+| `whisper_model` | `large-v3` on a CPU, or on a Mac's GPU, when `large-v3-turbo` gets names or technical terms wrong; `medium` or `small` for a quicker, rougher pass; `large-v3-turbo` on an NVIDIA GPU that runs out of memory | another model transcribes the video again; `large-v3` takes two to three times as long as `large-v3-turbo` |
 | `audio_language` | the language came out wrong (a warning says when the detection was not confident), or the video mixes languages and one of them should prevail | transcribes the video again |
 
 How a video is transcribed:
@@ -132,15 +132,28 @@ How a video is transcribed:
    quietest half second within 30 s of its boundary, so that no word is cut in two. Each block is a
    checkpoint (`partial/chunk_NNN.json`): an interrupted transcription resumes at the first block missing.
    On a CPU, `int8` with batch 8; on an NVIDIA GPU, `float16` with batch 16, halved at each out-of-memory
-   error, then `int8_float16`, before giving up.
+   error, then `int8_float16`, before giving up. On a Mac with Apple silicon, Whisper runs on the GPU with
+   MLX Whisper (`float16`): the same voice activity detection cuts each block into the same chunks of up to
+   30 s of speech, and each chunk is decoded on its own, as in the other path (no text carried over from the
+   chunk before, the words timed by step 4; up to 224 tokens per chunk, as there); its decoding is greedy,
+   with Whisper's temperature fallback, where the other path searches 5 beams. MLX is used only once it
+   decodes a second of audio on the GPU at the start of the transcription (out of memory included);
+   otherwise the CPU transcribes, with a warning. Out of memory on a chunk, MLX's cache is cleared and the
+   chunk tried once more. A crash that kills the process while Whisper is on the GPU has the video
+   transcribed again on the CPU (reference/troubleshooting.md, "`transcribe.py crashed`").
 4. **Words.** The alignment model of the language (wav2vec2; the Portuguese one comes with the setup, the
    others at their first use) gives each word its time. Without a model for the language, or when the
-   alignment fails, the times stay per segment, with a warning.
+   alignment fails, the times stay per segment, with a warning. On a Mac with Apple silicon it runs on the
+   GPU (PyTorch's MPS) when, on a piece of the video's speech, the most likely character of 98% of the
+   frames is the one the CPU gives; otherwise, or when it fails there, on the CPU.
 5. **Speakers.** pyannote (`speaker-diarization-community-1`, with the Hugging Face token of step 7 of the
    setup) splits the audio into turns, with `num_speakers` as the exact, minimum or maximum count. Each word
    goes to the turn it overlaps the most, or to the nearest one within 1 s; a word without a time (a
    number, a symbol) takes the speaker of the word before. Without the token, or without access to the
-   model, the subtitles come out without speakers, with a warning.
+   model, the subtitles come out without speakers, with a warning. On a Mac with Apple silicon, pyannote
+   runs on the GPU (MPS), and again on the CPU when it fails there; on the CPU from the start when the GPU
+   failed the alignment of the same video or gave it unlike the CPU (step 4). A crash that kills the process
+   while the alignment or the speakers are on the GPU has them run again on the CPU.
 6. **Cues.** A new cue at each sentence, at each change of speaker, at a pause of 0.8 s or more, and before
    going past 8 s or 160 characters: short cues, which the subtitle parser does not need to repair. A
    word whose speaker was not found is labelled `SPEAKER_?`.
@@ -174,7 +187,9 @@ words, speakers) and device. Measured on a 4-core 2017 laptop CPU with `large-v3
 25 min in all): 86 s to start (the imports, the model, the language), then 1.17 s per second of audio for
 the speech, 0.39 for the words and 1.0 for the speakers, 2.7 times the length of the video
 (`tests/data/calibration.md`, section 9). The other models on a CPU are scaled from that one, and the
-NVIDIA figures are not measured.
+NVIDIA figures are not measured. Neither are the Apple silicon ones (`mlx`): they are scaled from published
+figures of MLX Whisper and of pyannote on MPS. The `NOTE` of subtitles transcribed on a Mac's GPU says
+`WhisperX 3.8.6 with MLX Whisper 0.4.3 on the Apple GPU`.
 
 ## How a frame becomes "unique"
 

@@ -55,9 +55,25 @@ def _spec(path):
 
 def _log(stage, out_dir):
     target = os.environ.get("VA_FAKE_CALLS")
-    if target:
-        with open(target, "a", encoding="utf-8") as fh:
-            fh.write(f"{stage} {Path(out_dir).parent.name} {Path(out_dir).name}\n")
+    if not target:
+        return
+    line = f"{stage} {Path(out_dir).parent.name} {Path(out_dir).name}\n".encode("utf-8")
+    if os.name != "nt":                   # POSIX: an O_APPEND write this small lands whole, whoever writes
+        with open(target, "ab") as fh:
+            fh.write(line)
+        return
+    # Windows' append is a seek to the end, then a write: two workers (--jobs 2) can write at the same offset and
+    # one line replaces the other. A lock on the first byte of a file of its own makes them take turns
+    import msvcrt
+    with open(target + ".lock", "a+b") as lock:
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            with open(target, "ab") as fh:
+                fh.write(line)
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _w(path, obj):

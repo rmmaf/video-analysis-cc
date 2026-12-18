@@ -432,19 +432,23 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** on a CPU, the transcription takes 2 to 3 times the length of the video (measured on a 4-core 2017
   laptop: 2.7; the speech 1.2×, the times of the words 0.4×, the speakers 1.0×), more on a machine busy with
   other work, and the whole video is transcribed, even with `--range`. With an NVIDIA GPU, the environment may have the CPU
-  build of PyTorch: the `device` of the `transcription` item says `cpu`.
+  build of PyTorch: the `device` of the `transcription` item says `cpu`. On a Mac with Apple silicon, the same `cpu`
+  (instead of `mlx`) means Whisper is not running on the GPU ("On a Mac with Apple silicon…", below).
 - **What to do:** let it run in the background: it happens once per video, and the blocks of ~10 min are
   checkpoints, so an interruption loses at most one block. For a quicker and rougher pass,
   `whisper_model: small`. With an NVIDIA GPU and `device: cpu`, run `--install-transcription` again: it
   installs the build that matches the driver (a driver older than 528, or 525 on Linux, has none: update it).
 
-### Out of memory (`out of memory even with the smallest batch`, exit code 4)
+### Out of memory (`out of memory even with the smallest batch`, exit code 5)
 
 - **Cause:** the GPU has less free memory than the model needs, even with batch 1 and `int8_float16`;
   another program (a game, another model) may be holding it. Without a GPU, a machine short of RAM can
   have the transcription killed by the system (on Linux, the out-of-memory killer): the `detail` then says
-  that the process was killed by a signal.
+  `transcribe.py was killed (SIGKILL: by the system, short of memory, or from outside)`, and in step 6 of the
+  setup, `the proof of the environment was killed (…)`.
 - **What to do:** close what uses the GPU or the memory, or `whisper_model: large-v3-turbo` (or `medium`).
+  On a Mac with Apple silicon the GPU shares the machine's memory: before this error, MLX's cache was cleared
+  and the chunk tried once more, so what holds the memory is another program.
 
 ### `the WhisperX environment does not load` (exit code 3 or 4)
 
@@ -473,10 +477,79 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** an NVIDIA GPU older than Volta (compute capability below 7.0: GTX 9xx, GTX 10xx, Quadro P).
   The PyTorch 2.8 CUDA 12.8 build has no code for it and Whisper's `float16` needs 7.0, so the setup
   installs the CPU build and the transcription uses `large-v3-turbo` on the CPU. The driver being too old
-  (below 528; on Linux, 525) has the same effect. An AMD or Intel GPU, and the Mac's GPU, are never used.
+  (below 528; on Linux, 525) has the same effect. An AMD or Intel GPU is never used. A Mac: the next entry.
 - **What to do:** nothing; it works, only slower. Forcing a CUDA build (`VA_TORCH_BACKEND=cu126`) does not
   make these cards transcribe. An environment installed on such a card before this check is reinstalled
   with the CPU build by `/video-analysis setup` (step 6).
+
+### On a Mac with Apple silicon, the transcription runs on the CPU
+
+- **Cause:** Whisper runs on the GPU with MLX Whisper, which step 6 installs on macOS 14 or newer. The
+  `transcription` item comes out `[WARN]` (`device: cpu`, and `mlx_problem` in `--json`) when MLX Whisper
+  or Apple's MLX is missing or of another version (`absent`, `version`: an environment made before, or
+  changed by hand), when macOS is older than 14 (`macos`: MLX has no build for it), or when the proof of
+  step 6 found that MLX does not run on this Mac (`refused`: the detail has the error; the environment keeps
+  it in `va-mlx-refused.json`, so every transcription starts on the CPU, and its warnings say `transcribed on
+  the CPU, not on the Apple GPU: the setup's proof had found Whisper failing with MLX (…)`). A transcription
+  whose warnings say `transcribed on the CPU, not on the Apple GPU: Whisper did not run with MLX (…)` had
+  MLX installed, but it did not load or did not decode a second of audio on the GPU on that run (the end of
+  the error is there; `transcribe.log` has all of it). A model without an MLX conversion
+  (`distil-large-v2`, `distil-small.en`, `distil-large-v3.5`) always runs on the CPU, and so does everything
+  with the variable `VA_TRANSCRIBE_DEVICE=cpu`.
+- **What to do:** `absent` or `version` → `/video-analysis setup`, step 6: it installs MLX Whisper (over what
+  is left of it, when an install was cut short) and proves it on the GPU. `refused`, or MLX that did not run
+  on a transcription and keeps failing → the error says why; step 6 tries MLX again (after a macOS update, or
+  with memory freed when the error was out of memory), and when MLX's own packages fail (a module that does
+  not import, such as an `ImportError`, MLX's Metal library that does not load, `metallib`, or a file of
+  theirs that is missing), it installs
+  MLX Whisper and MLX again and tries once more, in the same run; if MLX still fails, the transcription goes
+  on, on the CPU. `MLX does not see the Metal GPU` (a virtual machine, for instance) is no package's fault:
+  the CPU transcribes there. `macos` → update macOS to 14 or newer and run step 6 again, or leave it: it
+  works, only slower.
+- **The CPU's Whisper model:** where MLX runs, the setup downloads only MLX's model. The first transcription
+  that runs on the CPU (MLX failing on that run, a crash on the GPU, `VA_TRANSCRIBE_DEVICE=cpu`) downloads the
+  CPU's, about 1.6 GB, once; offline, that video fails until the network is back. With
+  `VA_TRANSCRIBE_DEVICE=cpu`, the `transcription` item says the models are not downloaded until then, or until
+  step 6 runs again (it downloads them).
+- **The times of the words and the speakers** run on the GPU too (PyTorch's MPS), each one only where it
+  works there; the times of the words also only when, on a piece of each video, the GPU gives the same
+  characters as the CPU. Otherwise they run on the CPU, by themselves: `transcribe.log` says why, and
+  `stage.json` in `transcript-<a8>/` (`device`, `engine`, `gpu`, `align_device`) and `diar-<d8>.json`
+  (`device`) say where each part ran; when the GPU failed the times of the words or gave them unlike the
+  CPU, the speakers of that video run on the CPU too. If the GPU misbehaves anyway,
+  `VA_TRANSCRIBE_DEVICE=cpu` in the environment of Claude Code keeps the next transcriptions on the CPU; the
+  videos already transcribed keep their subtitles (the transcript does not depend on the device): to redo
+  one, see "To transcribe a video again from scratch".
+
+### `transcribe.py crashed (SIGABRT)` (or `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`, `0xC0000005, …`, `exit 3, an abort`)
+
+- **Cause:** a crash in native code, which kills the process past Python's own errors: on a Mac, usually the
+  GPU's code (Metal, under MLX or PyTorch's MPS); with an NVIDIA GPU, its driver. On Windows the crash is a
+  code such as `0xC0000005, access violation` or `0xC0000409` (a fail-fast), or `exit 3, an abort`: an
+  `abort()` ends with exit 3 there, after the stacks of its threads (an exit 3 without them, or anywhere else,
+  is the environment that does not load: see above). While a part of the transcription
+  runs on a GPU, `partial/gpu.json` in `transcript-<a8>/` names it, and after such a crash the video is
+  transcribed again at once with that part on the CPU: Whisper (every part on the CPU then; after MLX,
+  Whisper starts over, since MLX's blocks are another engine's, and after CUDA it resumes from its blocks),
+  or the times of the words and the speakers (only those, from Whisper's blocks; Whisper stays on the GPU,
+  and after the Apple GPU the speakers of that video stay on the CPU in later runs too). Each part moves
+  once. The video's warnings say `transcribe.py crashed (…) with … on …: run again on the CPU`, in this
+  run and whenever its subtitles are rendered again. The error comes when the crash happened outside those
+  parts (no `gpu.json`), or again once they were on the CPU; it names the crashes before it.
+- **What to do:** `transcribe.log` in `transcript-<a8>/` keeps every run of the video; the crashed run's
+  part ends with the stack of every thread at the crash (`Fatal Python error: …`; on Windows `Windows fatal
+  exception: …`), after the crash's own message when the native code wrote one (Metal's failed assertions
+  do). The error ends with that run's last lines before the stacks. `SIGTRAP` and a Windows fail-fast
+  (`0xC0000409`) leave no stacks: the error ends with the run's last lines. If the GPU crashes on video after video, `VA_TRANSCRIBE_DEVICE=cpu`
+  in the environment of Claude Code keeps every part on the CPU. The error suggests it where a GPU can take
+  part (a Mac with Apple silicon, a CUDA build of PyTorch), unless the variable is set already or a crash of
+  Whisper had put every part there; elsewhere the crash is in native code on the CPU, and the end of the log
+  says where. `the proof of the environment crashed (…)` in step 6 is the same crash in the setup's proof,
+  with the same rule: with that variable the proof, and the transcriptions, run on the CPU (an abort's exit
+  3 there is not taken for an environment to install again).
+- **Killed or stopped, not crashed:** `was killed (SIGKILL: …)` is usually the system, short of memory (see
+  "Out of memory"); `was stopped from outside (SIGTERM)`, something else ended the process. Neither moves a
+  part to the CPU: run it again.
 
 ### The first transcription on a recent NVIDIA GPU spends minutes before starting
 

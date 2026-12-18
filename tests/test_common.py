@@ -772,3 +772,69 @@ def test_workflow_and_workspace_defaults():
     assert set(va.WORKSPACE_DIRS) == {"cache", "runs", "requests", "roles", "logs", "debug", "tmp"}
     assert va.WORKSPACE_ENV == "VIDEO_ANALYSIS_HOME"
     assert va.EXIT_CODES == {"ok": 0, "input": 2, "environment": 3, "video_failed": 4, "interrupted": 130}
+
+
+# --- child processes -------------------------------------------------------------------------
+
+def test_how_a_child_process_ended_by_a_signal():
+    """POSIX gives the signal that ended a process as a negative return code: a crash is a signal of
+    CRASH_SIGNALS; SIGKILL is the system's (short of memory) or someone's; any other signal came from outside."""
+    import signal
+    crashes = ("SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGTRAP")
+    assert C.CRASH_SIGNALS == frozenset(crashes)
+    here = [name for name in crashes if hasattr(signal, name)]       # Windows: SIGABRT, SIGSEGV, SIGILL, SIGFPE
+    assert {"SIGABRT", "SIGSEGV", "SIGILL", "SIGFPE"} <= set(here)
+    for name in here:
+        code = -int(getattr(signal, name))
+        assert (C.signal_name(code), C.crash_name(code), C.ended_by(code)) == (name, name, f"crashed ({name})")
+    term = -int(signal.SIGTERM)
+    assert [C.signal_name(c) for c in (term, 0, 3, -250, True, None, 1.5)] == \
+        ["SIGTERM", None, None, "signal 250", None, None, None]
+    assert [C.crash_name(c) for c in (term, -250, 0, 3, True, None)] == [None] * 6
+    assert (C.ended_by(term), C.ended_by(-250)) == \
+        ("was stopped from outside (SIGTERM)", "was stopped from outside (signal 250)")
+    if hasattr(signal, "SIGKILL"):
+        assert C.ended_by(-int(signal.SIGKILL)) == \
+            "was killed (SIGKILL: by the system, short of memory, or from outside)"
+    assert (C.ended_by(0), C.ended_by(1), C.ended_by(3)) == (None, None, None)
+
+
+def test_how_a_child_process_ended_by_a_crash_on_windows():
+    """Windows has no signals: a crash ends a process with the NTSTATUS of its exception (Popen gives it unsigned;
+    signed, it is the same), past any POSIX exit status; anything else is an exit code (abort()'s is 3, which only
+    the caller can tell from another 3)."""
+    assert C.crash_name(0xC0000005) == C.crash_name(-1073741819) == "0xC0000005, access violation"
+    assert C.crash_name(0xC0000409) == "0xC0000409, fail-fast, as abort() can end"
+    assert set(C.WINDOWS_CRASHES) == {0xC0000005, 0xC000001D, 0xC0000094, 0xC00000FD, 0xC0000374, 0xC0000409,
+                                      0x80000003}
+    assert [C.crash_name(c) for c in (3, 1, 0, 0xC0000135, 0xFFFFFFFF)] == [None] * 5     # 0xC0000135: a DLL missing
+    assert C.ended_by(0xC00000FD) == "crashed (0xC00000FD, stack overflow)"
+    assert [C.ended_by(c) for c in (3, 0xC0000135, 0xFFFFFFFF)] == [None] * 3
+
+
+def test_an_abort_on_windows_is_read_in_the_output(monkeypatch):
+    """Windows: abort() ends a process with exit 3, after faulthandler's dump (its SIGABRT handler); an exit 3
+    without one is the process's own (transcribe.py's environment that does not load). Not on POSIX, where an
+    abort is SIGABRT; crash_name's crashes everywhere."""
+    import signal
+    dump = "[10:00:00] loading\nFatal Python error: Aborted\n\nThread 0x1:\n"
+    monkeypatch.setattr(C, "WINDOWS", True)
+    assert C.crash_of(3, dump) == C.crash_of(3, dump.splitlines()) == "exit 3, an abort"
+    assert C.crash_of(3, "  Windows fatal exception: code 0xc0000005") == "exit 3, an abort"
+    assert [C.crash_of(3, out) for out in ("ERROR: the WhisperX environment does not load", "", None, [])] == [None] * 4
+    assert (C.crash_of(1, dump), C.crash_of(0xC0000005, None)) == (None, "0xC0000005, access violation")
+    assert C.ended_by(3, C.crash_of(3, dump)) == "crashed (exit 3, an abort)" and C.ended_by(3) is None
+    monkeypatch.setattr(C, "WINDOWS", False)
+    assert C.crash_of(3, dump) is None and C.crash_of(-int(signal.SIGSEGV), None) == "SIGSEGV"
+
+
+def test_what_a_crashed_process_said_before_its_dump():
+    """faulthandler's dump (its first line, then the stacks) is cut; what the process logged before it stays."""
+    log = ["[10:00:00] loading", "[10:00:05] block 1/2", "Fatal Python error: Segmentation fault", "",
+           "Current thread 0x00007f (most recent call first):", '  File "transcribe.py", line 900 in align_words']
+    assert C.before_crash_dump(log) == log[:2]
+    win = ["block 1/2", "Windows fatal exception: access violation", "", "Current thread 0x1 (most recent call first):"]
+    assert C.before_crash_dump(win) == ["block 1/2"]
+    assert C.before_crash_dump(log[:2]) == log[:2] and C.before_crash_dump([]) == []
+    twice = ["a", "Windows fatal exception: code 0xc0000139", "b", "Fatal Python error: Aborted", "  File x"]
+    assert C.before_crash_dump(twice) == twice[:3]                    # the last dump's: an earlier one went on
