@@ -121,7 +121,7 @@ def make_run(tmp_path: Path, *, run_json: bool = True, ledger_hdr: str = "Integr
         "objective_path": (run_dir / "objective.md").as_posix(), "roles_dir": (tmp_path / "roles").as_posix(),
         "roles_mode": "inline", "language": language,
         "options": {"max_batches": 2, "max_parallel_videos": 3, "analyst_effort": "high", "curator_effort": "high",
-                    "curation": curation},
+                    "curator_model": "opus", "analyst_model": "sonnet", "curation": curation},
         "combined_exists": False,
         "videos": [{"slug": "demo", "title": "Demo", "duration": "00:01:30", "n_frames": 9, "batches_dir": B,
                     "out_dir": out.as_posix(), "batch_images": [3, 3, 4], "start_batch": 1, "ledger_exists": False,

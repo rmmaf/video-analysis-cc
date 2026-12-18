@@ -18,8 +18,8 @@ without one is transcribed on this machine first, with WhisperX in the environme
 the skill asks how many people speak, and the `.vtt` it generates stays next to the video, so the next
 analysis of that video asks nothing. `prepare.py` extracts only the unique frames, each with the interval
 it represents, and splits them into batches of up to 20. A Workflow drives the batches of each video in
-series: the curator (Opus) plans all the batches and writes the prompt of the first one; the analyst
-(Sonnet) opens all the frames of the batch, cross-checks them against the speech and writes the batch
+series: the curator (Opus by default) plans all the batches and writes the prompt of the first one; the
+analyst (Sonnet by default) opens all the frames of the batch, cross-checks them against the speech and writes the batch
 report. With `--curation batches`, the curator also writes the prompt of each following batch, carrying
 the context forward.
 
@@ -41,7 +41,10 @@ The argument reaches the end of the skill as `ARGUMENTS: …`. A request to "con
 presentation. What the scripts read is always in English, as in this file: the commands, `resume` and
 `latest`, the options, and the sections, keys and values of the request. Map what the user says, in any
 language, to them: a request to continue an interrupted analysis is `resume`; "three people talk" is
-`num_speakers: 3`.
+`num_speakers: 3`. The curator is also called the orchestrator, and the analyst the batch agent: "Opus
+medium and Sonnet high" (or "orchestrator Opus at medium, analysis Sonnet at high") is `curator_model: opus`,
+`curator_effort: medium`, `analyst_model: sonnet`, `analyst_effort: high`; "Haiku on the batches" is
+`analyst_model: haiku`; "the orchestrator at max" is `curator_effort: max`.
 
 Every command of this skill goes through the **Bash** tool, the one the skill pre-approves (never
 PowerShell), with `python` on Windows (there, `python3` is the Microsoft Store shortcut) and `python3` on
@@ -58,9 +61,11 @@ script starts, where the restricted mode cannot see them. Paths and the objectiv
 | `--max-batches N` | `max_batches` | test mode: only batches 1–N of each video |
 | `--range hh:mm:ss-hh:mm:ss` | `range` | only that segment, with its own batches over the cache of the whole video |
 | `--parallel N` | `parallel` | videos in parallel (default 3); `1` against rate limits |
-| `--analyst-effort low\|medium\|high` | `analyst_effort` | effort of the Sonnet analyst (default `high`; `medium` costs ~13% less and makes the answers less complete) |
+| `--analyst-model opus\|sonnet\|haiku\|fable` | `analyst_model` | model of the analyst, who reads the frames and the speech of each batch (default `sonnet`) |
+| `--analyst-effort low\|medium\|high\|xhigh\|max` | `analyst_effort` | effort of the analyst (default `high`; `medium` costs ~13% less and makes the answers less complete) |
+| `--curator-model opus\|sonnet\|haiku\|fable` | `curator_model` | model of the curator (the orchestrator: plan, ledger, prompt of each batch, reports, synthesis; default `opus`) |
+| `--curator-effort low\|medium\|high\|xhigh\|max` | `curator_effort` | effort of every curator call: the plan, the per-batch curation, the reports and the synthesis (default `high`) |
 | `--curation plan\|batches` | `curation` | `batches`: curator before each batch, carrying the context forward (≈ 2× the cost; default `plan`) |
-| `--curator-effort low\|medium\|high` | `curator_effort` | effort of the Opus curator in the batches, only with `--curation batches` (default `high`) |
 | `--roles agents\|inline` | `roles` | forces the roles mode (without the option, step 2 applies) |
 | `--language xx` | `language` | language of the reports (default: that of the objective, which step 3 passes; without it, `en`) |
 | `--speakers "SPEAKER_01=Name;…"` | `speakers` | real names of the speakers in the subtitles |
@@ -294,8 +299,9 @@ nothing). With `--skill`, `--resume` takes only a run_id, never `latest` or a pa
 python "${CLAUDE_SKILL_DIR}/scripts/prepare.py" --skill --resume <run_id> --roles inline
 ```
 
-Replace `inline` with the mode from step 2 and add `--max-batches N` and `--curation plan|batches` only if
-the user asked for each one; without `--curation`, the run's curation applies. The videos, the objective,
+Replace `inline` with the mode from step 2 and add `--max-batches N`, `--curation plan|batches`, and the
+models and efforts (`--curator-model`, `--curator-effort`, `--analyst-model`, `--analyst-effort`) only if
+the user asked for each one; without one of them, the run's value applies. The videos, the objective,
 the language and the range stay the run's: for others, a new analysis, which reuses the cache. Then,
 steps 5 to 7. The Workflow analyses only the batches without a finished report (one that ends with the
 analyst's coverage line) and redoes nothing finished; a video with a finished `final.md` is left out.

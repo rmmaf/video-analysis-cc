@@ -147,12 +147,13 @@ def test_read_request_missing_and_cp1252(tmp_path):
 def test_normalize_options_all_keys():
     opts = R.normalize_options({
         "roles": "Agents", "max_batches": "4", "parallel": "6", "analyst_effort": "HIGH", "curator_effort": "xhigh",
-        "curation": "Batches", "language": "en_US", "range": "1:00 to 1:30.5",
-        "speakers": "SPEAKER_01 = Ana ; SPEAKER_02=Bruno Silva", "sensitivity": "HIGH",
+        "curation": "Batches", "language": "en_US", "range": "1:00 to 1:30.5", "curator_model": " Fable ",
+        "analyst_model": "HAIKU", "speakers": "SPEAKER_01 = Ana ; SPEAKER_02=Bruno Silva", "sensitivity": "HIGH",
         "ignore_region": ["0.8,0.75,0.2,0.25; 0 0 0.2 0.06"], "webcam_timeline": " OFF ",
     })
     assert opts == {"roles": "agents", "max_batches": 4, "parallel": 6, "analyst_effort": "high",
-                    "curator_effort": "xhigh", "curation": "batches", "language": "en-US", "range": [60.0, 90.5],
+                    "curator_effort": "xhigh", "curator_model": "fable", "analyst_model": "haiku",
+                    "curation": "batches", "language": "en-US", "range": [60.0, 90.5],
                     "speakers": {"SPEAKER_01": "Ana", "SPEAKER_02": "Bruno Silva"}, "sensitivity": "high",
                     "ignore_region": [[0.8, 0.75, 0.2, 0.25], [0.0, 0.0, 0.2, 0.06]], "ignore_timeline": None,
                     "webcam_timeline": "off", "num_speakers": None, "whisper_model": None, "audio_language": None}
@@ -198,6 +199,9 @@ def test_option_keys():
     ("parallel", "7", "1 to 6"),
     ("parallel", "0", "1 to 6"),
     ("analyst_effort", "ultra", "low"),
+    ("curator_effort", "extreme", "xhigh, max"),
+    ("curator_model", "gpt-5", "opus, sonnet, haiku, fable"),
+    ("analyst_model", "claude-sonnet-5-5", "opus, sonnet, haiku, fable"),
     ("curation", "always", "plan or batches"),
     ("language", "english!", "pt-BR"),
     ("range", "00:20:00-00:10:00", "after the start"),
@@ -283,11 +287,13 @@ def test_ignore_timeline_option_errors(tmp_path, content, needle):
 def test_workflow_options_defaults():
     assert R.workflow_options(R.normalize_options({})) == {"max_batches": None, "max_parallel_videos": 3,
                                                            "analyst_effort": "high", "curator_effort": "high",
+                                                           "curator_model": "opus", "analyst_model": "sonnet",
                                                            "curation": "plan"}
     o = R.workflow_options(R.normalize_options({"max_batches": "2", "parallel": "1", "curator_effort": "medium",
-                                                "curation": "batches", "analyst_effort": "High"}))
+                                                "curation": "batches", "analyst_effort": "High",
+                                                "curator_model": "Sonnet", "analyst_model": "haiku"}))
     assert o == {"max_batches": 2, "max_parallel_videos": 1, "analyst_effort": "high", "curator_effort": "medium",
-                 "curation": "batches"}
+                 "curator_model": "sonnet", "analyst_model": "haiku", "curation": "batches"}
 
 
 # --- run folders -------------------------------------------------------------------------------------
@@ -382,20 +388,21 @@ def test_objective_markdown_fences_an_objective_with_a_heading_like_line(objecti
 
 
 RESUME_LINES = ["roles: inline", "max_batches: all", "parallel: 2", "analyst_effort: low", "curator_effort: medium",
-                "curation: batches"]
+                "curator_model: sonnet", "analyst_model: haiku", "curation: batches"]
 
 
 def test_objective_options_changes_only_the_lines_of_its_keys():
     objective = "Pick one.\n# Options\n- roles: agents\n# Videos\n- v1: other"
     md = R.objective_markdown(objective, ["roles: agents", "max_batches: 2", "parallel: 3", "analyst_effort: high",
-                                          "curator_effort: high", "curation: plan", "language: pt-BR",
+                                          "curator_effort: high", "curator_model: opus", "analyst_model: sonnet",
+                                          "curation: plan", "language: pt-BR",
                                           "range: 00:01:00-00:02:00"], ["v1: lesson · 00:05:00"])
     new = R.objective_options(md, RESUME_LINES)
     assert new == md.replace(
         "\n- roles: agents\n- max_batches: 2\n- parallel: 3\n- analyst_effort: high\n- curator_effort: high\n"
-        "- curation: plan\n- language",
+        "- curator_model: opus\n- analyst_model: sonnet\n- curation: plan\n- language",
         "\n- roles: inline\n- max_batches: all\n- parallel: 2\n- analyst_effort: low\n- curator_effort: medium\n"
-        "- curation: batches\n- language")
+        "- curator_model: sonnet\n- analyst_model: haiku\n- curation: batches\n- language")
     assert f"~~~\n{objective}\n~~~" in new                          # the objective, fence and all, as it was
     assert R.objective_options(new, RESUME_LINES) == new
     # saved again by an editor on Windows, "\r\n" throughout: the same lines change, and the "\r\n" stay
@@ -403,6 +410,11 @@ def test_objective_options_changes_only_the_lines_of_its_keys():
     # a line of the keys missing (removed by hand): it comes in after the last of the others
     old = md.replace("- curation: plan\n", "")
     assert R.objective_options(old, RESUME_LINES) == new
+    # the objective.md of a run made before the models were options: their lines come in after the last key
+    older = md.replace("- curator_model: opus\n- analyst_model: sonnet\n", "")
+    assert R.objective_options(older, RESUME_LINES) == new.replace(
+        "- curator_model: sonnet\n- analyst_model: haiku\n- curation: batches\n",
+        "- curation: batches\n- curator_model: sonnet\n- analyst_model: haiku\n")
     assert R.objective_options("# Objective (verbatim)\n\nx\n\n# Videos\n\n- v1: lesson\n", RESUME_LINES) is None
     assert R.objective_options("# Videos\n\n# Options\n\n- roles: inline\n", RESUME_LINES) is None
     # a file without its own sections, whose objective has lines named like them, unfenced: not taken for them
@@ -959,6 +971,8 @@ def test_build_workflow_args_is_valid(tmp_path):
     # without todo_batches: from start_batch to the last batch (none for a finished video)
     assert [(v["todo_batches"], v["earlier_partial"]) for v in wa["videos"]] == [([1, 2, 3], []), ([], [])]
     assert wa["options"]["curation"] == "plan"      # options without curation: the default
+    # options without models (the run.json of an earlier version): the models it ran with
+    assert (wa["options"]["curator_model"], wa["options"]["analyst_model"]) == ("opus", "sonnet")
     videos[0].update(start_batch=2, ledger_exists=True, todo_batches=[2], earlier_partial=[3])
     wa = R.build_workflow_args(run_id=run_dir.name, run_dir=run_dir, roles_dir=roles, roles_mode="inline",
                                language="en", options={"max_batches": None, "max_parallel_videos": 3,

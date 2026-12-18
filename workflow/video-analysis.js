@@ -1,12 +1,12 @@
 export const meta = {
   name: 'video-analysis',
-  description: 'Analyses videos in sequential batches: an Opus curator plans (and, with curation batches, writes the prompt of each batch), a Sonnet analyst reads frames and speech; a report per video and, with 2+ videos, a combined one',
+  description: 'Analyses videos in sequential batches: a curator (Opus by default) plans (and, with curation batches, writes the prompt of each batch), an analyst (Sonnet by default) reads frames and speech; a report per video and, with 2+ videos, a combined one',
   whenToUse: 'Only through the video-analysis skill, with the workflow_args printed by prepare.py',
   phases: [
-    { title: 'Plan', detail: 'curator reads the objective and the transcript; writes the ledger and the prompt of batch 1', model: 'opus' },
-    { title: 'Batches', detail: 'per video, in sequence: analyst (sonnet) of each batch; with curation batches, curator (opus) of the next batch' },
-    { title: 'Report', detail: 'final.md of each video', model: 'opus' },
-    { title: 'Synthesis', detail: 'combined final.md when there are 2+ videos', model: 'opus' },
+    { title: 'Plan', detail: 'curator reads the objective and the transcript; writes the ledger and the prompt of batch 1 (default model opus)' },
+    { title: 'Batches', detail: 'per video, in sequence: analyst (default sonnet) of each batch; with curation batches, curator (default opus) of the next batch' },
+    { title: 'Report', detail: 'final.md of each video (default model opus)' },
+    { title: 'Synthesis', detail: 'combined final.md when there are 2+ videos (default model opus)' },
   ],
 }
 
@@ -16,6 +16,8 @@ export const meta = {
 
 const LV = ['low', 'medium', 'high', 'xhigh', 'max']
 const CUR = ['plan', 'batches']
+// Model aliases that both agent({model}) here and the Agent tool (reference/without-workflow.md) accept.
+const MODELS = ['opus', 'sonnet', 'haiku', 'fable']
 // Final report (per video and combined). Never report.md, summary.md, findings.md or analysis.md, nor a name ending
 // in one of those: Claude Code blocks subagents from writing those names.
 const FINAL_MD = 'final.md'
@@ -40,6 +42,7 @@ if (typeof RAW === 'string') { try { RAW = JSON.parse(RAW) } catch (e) { RAW = n
       if (!opt(o.max_parallel_videos, posInt)) bad.push('options.max_parallel_videos')
       for (const k of ['analyst_effort', 'curator_effort']) if (!opt(o[k], x => LV.includes(x))) bad.push(`options.${k}`)
       if (!opt(o.curation, x => CUR.includes(x))) bad.push('options.curation')
+      for (const k of ['curator_model', 'analyst_model']) if (!opt(o[k], x => MODELS.includes(x))) bad.push(`options.${k}`)
     }
     if (!Array.isArray(RAW.videos) || !RAW.videos.length) bad.push('videos')
     else {
@@ -67,12 +70,15 @@ const MODE = A.roles_mode === 'agents' ? 'agents' : 'inline'
 const PAR = Math.max(1, Math.min(6, Number(O.max_parallel_videos) || 3))
 const MAXB = Number(O.max_batches) > 0 ? Number(O.max_batches) : Infinity
 const eff = (x, d) => (LV.includes(x) ? x : d)
-const EFF = { init: 'high', next: eff(O.curator_effort, 'high'), final: 'high', cross: 'high', analyst: eff(O.analyst_effort, 'high') }
+// curator_effort: every curator call (plan, per-batch curation, reports, synthesis); analyst_effort: every analyst call.
+const CEFF = eff(O.curator_effort, 'high')
+const EFF = { init: CEFF, next: CEFF, final: CEFF, cross: CEFF, analyst: eff(O.analyst_effort, 'high') }
 // Per-batch curation (NEXT) only with curation 'batches'; in the default 'plan', the INIT plans and the analysts of batches 2+ use the default contract.
 const NEXT = O.curation === 'batches'
 const ROLE = {
-  curator: { type: 'video-analysis-curator', model: 'opus', file: `${A.roles_dir}/video-analysis-curator.md` },
-  analyst: { type: 'video-analysis-analyst', model: 'sonnet', file: `${A.roles_dir}/video-analysis-analyst.md` },
+  // The model is passed on every call, in both roles modes: it prevails over the agents' frontmatter.
+  curator: { type: 'video-analysis-curator', model: MODELS.includes(O.curator_model) ? O.curator_model : 'opus', file: `${A.roles_dir}/video-analysis-curator.md` },
+  analyst: { type: 'video-analysis-analyst', model: MODELS.includes(O.analyst_model) ? O.analyst_model : 'sonnet', file: `${A.roles_dir}/video-analysis-analyst.md` },
 }
 
 const STR = { type: 'string' }, STRS = { type: 'array', items: { type: 'string' } }

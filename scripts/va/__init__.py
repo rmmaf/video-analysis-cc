@@ -420,6 +420,8 @@ SHOTS_DEFAULTS = {
 EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"]
 ROLES_MODES = ["agents", "inline"]
 CURATION_MODES = ["plan", "batches"]  # plan: no NEXT; batches: the NEXT before each batch after the 1st
+# the model aliases that both the Workflow tool's agent({model}) and the Agent tool's model parameter accept
+MODEL_ALIASES = ["opus", "sonnet", "haiku", "fable"]
 
 WORKFLOW_DEFAULTS = {
     "roles_mode": "inline",
@@ -427,7 +429,9 @@ WORKFLOW_DEFAULTS = {
     "max_parallel_videos": 3,      # the Workflow script clamps to 1..6
     "max_parallel_videos_cap": 6,
     "analyst_effort": "high",
-    "curator_effort": "high",
+    "curator_effort": "high",      # every curator call: plan, per-batch curation, reports, synthesis
+    "curator_model": "opus",
+    "analyst_model": "sonnet",
     "curation": "plan",
     "confirm_agents_above": 80,    # main agent asks the user above this estimate
     "max_agents": 800,             # refused above this (Workflow ceiling is 1000)

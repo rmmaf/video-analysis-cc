@@ -62,7 +62,9 @@ appears on screen when each source is mentioned
 | `range` | `hh:mm:ss-hh:mm:ss` | whole video | `--range` |
 | `parallel` | 1 to 6 | 3 | `--parallel` |
 | `analyst_effort` | `low`, `medium`, `high`, `xhigh`, `max` | `high` | `--analyst-effort` |
-| `curator_effort` | same (applies only to the NEXT) | `high` | `--curator-effort` |
+| `curator_effort` | same; every curator call: INIT, NEXT, FINAL and CROSS (in earlier versions, only the NEXT) | `high` | `--curator-effort` |
+| `curator_model` | `opus`, `sonnet`, `haiku`, `fable` | `opus` | `--curator-model` |
+| `analyst_model` | same | `sonnet` | `--analyst-model` |
 | `curation` | `plan`, `batches` | `plan` | `--curation plan\|batches` |
 | `language` | `en`, `pt-BR`, `es`… | the objective's; `en` | `--language` |
 | `speakers` | `SPEAKER_01=Name;SPEAKER_03=Other` | the labels in the subtitles | `--speakers` |
@@ -115,7 +117,7 @@ python "<skill>/scripts/prepare.py" --skill --resume <run_id> [--roles agents|in
   with the script and `--skill`, so `--skill` must be the first argument, written in full; anywhere else, or
   abbreviated, it is an `invalid_usage` error. With it, `prepare.py` accepts only `--request`, `--estimate`,
   `--speaker-shots`, `--resume` with `--roles`, `--max-batches`, `--parallel`, `--analyst-effort`,
-  `--curator-effort` and `--curation` (these six only with `--resume`), `--jobs`, `--quiet` and `--ascii`,
+  `--curator-effort`, `--curator-model`, `--analyst-model` and `--curation` (these eight only with `--resume`), `--jobs`, `--quiet` and `--ascii`,
   each written in full and once, its value in the next argument or after `=` and never starting with `-`.
   Anything else is refused before anything is created, moved or deleted, with exit code 2, `invalid_usage` and
   a `detail` that starts with `--skill:`: `--home`, `--json-out`, `--objective-file`, `--objective`, a video
@@ -139,8 +141,9 @@ python "<skill>/scripts/prepare.py" --skill --resume <run_id> [--roles agents|in
   (without transcribing them). A video without subtitles is transcribed on the machine (below), except
   when its folder has a similar `.vtt` (`transcript.state: choice`) and the call gives no `num_speakers`
   for it: then `missing_vtt`, as before, so that the person chooses.
-- `--resume` accepts only `--roles`, `--max-batches`, `--parallel`, `--analyst-effort`, `--curator-effort` and
-  `--curation`; an option not given keeps the value stored in the run. Besides them, only the general
+- `--resume` accepts only `--roles`, `--max-batches`, `--parallel`, `--analyst-effort`, `--curator-effort`,
+  `--curator-model`, `--analyst-model` and `--curation`; an option not given keeps the value stored in the run
+  (a run made before the models were options ran with `opus` and `sonnet`, and keeps them). Besides them, only the general
   `--home`, `--jobs`, `--ignore-agent-limit`, `--json-out`, `--ascii`, `--quiet` and `--debug`. Any other
   option, which a resume could only ignore (`--language`, `--range`, `--speakers`, `--sensitivity`,
   `--request`, a video, `--estimate`, `--force`…), is refused by name before anything is read: exit code 2,
@@ -158,7 +161,8 @@ python "<skill>/scripts/prepare.py" --skill --resume <run_id> [--roles agents|in
   `--force[=all|cues|frames|batches]` (redoes the stage and the following ones), `--ignore-agent-limit` (accepts more
   than 800 agents, but the Workflow refuses them anyway), `--recursive`, `--json-out FILE`, `--ascii`,
   `--quiet`, `--debug`. The request options also exist as command-line options (`--roles`, `--max-batches`,
-  `--parallel`, `--analyst-effort`, `--curator-effort`, `--curation`, `--language`, `--range`,
+  `--parallel`, `--analyst-effort`, `--curator-effort`, `--curator-model`, `--analyst-model`, `--curation`,
+  `--language`, `--range`,
   `--speakers`, `--num-speakers`, `--whisper-model`, `--audio-language`, `--sensitivity`, `--ignore-region`,
   `--ignore-timeline`, `--webcam-timeline`). Full reference:
   `python prepare.py --help` and `docs/design-deterministic.md`, §2.
@@ -295,7 +299,8 @@ which a resume refuses, is never listed). A
   "roles_dir": "C:/Users/<user>/video-analysis/roles",
   "roles_mode": "inline",
   "language": "en",
-  "options": {"max_batches": 2, "max_parallel_videos": 3, "analyst_effort": "high", "curator_effort": "high", "curation": "plan"},
+  "options": {"max_batches": 2, "max_parallel_videos": 3, "analyst_effort": "high", "curator_effort": "high",
+              "curator_model": "opus", "analyst_model": "sonnet", "curation": "plan"},
   "combined_exists": false,
   "videos": [{
     "slug": "delivery-deadline",
@@ -318,13 +323,14 @@ which a resume refuses, is never listed). A
 | field | meaning |
 |---|---|
 | `run_id` | `YYYYMMDD-HHMMSS-<slug>` |
-| `objective_path` | the run's `objective.md`: `# Objective (verbatim)`, `# Options`, `# Videos`. An objective with a line that reads as a top-level heading (`# Options`, `# Videos`, `# Objective`, or text underlined with `=`) comes inside a `~~~` fence, longer than any run of `~` in it; the fence lines are not part of the objective. A resume writes its options (`roles`, `max_batches`, `parallel`, `analyst_effort`, `curator_effort`, `curation`) in `# Options` again when they change |
+| `objective_path` | the run's `objective.md`: `# Objective (verbatim)`, `# Options`, `# Videos`. An objective with a line that reads as a top-level heading (`# Options`, `# Videos`, `# Objective`, or text underlined with `=`) comes inside a `~~~` fence, longer than any run of `~` in it; the fence lines are not part of the objective. A resume writes its options (`roles`, `max_batches`, `parallel`, `analyst_effort`, `curator_effort`, `curator_model`, `analyst_model`, `curation`) in `# Options` again when they change |
 | `roles_dir` | `<central folder>/roles`, a copy of `agents/*.md` renewed on every run (read in inline mode) |
 | `roles_mode` | `agents` or `inline`, already demoted if the installed copies differ |
 | `language` | language of the reports |
 | `options.max_batches` | `null` or `0` = all; N = only batches 1–N (test mode) |
 | `options.max_parallel_videos` | 1 to 6, default 3; the batches of a video are always in series |
-| `options.analyst_effort`, `options.curator_effort` | default `high` |
+| `options.analyst_effort`, `options.curator_effort` | default `high`; `analyst_effort` applies to every analyst call, `curator_effort` to every curator call (INIT, NEXT, FINAL, CROSS) |
+| `options.curator_model`, `options.analyst_model` | `opus`, `sonnet`, `haiku` or `fable`; optional, default (and when missing, as in a run of an earlier version) `opus` and `sonnet`. Passed on every call in both roles modes, so they prevail over the agents' frontmatter |
 | `options.curation` | `plan` (default, and when missing): INIT, analysts and FINAL; `batches`: also the NEXT before each batch after the 1st |
 | `combined_exists` | the combined `final.md` already exists: the CROSS does not run |
 | `videos[].slug` | short ASCII, unique in the run (a duplicate gets `-2`) |
@@ -430,7 +436,7 @@ resume's `todo_batches` in `resumes`.
 - with `final.md` and pending work: it becomes `final.previous.md`; the same holds for the
   combined `final.md` when some video is going to run;
 - `range` (`--range`): batches numbered 001… within the segment, with the frame ids of the whole video.
-- `objective.md`: when one of the six options a resume takes changes, its line in `# Options` is written
+- `objective.md`: when one of the eight options a resume takes changes, its line in `# Options` is written
   again; the objective, the other options and the videos stay byte for byte.
 
 | ledger | `start_batch` | `start_prompt_exists` | what the Workflow does |
