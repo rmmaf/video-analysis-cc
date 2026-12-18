@@ -62,10 +62,12 @@ def env_dir(tmp_path, monkeypatch):
 
 
 def status(tmp_path, monkeypatch, gpu=None, punkt=True, apple=False, macos=(15, 5), **site):
-    """``apple``: a Mac with Apple silicon (``macos``: its version), whatever machine runs the test, so the
-    macOS runner of CI checks the CUDA cases too."""
+    """``apple``: a Mac with Apple silicon (``macos``: its version), else a machine that is no Mac, whatever
+    machine runs the test: the macOS runner of CI checks the CUDA cases too, and does not take itself for an
+    Intel Mac (the platform is test_intel_mac_is_unsupported's)."""
     monkeypatch.setenv("PYTHONPATH", str(fake_site(tmp_path / "site", **site)))
     monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    monkeypatch.setattr(E, "platform_supported", lambda: (True, ""))
     monkeypatch.setattr(E, "apple_silicon", lambda: apple)
     monkeypatch.setattr(E, "apple_chip", lambda: "Apple M4 Pro" if apple else None)
     monkeypatch.setattr(E, "macos_version", lambda: macos if apple else None)
@@ -122,7 +124,7 @@ def test_status_gpu_older_than_volta_runs_on_the_cpu(tmp_path, monkeypatch, env_
     CTranslate2's float16 needs 7.0, so the device is the CPU and the model large-v3-turbo, despite 8 GB."""
     pascal = {"name": "GTX 1080", "driver": "581.57", "driver_major": 581, "vram_mb": 8192, "compute_cap": 6.1}
     st = status(tmp_path, monkeypatch, gpu=pascal, versions={"torch": "2.8.0+cu128"})
-    assert (st["device"], st["default_model"], st["gpu"]) == ("cpu", "large-v3-turbo", None)
+    assert (st["ok"], st["device"], st["default_model"], st["gpu"]) == (True, "cpu", "large-v3-turbo", None)
 
 
 @pytest.mark.parametrize("site, punkt, problem, needle", [
@@ -177,11 +179,11 @@ def test_status_kept_on_the_cpu_by_the_person(tmp_path, monkeypatch, env_dir):
     status(tmp_path, monkeypatch, apple=True, **MLX)
     monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", "CPU")
     st = E.transcription_status(python=sys.executable)
-    assert (st["device"], st["mlx_problem"], st["forced"], st["mlx"]) == ("cpu", None, "cpu", "0.4.3")
+    assert (st["ok"], st["device"], st["mlx_problem"], st["forced"], st["mlx"]) == (True, "cpu", None, "cpu", "0.4.3")
     monkeypatch.setattr(E, "apple_silicon", lambda: False)
     big = {"name": "RTX 4090", "driver": "581.57", "driver_major": 581, "vram_mb": 24564, "compute_cap": 8.9}
     st = E.transcription_status(python=sys.executable, gpu=big)
-    assert (st["device"], st["default_model"]) == ("cpu", "large-v3-turbo")
+    assert (st["ok"], st["device"], st["default_model"]) == (True, "cpu", "large-v3-turbo")
 
 
 def test_apple_silicon_and_the_macos_version(monkeypatch):
