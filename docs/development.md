@@ -81,8 +81,9 @@ node tests/harness.mjs                   # optional: the workflow, with simulate
   must be integrated up to the second-to-last or the last batch analysed, and each batch needs its own
   prompt.
 - The transcription tests (`test_transcript.py`, `test_transcription_env.py`, `test_transcribe_script.py`
-  and the transcription part of `test_prepare_cli.py`) need neither WhisperX nor a network: a fake
-  `transcribe.py`, fake environments and an in-memory punkt stand in for them.
+  and the transcription part of `test_prepare_cli.py`) need neither WhisperX, PyTorch, MLX nor a network: a
+  fake `transcribe.py`, fake environments, stand-ins of the `torch`, `mlx` and `mlx_whisper` modules (the
+  Mac's GPU path, on any machine) and an in-memory punkt stand in for them.
 - The subtitle snippets in `tests/data/vtt/` are synthetic and committed, so `tests/test_vtt.py` and
   `tests/test_data_files.py` run in a fresh clone.
 - `--run-real` and `--run-slow` use your own recordings, which stay out of git (see
@@ -145,8 +146,8 @@ video-analysis/
 │   ├── prepare.py           command line of the deterministic layer
 │   ├── calibrate.py         parameter sweep of the frame engine
 │   ├── explain.py           panel showing why a frame was kept or ignored
-│   ├── transcribe.py        WhisperX transcription of a video without subtitles, in its own environment;
-│   │                        prepare.py runs it before the extraction
+│   ├── transcribe.py        WhisperX transcription of a video without subtitles, in its own environment
+│   │                        (Whisper with MLX on the GPU of Apple silicon); prepare.py runs it before the extraction
 │   ├── webcam_mask.py       webcam regions (fixed or over time) with DeepFace, in a separate environment;
 │   │                        prepare.py runs it before the extraction
 │   └── va/                  extraction, deduplication, subtitles, alignment, batches, cache and runs

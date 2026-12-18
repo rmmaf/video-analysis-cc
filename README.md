@@ -91,6 +91,7 @@ and DeepFace (webcams) are optional.
 | numpy, Pillow | 1.24+, 9.1+ | no OpenCV |
 | uv | recent | creates the transcription environment |
 | WhisperX | 3.8.6 with PyTorch 2.8, in its own Python 3.12 environment | made by the setup; about 6.5 GB with the models. Not on Intel Macs |
+| MLX Whisper (Apple silicon) | 0.4.3 with MLX 0.32.5, in the same environment; macOS 14+ | made by the setup on a Mac with Apple silicon: Whisper on the GPU |
 | Hugging Face token (optional) | free Read token, with `pyannote/speaker-diarization-community-1` accepted | separates the speakers |
 | DeepFace (optional) | 0.0.104, in its own environment | the webcam timeline; about 350 MB |
 
@@ -200,7 +201,7 @@ analyses one segment, and `--num-speakers N` skips the question asked before a t
 | `--language xx` | the objective's | language of the reports |
 | `--speakers "SPEAKER_01=Name;…"` | — | real names of the speakers in the subtitles |
 | `--num-speakers N` | asked | for the transcription: `3`, `2-4`, `4+`, `auto`, or `1` (no separation); per video, `v1=3; v2=auto` |
-| `--whisper-model NAME` | by hardware | `large-v3-turbo` on a CPU and on a Mac, `large-v3` on an NVIDIA GPU (GTX 9xx/10xx use the CPU) |
+| `--whisper-model NAME` | by hardware | `large-v3-turbo` on a CPU and on a Mac (on the GPU, with MLX), `large-v3` on an NVIDIA GPU (GTX 9xx/10xx use the CPU) |
 | `--audio-language xx` | `auto` | spoken language, for the transcription |
 | `--sensitivity low\|normal\|high` | `normal` | `high` catches smaller changes and yields more frames |
 | `--ignore-region x,y,w,h` | — | a region, in fractions of the frame, left out of the comparison: webcam, clock |
@@ -271,11 +272,14 @@ cannot transcribe locally, and long videos are slow and costly.
   timeline ran only on Windows 11 (x64), with real videos. The CI runs the tests on Windows, macOS (Apple
   silicon) and Linux; on Linux they run `prepare.py` for real on a synthetic video, then a resume.
 - **macOS:** no local transcription on Intel Macs (PyTorch 2.8 has no build for them), so each video needs
-  its `.vtt`. On Apple silicon the transcription runs on the CPU.
+  its `.vtt`. On Apple silicon (M1 to M5) Whisper runs on the GPU with MLX Whisper (macOS 14 or newer), and
+  the times of the words and the speakers on the GPU through PyTorch's MPS where they work there; on an
+  older macOS, on the CPU. This path is covered by tests with stand-ins of MLX and PyTorch, not yet by a
+  whole analysis on a real Mac.
 - **Linux:** Ubuntu 22.04 needs ffmpeg 5.1+ from outside apt; Fedora, RPM Fusion's ffmpeg. Under WSL the
   skill is a Linux one: a Windows video is given as `/mnt/c/…`.
-- **Not tested:** ARM (Linux and Windows) and the NVIDIA path on real hardware. AMD and Mac GPUs are not
-  used.
+- **Not tested:** ARM (Linux and Windows), and the NVIDIA and Apple silicon GPU paths on real hardware. AMD
+  GPUs are not used.
 - **Subtle changes:** the comparison is in grayscale, so a new color of the same brightness does not
   become a frame, and a digit or a few letters can be taken for the cursor (`--sensitivity high` helps).
 - **Long videos are slow and costly:** a 55-minute meeting is about 50 batches, run in series. Use

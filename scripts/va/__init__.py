@@ -291,6 +291,26 @@ WHISPER_MODELS = {
     "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
 }
 WHISPER_ALIASES = {"large": "large-v3", "turbo": "large-v3-turbo"}
+# The same models converted for MLX (mlx-whisper, which runs Whisper on the GPU of Apple silicon): the repository of
+# each on the Hugging Face Hub and the weights file it holds, beside its config.json (checked on the Hub: the
+# mlx-community conversions, float16). A model without one (distil-large-v2, distil-small.en, distil-large-v3.5)
+# runs with faster-whisper on the CPU, also on a Mac.
+WHISPER_MLX_MODELS = {
+    "tiny.en": ["mlx-community/whisper-tiny.en-mlx", "weights.npz"],
+    "tiny": ["mlx-community/whisper-tiny-mlx", "weights.npz"],
+    "base.en": ["mlx-community/whisper-base.en-mlx", "weights.npz"],
+    "base": ["mlx-community/whisper-base-mlx", "weights.npz"],
+    "small.en": ["mlx-community/whisper-small.en-mlx", "weights.npz"],
+    "small": ["mlx-community/whisper-small-mlx", "weights.npz"],
+    "medium.en": ["mlx-community/whisper-medium.en-mlx", "weights.npz"],
+    "medium": ["mlx-community/whisper-medium-mlx", "weights.npz"],
+    "large-v1": ["mlx-community/whisper-large-v1-mlx", "weights.npz"],
+    "large-v2": ["mlx-community/whisper-large-v2-mlx", "weights.npz"],
+    "large-v3": ["mlx-community/whisper-large-v3-mlx", "weights.npz"],
+    "distil-medium.en": ["mlx-community/distil-whisper-medium.en", "weights.npz"],
+    "distil-large-v3": ["mlx-community/distil-whisper-large-v3", "weights.npz"],
+    "large-v3-turbo": ["mlx-community/whisper-large-v3-turbo", "weights.safetensors"],
+}
 
 TRANSCRIBE_DEFAULTS = {
     "env_name": "whisperx-env",     # %USERPROFILE%\<this> (~/<this> on macOS), or the folder in VA_WHISPERX_ENV
@@ -307,8 +327,17 @@ TRANSCRIBE_DEFAULTS = {
     # build has no kernels for sm_50-sm_61 and CTranslate2's float16 needs 7.0; keep transcribe.py's in step
     "gpu_min_compute_cap": 7.0,
     "model_gpu": "large-v3",        # CUDA with at least gpu_min_vram_mb of memory
-    "model_cpu": "large-v3-turbo",  # CPU (every Mac) and small GPUs
+    "model_cpu": "large-v3-turbo",  # CPU (also a Mac without MLX) and small GPUs
     "gpu_min_vram_mb": 7500,
+    # Apple silicon: Whisper on the GPU with MLX (mlx-whisper and Apple's MLX, in these versions: the setup installs
+    # them), over whisperx's VAD chunks; the alignment and the speakers on the GPU too, with PyTorch's MPS
+    # (scripts/transcribe.py). MLX needs macOS 14 or newer (its wheels); an older macOS transcribes on the CPU.
+    # VA_TRANSCRIBE_DEVICE=cpu keeps the whole transcription on the CPU, on any machine.
+    "mlx_whisper_version": "0.4.3",
+    "mlx_version": "0.32.5",
+    "mlx_min_macos": [14, 0],
+    "model_mlx": "large-v3-turbo",  # the GPU of every Apple silicon chip, from the M1 to the M5
+    "mlx_files": ["config.json"],   # with the weights file that WHISPER_MLX_MODELS gives
     "diarize_model": "pyannote/speaker-diarization-community-1",   # gated: a token and its conditions accepted
     "diarize_files": ["config.yaml", "embedding/pytorch_model.bin", "segmentation/pytorch_model.bin"],
     # alignment models the setup downloads ahead (whisperx's DEFAULT_ALIGN_MODELS_HF); others come at first use
@@ -340,13 +369,18 @@ TRANSCRIBE_DEFAULTS = {
     # rough cost model: "startup_s" (imports, the model load, the language detection) plus seconds of work per
     # second of audio. CPU measured on a 4-core 2017 laptop (i7-7700HQ, int8, 4 threads), a 9-min meeting:
     # 86 s + 1.17 + 0.39 + 1.0 per second (tests/data/calibration.md, section 9); the other CPU models scaled
-    # from large-v3-turbo's; CUDA not measured
+    # from large-v3-turbo's; CUDA not measured; Apple silicon (mlx: MLX, and MPS for the alignment and the
+    # speakers) not measured either: scaled from published MLX Whisper and pyannote-on-MPS figures for a base M4
     "cost": {
         "cpu": {"startup_s": 90.0, "asr": {"large-v3-turbo": 1.17, "large-v3": 2.9, "large-v2": 2.9, "medium": 1.4,
                                            "small": 0.6, "base": 0.26, "tiny": 0.16},
                 "asr_other": 2.0, "align": 0.39, "diarize": 1.0},
         "cuda": {"startup_s": 40.0, "asr": {"large-v3-turbo": 0.03, "large-v3": 0.06, "large-v2": 0.06},
                  "asr_other": 0.05, "align": 0.02, "diarize": 0.03},
+        "mlx": {"startup_s": 50.0, "asr": {"large-v3-turbo": 0.06, "large-v3": 0.15, "large-v2": 0.15, "large-v1": 0.15,
+                                           "distil-large-v3": 0.05, "medium": 0.08, "small": 0.03, "base": 0.015,
+                                           "tiny": 0.01},
+                "asr_other": 0.15, "align": 0.05, "diarize": 0.05},
     },
     "lock_wait_s": 6 * 3600.0,      # another prepare.py transcribing the same video: wait up to this
     "check_timeout_s": 3600.0,      # the setup's proof, which downloads the models

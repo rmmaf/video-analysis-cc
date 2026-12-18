@@ -506,15 +506,34 @@ def test_install_deepface_action(sandbox, tools_ok, capsys, monkeypatch):
     ({"ok": False, "ready": False, "state": "unsupported", "problem": "platform",
       "detail": "this Mac has an Intel processor: PyTorch 2.8, which WhisperX 3.8.6 needs, has no build for it"},
      "warn", "this Mac has an Intel processor"),
+    ({"mlx_problem": "absent",
+      "mlx_detail": "MLX Whisper is not installed, so the transcription runs on the CPU, not on the Apple GPU"},
+     "warn", "transcribed here, but MLX Whisper is not installed, so the transcription runs on the CPU, not on the "
+             "Apple GPU (--install-transcription installs it)"),
+    ({"mlx_problem": "version", "mlx": "0.4.2",
+      "mlx_detail": "mlx-whisper 0.4.2 is installed, and the skill uses 0.4.3: the transcription runs on the CPU, "
+                    "not on the Apple GPU"},
+     "warn", "the skill uses 0.4.3: the transcription runs on the CPU, not on the Apple GPU (--install-transcription "
+             "installs it)"),
+    ({"mlx_problem": "macos",
+      "mlx_detail": "the Apple GPU transcribes from macOS 14 on (MLX has no build for macOS 13.6): the transcription "
+                    "runs on the CPU"},
+     "warn", "(MLX has no build for macOS 13.6): the transcription runs on the CPU"),
+    ({"device": "mlx", "gpu": {"name": "Apple M4 Pro"}, "mlx": "0.4.3",
+      "detail": "whisperx 3.8.6 and mlx-whisper 0.4.3 in C:/x (mlx, Apple M4 Pro; model large-v3-turbo)"},
+     "ok", "(mlx, Apple M4 Pro; model large-v3-turbo): videos without subtitles are transcribed here"),
 ])
 def test_transcription_is_required(sandbox, tools_ok, capsys, monkeypatch, fields, state, needle):
     """Without the transcription environment (or its models) the setup is not done: [MISSING], step 6. A
-    machine that cannot run it (an Intel Mac) gets a [WARN], and the setup ends without it."""
+    machine that cannot run it (an Intel Mac) gets a [WARN], and the setup ends without it. So does a Mac with
+    Apple silicon whose transcription works, but on the CPU: --install-transcription adds mlx-whisper, unless
+    its macOS is too old for MLX."""
     user, chome, home = sandbox
     monkeypatch.setattr(environment, "transcription_status", lambda *a, **k: _transcription(user, **fields))
     code, out = run(capsys, "--install-agents", "--apply-permissions")
     line = line_of(out, "transcription")
     assert line.startswith(CLI.LABEL[state].strip()) and needle in line
+    assert ("installs it" in line) == (fields.get("mlx_problem") in ("absent", "version"))  # not macOS's
     assert line.endswith("-> setup.md, step 6 (transcription)") == (state != "ok")
     assert code == (1 if state == "missing" else 0)
 

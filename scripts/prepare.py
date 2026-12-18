@@ -731,7 +731,8 @@ def make_transcript(ctx: Ctx, it: dict, st: dict, errors: list[dict]) -> bool:
     tp = it["transcript"]
     if tp["state"] == "pending":
         est = transcript.estimate_seconds(it["duration"], tp["device"], tp["model"], tp["phase"], tp["mode"])
-        what = "only the speakers" if tp["phase"] == "diar" else f"{tp['model']} on {tp['device']}"
+        what = ("only the speakers" if tp["phase"] == "diar"
+                else f"{tp['model']} on {environment.device_label(tp['device'])}")
         ctx.log(f"{it['slug']}: local transcription with WhisperX ({what}; up to ~{max(1, round(est / 60))} min)")
     if ctx.status is not None:
         with contextlib.suppress(OSError, ValueError):

@@ -205,3 +205,522 @@ def test_exit_3_when_whisperx_does_not_load(skill_dir):
     r = subprocess.run([sys.executable, "-B", str(skill_dir / "scripts" / "transcribe.py"), "--check", "--model", "tiny"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert r.returncode == 3 and "the WhisperX environment does not load" in r.stdout
+
+
+# --- the Mac's GPU: MLX for Whisper, MPS for the alignment and the speakers --------------------------------
+# Neither MLX nor PyTorch is here: stand-ins of their modules, enough for the code that calls them.
+
+import contextlib  # noqa: E402
+import types  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from va import environment  # noqa: E402
+
+
+@pytest.mark.parametrize("platform, mlx_whisper, model, wanted, expected", [
+    ("darwin", "0.4.3", "large-v3-turbo", "auto", "mlx"),
+    ("darwin", "0.4.3", "large-v3", "auto", "mlx"),
+    ("darwin", "0.4.3", "distil-large-v2", "auto", "cpu"),       # no MLX conversion of it
+    ("darwin", "0.4.2", "large-v3-turbo", "auto", "cpu"),        # another mlx-whisper than the setup's
+    ("darwin", None, "large-v3-turbo", "auto", "cpu"),
+    ("linux", "0.4.3", "large-v3-turbo", "auto", "cpu"),
+    ("darwin", "0.4.3", "large-v3-turbo", "cpu", "cpu"),
+    ("linux", None, "large-v3-turbo", "mlx", "mlx"),             # asked for: obeyed (and its failure is the run's)
+])
+def test_whisper_runs_on_the_apple_gpu_when_mlx_is_ready(monkeypatch, platform, mlx_whisper, model, wanted, expected):
+    torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setattr(TX.sys, "platform", platform)
+    monkeypatch.setattr(TX, "version_of", lambda dist: mlx_whisper if dist == "mlx-whisper" else None)
+    assert TX.pick_device(torch, wanted, model) == expected
+
+
+def test_alignment_and_speakers_run_on_mps_cuda_or_the_cpu():
+    mac = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False),
+                          backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)))
+    assert [TX.pick_torch_device(mac, w) for w in ("auto", "mlx", "cpu")] == ["mps", "mps", "cpu"]
+    old = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))        # no torch.backends at all
+    assert TX.pick_torch_device(old, "auto") == "cpu"
+    nvidia = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True, get_device_capability=lambda i=0: (8, 6)),
+                             backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)))
+    assert TX.pick_torch_device(nvidia, "auto") == "cuda"
+
+
+def test_the_device_of_every_run_from_the_environment(monkeypatch):
+    """VA_TRANSCRIBE_DEVICE gives the --device of the runs prepare.py starts (cpu: no GPU at all); the
+    status reads the same variable."""
+    assert TX.DEVICE_ENV == environment.DEVICE_ENV == "VA_TRANSCRIBE_DEVICE"
+    monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", " CPU ")
+    assert TX.default_device() == "cpu" and TX.build_parser().parse_args([]).device == "cpu"
+    monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", "metal")
+    assert TX.default_device() == "auto"
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE")
+    assert TX.build_parser().parse_args([]).device == "auto"
+
+
+@pytest.mark.parametrize("message", [
+    "[METAL] Command buffer execution failed: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)",
+    "[metal::malloc] Attempting to allocate 21474836480 bytes which is greater than the maximum allowed buffer size "
+    "of 17179869184 bytes.",
+    "MPS backend out of memory (MPS allocated: 17.50 GB, other allocations: 1.20 GB, max allowed: 18.13 GB).",
+])
+def test_out_of_memory_on_the_apple_gpu(message):
+    assert TX.is_oom(RuntimeError(message))
+
+
+@pytest.fixture
+def mlx(monkeypatch):
+    """mlx, mlx_whisper and whisperx's VAD, as stand-ins: ``chunks`` is what the VAD finds (seconds), ``results``
+    what mlx_whisper.transcribe answers in turn (an exception is raised), ``probs`` the language probabilities of
+    each 30-s piece; ``calls`` records the decoded lengths and options."""
+    st = SimpleNamespace(chunks=[], results=[], probs=[], calls=[], mels=[], cleared=0, metal=True, vad_args=None)
+    core = types.ModuleType("mlx.core")
+    core.float16 = np.float16
+    core.metal = SimpleNamespace(is_available=lambda: st.metal)
+    core.device_info = lambda: {"architecture": "applegpu_g16s", "device_name": "Apple M4 Pro"}
+
+    def clear_cache():
+        st.cleared += 1
+    core.clear_cache = clear_cache
+    pkg = types.ModuleType("mlx")
+    pkg.core = core
+
+    class Model:
+        is_multilingual = True
+        dims = SimpleNamespace(n_mels=128)
+
+        def detect_language(self, mel):
+            st.mels.append((mel.shape, mel.dtype))
+            return None, st.probs.pop(0)
+
+    class ModelHolder:
+        model = model_path = None
+
+        @classmethod
+        def get_model(cls, path, dtype):
+            cls.model, cls.model_path = Model(), path
+            return cls.model
+
+    def transcribe(audio, **options):
+        st.calls.append((len(audio), options))
+        r = st.results.pop(0) if st.results else {"segments": [{"text": " hello "}]}
+        if isinstance(r, Exception):
+            raise r
+        return r
+    mw = types.ModuleType("mlx_whisper")
+    mw.transcribe = transcribe
+    mwt = types.ModuleType("mlx_whisper.transcribe")
+    mwt.ModelHolder = ModelHolder
+    audio = types.ModuleType("mlx_whisper.audio")
+    audio.N_SAMPLES, audio.N_FRAMES = 30 * SR, 3000
+    audio.log_mel_spectrogram = lambda a, n_mels, padding: np.zeros(((len(a) + padding) // 160, n_mels), np.float32)
+    audio.pad_or_trim = lambda mel, length, axis: np.pad(mel, ((0, max(0, length - len(mel))), (0, 0)))[:length]
+
+    class Pyannote:
+        def __init__(self, device, token=None, vad_onset=None, vad_offset=None, chunk_size=None):
+            st.vad_args = (device, token, vad_onset, vad_offset, chunk_size)
+
+        def __call__(self, inputs):
+            assert inputs["sample_rate"] == SR
+            return len(inputs["waveform"])
+
+        @staticmethod
+        def preprocess_audio(a):
+            return a
+
+        @staticmethod
+        def merge_chunks(scores, chunk_size, onset, offset):
+            return [{"start": s, "end": e, "segments": []} for s, e in st.chunks]
+    wx = types.ModuleType("whisperx")
+    vads = types.ModuleType("whisperx.vads")
+    vads.Pyannote = Pyannote
+    wx.vads = vads
+    for name, mod in {"mlx": pkg, "mlx.core": core, "mlx_whisper": mw, "mlx_whisper.transcribe": mwt,
+                      "mlx_whisper.audio": audio, "whisperx": wx, "whisperx.vads": vads}.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(TX, "mlx_model_path", lambda repo, weights: f"/hf/{repo}")
+    monkeypatch.setattr(TX, "version_of", lambda dist: {"mlx-whisper": "0.4.3", "whisperx": "3.8.6"}.get(dist))
+    st.holder, st.whisperx = ModelHolder, wx
+    return st
+
+
+class Tensor:
+    """Just enough of a torch tensor, over numpy."""
+
+    def __init__(self, a, device="cpu"):
+        self.a, self.device = np.asarray(a), device
+
+    def to(self, device):
+        return Tensor(self.a, device)
+
+    def unsqueeze(self, i):
+        return Tensor(np.expand_dims(self.a, i), self.device)
+
+    def float(self):
+        return Tensor(self.a.astype(np.float32), self.device)
+
+    def cpu(self):
+        return Tensor(self.a, "cpu")
+
+    def __getitem__(self, i):
+        return Tensor(self.a[i], self.device)
+
+    @property
+    def shape(self):
+        return self.a.shape
+
+    def argmax(self, dim):
+        return Tensor(self.a.argmax(dim), self.device)
+
+    def __eq__(self, other):
+        return Tensor(self.a == other.a, self.device)
+
+    def mean(self):
+        return Tensor(self.a.mean(), self.device)
+
+    def all(self):
+        return Tensor(self.a.all(), self.device)
+
+    def __float__(self):
+        return float(self.a)
+
+    def __bool__(self):
+        return bool(self.a)
+
+
+class FakeTorch:
+    """torch on a Mac: MPS there, no CUDA; empty_cache calls are recorded."""
+
+    def __init__(self, mps=True):
+        self.emptied = []
+        self.cuda = SimpleNamespace(is_available=lambda: False, empty_cache=lambda: self.emptied.append("cuda"))
+        self.mps = SimpleNamespace(empty_cache=lambda: self.emptied.append("mps"))
+        self.backends = SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps))
+        self.__version__ = "2.8.0"
+
+    @staticmethod
+    def device(name):
+        return f"torch.device({name})"
+
+    @staticmethod
+    def from_numpy(a):
+        return Tensor(a)
+
+    @staticmethod
+    def inference_mode():
+        return contextlib.nullcontext()
+
+    @staticmethod
+    def log_softmax(t, dim):
+        a = t.a - t.a.max(axis=dim, keepdims=True)
+        return Tensor(a - np.log(np.exp(a).sum(axis=dim, keepdims=True)), t.device)
+
+    @staticmethod
+    def isfinite(t):
+        return Tensor(np.isfinite(t.a), t.device)
+
+    def set_num_threads(self, n):
+        pass
+
+
+class Aligner:
+    """A wav2vec2 stand-in: 50 frames a second over 32 characters; on MPS it answers ``on_mps`` of the CPU's
+    logits. ``torchaudio``: it returns (emissions, lengths), as torchaudio's models do."""
+
+    def __init__(self, on_mps=lambda x: x, torchaudio=False):
+        self.device, self.on_mps, self.torchaudio, self.inputs = "cpu", on_mps, torchaudio, []
+
+    def to(self, device):
+        self.device = device
+        return self
+
+    def __call__(self, wave):
+        assert wave.device == self.device
+        self.inputs.append(wave.shape)
+        n = wave.shape[-1] // 320
+        logits = np.eye(32)[np.arange(n) % 32][None] * 5.0
+        if self.device == "mps":
+            logits = self.on_mps(logits)
+        out = Tensor(logits, self.device)
+        return (out, None) if self.torchaudio else SimpleNamespace(logits=out)
+
+
+def test_mlx_decodes_each_speech_chunk_on_its_own(mlx):
+    """As whisperx's pipeline: the VAD's chunks of up to 30 s, each decoded alone (no text carried over, no
+    timestamps: the alignment times the words), a silent one dropped; out of memory: MLX's cache cleared and the
+    chunk once more."""
+    mlx.chunks = [(1.0, 4.0), (6.0, 9.5), (12.0, 13.0)]
+    mlx.results = [{"segments": [{"text": " Hello, "}, {"text": "world."}]}, {"segments": []},
+                   RuntimeError("[METAL] Command buffer execution failed: Insufficient Memory"),
+                   {"segments": [{"text": "Again."}]}]
+    asr = TX.MlxAsr(None, FakeTorch(), "large-v3-turbo", "auto", 4).load()
+    assert (asr.device, asr.engine, asr.version, asr.gpu, asr.compute_type, asr.batch_size) == \
+        ("mlx", "mlx-whisper", "0.4.3", "Apple M4 Pro", "float16", 1)
+    assert mlx.holder.model_path == "/hf/mlx-community/whisper-large-v3-turbo"
+    assert mlx.vad_args == ("torch.device(cpu)", None, 0.5, 0.363, 30)           # load_model's VAD, on the CPU
+    pct = []
+    res = asr.transcribe(np.zeros(20 * SR, np.float32), "pt", pct.append)
+    assert res == {"language": "pt", "segments": [{"text": "Hello, world.", "start": 1.0, "end": 4.0},
+                                                  {"text": "Again.", "start": 12.0, "end": 13.0}]}
+    assert [n for n, _ in mlx.calls] == [3 * SR, int(3.5 * SR), SR, SR]
+    assert mlx.calls[0][1] == {"path_or_hf_repo": "/hf/mlx-community/whisper-large-v3-turbo", "language": "pt",
+                               "task": "transcribe", "verbose": None, "condition_on_previous_text": False,
+                               "word_timestamps": False, "without_timestamps": True, "best_of": 5}
+    assert [round(p) for p in pct] == [33, 67, 100] and mlx.cleared == 2         # after the OOM, after the block
+    asr.free()
+    assert mlx.holder.model is None and asr.model is None
+
+
+def test_mlx_clears_its_cache_along_a_long_block(mlx):
+    """Chunks of every length leave MLX buffers of every shape: its cache is cleared every 20 chunks."""
+    mlx.chunks = [(float(i), i + 0.5) for i in range(41)]
+    asr = TX.MlxAsr(None, FakeTorch(), "small", "en", 4).load()
+    asr.transcribe(np.zeros(45 * SR, np.float32), "en", lambda p: None)
+    assert len(mlx.calls) == 41 and mlx.cleared == 3
+
+
+def test_mlx_out_of_memory_twice_and_other_failures(mlx):
+    mlx.chunks = [(0.0, 2.0)]
+    oom = RuntimeError("[metal::malloc] Attempting to allocate 21474836480 bytes")
+    mlx.results = [oom, oom]
+    asr = TX.MlxAsr(None, FakeTorch(), "large-v3", "en", 4).load()
+    with pytest.raises(SystemExit) as exc:
+        asr.transcribe(np.zeros(3 * SR, np.float32), "en", lambda p: None)
+    assert exc.value.code == 5
+    mlx.results = [ValueError("a broken model")]
+    with pytest.raises(ValueError, match="broken"):
+        asr.transcribe(np.zeros(3 * SR, np.float32), "en", lambda p: None)
+    with pytest.raises(ValueError, match="distil-large-v2 has no MLX conversion"):
+        TX.MlxAsr(None, FakeTorch(), "distil-large-v2", "en", 4)
+    mlx.metal = False
+    with pytest.raises(RuntimeError, match="MLX does not see the Metal GPU"):
+        TX.MlxAsr(None, FakeTorch(), "large-v3", "en", 4).load()
+
+
+def test_mlx_detects_the_language_over_speech(mlx):
+    """faster-whisper's rule, on the GPU: the speech of the first 15 minutes in pieces of 30 s (up to 6); the
+    first piece above 0.5 decides, else the language most pieces chose, with its best probability."""
+    mlx.chunks = [(0.0, 50.0), (60.0, 200.0)]                     # 190 s of speech: the first 180 s
+    asr = TX.MlxAsr(None, FakeTorch(), "large-v3-turbo", "auto", 4).load()
+    window = np.zeros(900 * SR, np.float32)
+    mlx.probs = [{"pt": 0.40, "es": 0.35}, {"es": 0.45}, {"pt": 0.42}, {"pt": 0.38}, {"gl": 0.30}, {"pt": 0.33}]
+    assert asr.detect(window) == ("pt", 0.42)
+    assert mlx.mels == [((3000, 128), np.float16)] * 6 and mlx.probs == []
+    mlx.probs = [{"es": 0.20}, {"pt": 0.81}, {"es": 0.99}]
+    assert asr.detect(window) == ("pt", 0.81) and len(mlx.probs) == 1
+    mlx.probs = [{"en": 0.3}]
+    assert asr.detect_first(window) == ("en", 0.3)                # the first 30 s: one piece
+    asr.model.is_multilingual = False                             # an English-only model
+    assert asr.detect(window) == asr.detect_first(window) == ("en", 1.0)
+
+
+def test_mlx_that_does_not_load_transcribes_on_the_cpu(mlx, monkeypatch):
+    """No Metal GPU, a model that does not download, a broken mlx: the run goes on with faster-whisper on the
+    CPU and asr.json's warnings say why; with --device mlx the failure is the run's."""
+    mlx.metal = False
+    loaded = []
+
+    def load_model(name, device, compute_type, language, threads):
+        loaded.append((name, device, compute_type))
+        return SimpleNamespace()
+    mlx.whisperx.load_model = load_model
+    monkeypatch.setattr(TX, "pick_device", lambda torch, wanted, model=None: "mlx")
+    args = SimpleNamespace(device="auto", model="large-v3-turbo", language="auto", threads=4, batch_size=None)
+    notes = []
+    asr = TX.load_asr(args, FakeTorch(), mlx.whisperx, notes)
+    assert (asr.device, asr.engine, loaded) == ("cpu", None, [("large-v3-turbo", "cpu", "int8")])
+    assert notes == ["transcribed on the CPU, not on the Apple GPU: Whisper did not load with MLX "
+                     "(RuntimeError: MLX does not see the Metal GPU)"]
+    args.device = "mlx"
+    with pytest.raises(RuntimeError, match="Metal"):
+        TX.load_asr(args, FakeTorch(), mlx.whisperx, [])
+
+
+SEGS = [{"text": "Oi.", "start": 0.5, "end": 1.2}, {"text": "Bom dia a todos.", "start": 2.0, "end": 40.0}]
+
+
+@pytest.mark.parametrize("on_mps, agrees", [
+    (lambda x: x, True),
+    (lambda x: x + np.random.default_rng(0).normal(0.0, 1e-3, x.shape), True),     # float noise: the same characters
+    (lambda x: np.roll(x, 1, axis=-1), False),                                       # other characters
+    (lambda x: np.where(np.arange(x.shape[1])[None, :, None] == 3, np.nan, x), False),   # one frame NaN
+    (lambda x: x[:, :-1], False),                                                    # another number of frames
+])
+def test_alignment_stays_on_the_apple_gpu_only_when_it_answers_as_the_cpu(on_mps, agrees):
+    torch, model = FakeTorch(), Aligner(on_mps)
+    assert TX.mps_agrees(torch, model, {"type": "huggingface"}, np.zeros(60 * SR, np.float32), SEGS) is agrees
+    assert model.inputs == [(1, 30 * SR)] * 2              # the first segment of 2 s or more, up to 30 s: on both
+    assert model.device == ("mps" if agrees else "cpu") and torch.emptied == ([] if agrees else ["mps"])
+
+
+def test_alignment_on_the_apple_gpu_that_fails_or_has_no_speech_stays_on_the_cpu():
+    def broken(x):
+        raise RuntimeError("The operator 'aten::_ctc_loss' is not currently implemented for the MPS device")
+    torch, model = FakeTorch(), Aligner(broken, torchaudio=True)
+    assert TX.mps_agrees(torch, model, {"type": "torchaudio"}, np.zeros(5 * SR, np.float32), [{"start": 0.0, "end": 3.0}]) is False
+    assert model.device == "cpu" and torch.emptied == ["mps"] and model.inputs == [(1, 3 * SR)] * 2
+    assert TX.mps_agrees(torch, Aligner(torchaudio=True), {"type": "torchaudio"}, np.zeros(5 * SR, np.float32),
+                         [{"start": 0.2, "end": 1.0}]) is True                 # torchaudio's (emissions, lengths)
+    assert TX.mps_agrees(torch, Aligner(), {}, np.zeros(SR, np.float32), [{"text": "x"}]) is False      # no times
+    assert TX.mps_agrees(torch, Aligner(), {}, np.zeros(SR, np.float32), [{"start": 0.95, "end": 0.99}]) is False
+    assert TX.mps_runs(torch, Aligner(), {"type": "huggingface"}) is True
+    nan = Aligner(lambda x: x * np.nan)
+    assert TX.mps_runs(torch, nan, {"type": "huggingface"}) is False and nan.device == "cpu"
+
+
+class AlignWhisperx:
+    """whisperx.load_align_model and whisperx.align, recording the devices; ``fail_on``: devices where align
+    fails; ``old``: a whisperx without progress_callback."""
+
+    def __init__(self, fail_on=(), old=False):
+        self.loaded, self.ran, self.fail_on, self.old, self.model = [], [], set(fail_on), old, Aligner()
+
+    def load_align_model(self, language_code, device):
+        self.loaded.append((language_code, device))
+        self.model.device = device
+        return self.model, {"type": "huggingface", "language": language_code}
+
+    def align(self, segments, model, meta, audio, device, return_char_alignments=False, **kw):
+        if self.old and "progress_callback" in kw:
+            raise TypeError("align() got an unexpected keyword argument 'progress_callback'")
+        self.ran.append(device)
+        if device in self.fail_on:
+            raise RuntimeError(f"{device}: broken")
+        if "progress_callback" in kw:
+            kw["progress_callback"](50.0)
+        return {"segments": segments}
+
+
+def test_word_alignment_on_the_apple_gpu(monkeypatch):
+    torch, seen = FakeTorch(), []
+    progress = lambda phase, done_s, force=False: seen.append((phase, done_s))    # noqa: E731
+    audio = np.zeros(10 * SR, np.float32)
+    monkeypatch.setattr(TX, "mps_agrees", lambda torch, model, meta, audio, segs: bool(model.to("mps")))
+    wx = AlignWhisperx()
+    assert TX.align_words(wx, torch, SEGS, "pt", audio, "mps", 10.0, progress) == ({"segments": SEGS}, "mps")
+    assert (wx.loaded, wx.ran, seen) == ([("pt", "cpu")], ["mps"], [("align", 5.0)])   # loaded on the CPU, run on MPS
+    wx = AlignWhisperx(fail_on={"mps"})                                        # fails there: again, on the CPU
+    assert TX.align_words(wx, torch, SEGS, "pt", audio, "mps", 10.0, progress)[1] == "cpu"
+    assert wx.ran == ["mps", "cpu"] and wx.model.device == "cpu" and "mps" in torch.emptied
+    monkeypatch.setattr(TX, "mps_agrees", lambda *a: False)                    # answers otherwise: the CPU at once
+    wx = AlignWhisperx()
+    assert TX.align_words(wx, torch, SEGS, "pt", audio, "mps", 10.0, progress)[1] == "cpu" and wx.ran == ["cpu"]
+    wx = AlignWhisperx(fail_on={"cuda"})                                       # CUDA: a failure is the alignment's
+    with pytest.raises(RuntimeError, match="cuda: broken"):
+        TX.align_words(wx, torch, SEGS, "pt", audio, "cuda", 10.0, progress)
+    assert (wx.loaded, wx.ran) == ([("pt", "cuda")], ["cuda"])
+    wx = AlignWhisperx(old=True)
+    assert TX.align_words(wx, torch, SEGS, "pt", audio, "cpu", 10.0, progress)[1] == "cpu" and wx.ran == ["cpu"]
+
+
+class Turns:
+    """pyannote's turns as whisperx returns them (a DataFrame)."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __getitem__(self, columns):
+        return self
+
+    def itertuples(self, index=False):
+        return iter(self.rows)
+
+
+def test_speakers_on_the_apple_gpu_fall_back_to_the_cpu(monkeypatch):
+    """pyannote on MPS that fails: the speakers again, on the CPU, and diar-<d8>.json says where they came from.
+    A failure of access is not retried (the CPU would fail the same), nor one on CUDA."""
+    tried = []
+
+    def pipeline(args, dev):
+        tried.append(dev)
+
+        def run(audio, **kw):
+            if dev != "cpu":
+                raise RuntimeError(f"{dev}: unsupported operation")
+            return Turns([(3.0, 4.0, "SPEAKER_01"), (0.5, 2.5, "SPEAKER_00")])
+        return run
+    monkeypatch.setattr(TX, "token_present", lambda: True)
+    monkeypatch.setattr(TX, "diarization_pipeline", pipeline)
+    args = SimpleNamespace(diar_key="d", speakers="2", diarize_model="pyannote/x", min_speakers=2, max_speakers=2)
+    audio, progress = np.zeros(SR, np.float32), (lambda *a, **k: None)
+    doc = TX.run_diarization(args, FakeTorch(), audio, "mps", progress)
+    assert tried == ["mps", "cpu"]
+    assert (doc["diarized"], doc["reason"], doc["device"], doc["speakers_found"]) == (True, None, "cpu", 2)
+    assert doc["turns"] == [[0.5, 2.5, "SPEAKER_00"], [3.0, 4.0, "SPEAKER_01"]]
+    tried.clear()
+    doc = TX.run_diarization(args, FakeTorch(), audio, "cuda", progress)
+    assert tried == ["cuda"] and doc["diarized"] is False and doc["reason"].startswith("error: RuntimeError: cuda")
+
+    def gated(args, dev):
+        tried.append(dev)
+        raise GatedRepoError("Access to model pyannote/x is restricted")
+    tried.clear()
+    monkeypatch.setattr(TX, "diarization_pipeline", gated)
+    doc = TX.run_diarization(args, FakeTorch(), audio, "mps", progress)
+    assert tried == ["mps"] and (doc["diarized"], doc["reason"]) == (False, "no_access") and "device" not in doc
+
+
+@pytest.mark.parametrize("metal", [True, False])
+def test_the_setups_proof_on_a_mac(mlx, monkeypatch, capsys, metal):
+    """--check on Apple silicon: Whisper decodes a second on the GPU with MLX, the aligner runs on MPS, pyannote
+    loads there or on the CPU. Without MLX, the proof is the CPU's model (downloaded then) and mlx_error says why."""
+    mlx.metal = metal
+    wx = mlx.whisperx
+    aligner = AlignWhisperx()
+    wx.load_align_model = aligner.load_align_model
+    wx.load_model = lambda name, device, compute_type, language, threads: SimpleNamespace()
+    monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), wx))
+    monkeypatch.setattr(TX, "mlx_ready", lambda model=None: True)          # a Mac with the setup's mlx-whisper
+    monkeypatch.setattr(TX, "token_present", lambda: True)
+
+    def pipeline(args, dev):
+        if dev == "mps":
+            raise RuntimeError("MPS does not support float64")
+        return object()
+    monkeypatch.setattr(TX, "diarization_pipeline", pipeline)
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    args = TX.build_parser().parse_args(["--check", "--model", "large-v3-turbo", "--align", "pt", "--diarize"])
+    assert TX.check(args) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (out["ok"], out["model_ok"], out["mlx_whisper"], out["torch_device"]) == (True, True, "0.4.3", "mps")
+    assert (out["align"], out["align_device"], out["diarization"], out["diarization_device"]) == \
+        ({"pt": "ok"}, "mps", "ok", "cpu")
+    assert aligner.loaded == [("pt", "cpu")]                       # loaded on the CPU, then tried on MPS
+    if metal:
+        assert (out["device"], out["gpu"], out["mlx_error"]) == ("mlx", "Apple M4 Pro", None)
+        assert mlx.calls[0][1]["temperature"] == 0.0 and mlx.holder.model is None
+    else:
+        assert (out["device"], out["gpu"], out["mlx_error"]) == ("cpu", None, "RuntimeError: MLX does not see the Metal GPU")
+
+
+def test_a_run_on_the_apple_gpu(mlx, monkeypatch, tmp_path):
+    """A whole run with MLX: asr.json records the engine, its version, the chip and where the words were aligned;
+    a block's checkpoint is reused by the same engine only (one written by faster-whisper is decoded again)."""
+    wx = mlx.whisperx
+    wx.load_audio = lambda path: np.zeros(20 * SR, np.float32)
+    aligner = AlignWhisperx()
+    wx.load_align_model, wx.align = aligner.load_align_model, aligner.align
+    monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), wx))
+    monkeypatch.setattr(TX, "mlx_ready", lambda model=None: True)
+    monkeypatch.setattr(TX, "mps_agrees", lambda torch, model, meta, audio, segs: bool(model.to("mps")))
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    mlx.chunks = [(1.0, 4.0)]
+    video, asr_path = tmp_path / "v.mp4", tmp_path / "asr.json"
+    video.write_bytes(b"")
+    argv = [str(video), "--work", str(tmp_path), "--asr-out", str(asr_path), "--model", "large-v3-turbo", "--language", "pt"]
+    assert TX.main(argv) == 0
+    doc = json.loads(asr_path.read_text(encoding="utf-8"))
+    assert {k: doc[k] for k in ("device", "compute_type", "batch_size", "engine", "engine_version", "gpu", "align_device",
+                                "aligned", "warnings")} == \
+        {"device": "mlx", "compute_type": "float16", "batch_size": 1, "engine": "mlx-whisper", "engine_version": "0.4.3",
+         "gpu": "Apple M4 Pro", "align_device": "mps", "aligned": True, "warnings": []}
+    assert doc["segments"] == [{"text": "hello", "start": 1.0, "end": 4.0}]
+    part = tmp_path / "partial" / "chunk_000.json"
+    saved = json.loads(part.read_text(encoding="utf-8"))
+    assert saved["header"]["engine"] == "mlx-whisper 0.4.3"
+    asr_path.unlink()
+    mlx.calls.clear()
+    assert TX.main(argv) == 0 and mlx.calls == []                   # the same engine: from the checkpoint
+    del saved["header"]["engine"]                                    # a block faster-whisper decoded
+    part.write_text(json.dumps(saved), encoding="utf-8")
+    asr_path.unlink()
+    assert TX.main(argv) == 0 and len(mlx.calls) == 1

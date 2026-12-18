@@ -46,7 +46,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from . import TRANSCRIBE_DEFAULTS, TRANSCRIBE_VERSION, WHISPER_ALIASES, WHISPER_MODELS, cache
+from . import TRANSCRIBE_DEFAULTS, TRANSCRIBE_VERSION, WHISPER_ALIASES, WHISPER_MLX_MODELS, WHISPER_MODELS, cache
 from .common import as_posix, atomic_create_bytes, atomic_write_bytes, nfc_casefold, read_json, write_json
 
 __all__ = [
@@ -314,7 +314,10 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
     token = bool(status.get("token"))
     akey = asr_key(video_key, model, language)
     sdir = stage_dir(video_dir, akey)
-    out.update(model=model, language=language, device=status.get("device") or "cpu", akey=akey, sdir=sdir)
+    device = status.get("device") or "cpu"
+    if device == "mlx" and model not in WHISPER_MLX_MODELS:
+        device = "cpu"                           # a model without an MLX conversion: transcribe.py runs it there
+    out.update(model=model, language=language, device=device, akey=akey, sdir=sdir)
     done = asr_done(sdir, akey)
     if given is None and speakers_kept is not None:
         speakers, mode = speakers_kept, _mode(speakers_kept, token)
@@ -649,7 +652,10 @@ def note_lines(meta: dict) -> list[str]:
                + (f"(requested: {spk})" if asked else "(number detected automatically)"))
     else:
         who = f"speakers: {spk}" if asked else "speakers detected automatically"
-    human = (f"Subtitles generated automatically by the video-analysis skill (WhisperX {meta.get('whisperx')}, "
+    engine = f"WhisperX {meta.get('whisperx')}"
+    if meta.get("mlx_whisper"):
+        engine += f" with MLX Whisper {meta.get('mlx_whisper')} on the Apple GPU"
+    human = (f"Subtitles generated automatically by the video-analysis skill ({engine}, "
              f"{meta.get('model')}, language {meta.get('language')}, {who}). If you edit this file, the skill "
              "no longer replaces it.")
     return ["NOTE", human, _note_line(meta)]
@@ -868,12 +874,13 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
             asr = load_asr(sdir / "asr.json")
         if has_audio and need_asr:
             lock.check()   # cache.LockLost: another prepare.py took the lock meanwhile; nothing is published
+            extra = {k: asr.get(k) for k in ("engine", "engine_version", "gpu", "align_device") if asr.get(k)}
             cache.write_stage_json(sdir, STAGE, p["akey"], model=asr.get("model") or p["model"],
                                    language=asr.get("language"), language_probability=asr.get("language_probability"),
                                    language_requested=p["language"], device=asr.get("device"),
                                    compute_type=asr.get("compute_type"), aligned=asr.get("aligned"),
                                    whisperx=asr.get("whisperx"), timing_s=asr.get("timing_s"),
-                                   inputs={"video": as_posix(video)})
+                                   inputs={"video": as_posix(video)}, **extra)
         turns, diarized, reason, found = None, p["mode"] == "single", None, None
         if p["mode"] == "pyannote" and has_audio:
             d = load_diar(diar_path)
@@ -902,6 +909,8 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
                 "diar": p["dkey"], "whisperx": TRANSCRIBE_DEFAULTS["whisperx_version"], "model": p["model"],
                 "language": language, "language_requested": p["language"], "speakers": p["speakers"],
                 "speakers_found": found, "mode": p["mode"], "diarized": bool(diarized), "reason": reason}
+        if asr.get("engine") == "mlx-whisper" and asr.get("engine_version"):
+            meta["mlx_whisper"] = asr["engine_version"]     # only then: the NOTE of a CPU or CUDA run is unchanged
         text = render_vtt(cues, language, meta)
         cache_vtt = sdir / f"{p['dkey']}-{TRANSCRIBE_DEFAULTS['render_version']}.vtt"
         try:

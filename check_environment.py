@@ -30,7 +30,8 @@ and permissions then come out [MISSING], --apply-permissions writes nothing, and
 null with the reason under "error" (exit code 1).
 
 Items: python (3.10+), ffmpeg and ffprobe (5.1+), numpy, pillow (9.1+), central-folder, permissions and
-transcription come out [OK] or [MISSING] (transcription [WARN] on an Intel Mac, which cannot run it; a
+transcription come out [OK] or [MISSING] (transcription [WARN] on an Intel Mac, which cannot run it, and on a
+Mac with Apple silicon whose transcription runs on the CPU instead of the GPU; a
 version that cannot be read counts as new enough); each [MISSING] tool or library names the command that
 installs it on this system; agents and workflow come out [OK] or [WARN] (without the copies, the skill runs in
 inline mode and passes the script inline to the Workflow); speakers comes out [OK] or [WARN] (without a
@@ -43,7 +44,8 @@ open Claude Code session may keep the previous version in memory.
 
 --install-transcription creates %USERPROFILE%\\whisperx-env (or the folder in VA_WHISPERX_ENV) with uv and its
 own Python 3.12, installs whisperx 3.8.6 and the PyTorch build of this machine (CUDA by the NVIDIA driver,
-else CPU), downloads NLTK's punkt into it and proves it all with scripts/transcribe.py --check, which
+else CPU) and, on a Mac with Apple silicon and macOS 14 or newer, mlx-whisper 0.4.3 with MLX 0.32.5, which runs Whisper on the
+GPU; downloads NLTK's punkt into it and proves it all with scripts/transcribe.py --check, which
 downloads the Whisper model, the alignment model of each language in TRANSCRIBE_DEFAULTS["setup_languages"]
 (today Portuguese's) and, with a token, pyannote's (to the Hugging Face cache). It skips what is already
 there. It takes several GB and can take tens of minutes.
@@ -253,10 +255,12 @@ def action_install_transcription() -> dict:
 def transcription_item() -> dict:
     """The transcription environment: [OK] when it works and the setup already downloaded the default Whisper
     model and the alignment models of the setup's languages; [WARN] on a machine that cannot run it (an Intel
-    Mac: the setup ends without it); [MISSING] otherwise (without it, every video needs its .vtt)."""
+    Mac: the setup ends without it) and on a Mac with Apple silicon whose transcription would not run on the GPU
+    (no mlx-whisper, another version, or a macOS older than 14: it works, on the CPU); [MISSING] otherwise
+    (without it, every video needs its .vtt)."""
     st = environment.transcription_status()
     keys = ("env", "python", "python_version", "version", "expected", "torch", "backend", "device", "gpu",
-            "default_model", "token", "models", "nltk_data", "login_command")
+            "default_model", "mlx", "mlx_problem", "forced", "token", "models", "nltk_data", "login_command")
     extra = {k: st.get(k) for k in keys}
     if st["state"] == "unsupported":
         return item("transcription", "warn", st["detail"], **extra), st
@@ -268,6 +272,10 @@ def transcription_item() -> dict:
     if not st["ready"]:
         return item("transcription", "missing", f"{st['detail']}, but the models are not downloaded yet "
                     "(--install-transcription downloads them)", **extra), st
+    if st.get("mlx_problem"):
+        fix = " (--install-transcription installs it)" if st["mlx_problem"] in ("absent", "version") else ""
+        return item("transcription", "warn", f"{st['detail']}: videos without subtitles are transcribed here, but "
+                    f"{st['mlx_detail']}{fix}", **extra), st
     return item("transcription", "ok", f"{st['detail']}: videos without subtitles are transcribed here", **extra), st
 
 
@@ -358,7 +366,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="backup of settings.json and merge of the Read/Edit/Write rules of the central folder")
     ap.add_argument("--install-transcription", dest="install_transcription", action="store_true",
                     help="creates or repairs the WhisperX environment of the videos without subtitles (uv, Python 3.12, "
-                         "whisperx 3.8.6, the PyTorch build of this machine, the models; several GB)")
+                         "whisperx 3.8.6, the PyTorch build of this machine, mlx-whisper on Apple silicon, the "
+                         "models; several GB)")
     ap.add_argument("--install-deepface", dest="install_deepface", action="store_true",
                     help="optional: creates the DeepFace environment of the webcam timeline (python -m venv, "
                          "deepface==0.0.104, YuNet weights; about 350 MB)")

@@ -7,7 +7,7 @@ prepare.py runs it, one video at a time, for a video without subtitles (scripts/
 
     <env python> -B transcribe.py VIDEO --work DIR --asr-out DIR/asr.json --model M --language auto|xx
         [--diar-out DIR/diar-<d8>.json --diar-key d8 --speakers S [--min-speakers N] [--max-speakers N]]
-        [--device auto|cpu|cuda] [--batch-size N] [--threads N] [--progress FILE --vid vN] [--watch-stdin]
+        [--device auto|cpu|cuda|mlx] [--batch-size N] [--threads N] [--progress FILE --vid vN] [--watch-stdin]
 
 and the setup proves the environment with it, downloading the models on the way:
 
@@ -21,6 +21,14 @@ segments keep their own times) -> asr.json. With --diar-out: pyannote's speaker 
 `hf auth login` saved -> diar-<d8>.json. Without access (no token, the model's conditions not accepted) or
 when pyannote fails, it writes "diarized": false and the reason, and exits 0: the subtitles come out without
 speakers. An asr.json already complete (same model and language) is kept: only the diarization runs.
+
+Where it runs (--device, else the VA_TRANSCRIBE_DEVICE variable, else auto): on a Mac with Apple silicon and
+the mlx-whisper of the setup, Whisper runs on the GPU with MLX (MlxAsr: whisperx's VAD chunks, each decoded
+on its own, as the faster-whisper pipeline does), and the alignment and the speakers run on the GPU too, with
+PyTorch's MPS: the alignment only when its model answers there as on the CPU (mps_agrees), and both go back
+to the CPU when MPS fails. On an NVIDIA GPU from Volta on, everything on CUDA; elsewhere, the CPU. When MLX does
+not load, the transcription runs on the CPU and asr.json says why (its "warnings"). --device cpu keeps
+everything on the CPU.
 
 Exit codes: 0 ok · 2 arguments · 3 the environment does not load, or its Python is older than 3.10 (then
 the only output is the [MISSING] line of the verifier) · 4 a model download failed (--check) ·
@@ -51,8 +59,19 @@ SCHEMA_ASR = "va.asr/1"
 SCHEMA_DIAR = "va.diar/1"
 MIN_GPU_CAPABILITY = (7, 0)   # TRANSCRIBE_DEFAULTS["gpu_min_compute_cap"]: older GPUs transcribe on the CPU
 CHUNK_VERSION = 1             # the header of partial/chunk_NNN.json
+DEVICES = ("auto", "cpu", "cuda", "mlx")
+DEVICE_ENV = "VA_TRANSCRIBE_DEVICE"   # the --device of every run, when the command line gives none
 DEFAULTS = {"chunk_s": 600.0, "chunk_search_s": 30.0, "detect_window_s": 900.0, "detect_segments": 6,
-            "batch_cuda": 16, "batch_cpu": 8, "diarize_model": "pyannote/speaker-diarization-community-1"}
+            "batch_cuda": 16, "batch_cpu": 8, "diarize_model": "pyannote/speaker-diarization-community-1",
+            # faster-whisper's detect_language: a window whose most likely language passes this decides
+            "detect_threshold": 0.5,
+            # MLX (Apple silicon): whisperx's VAD and its merge into chunks of up to 30 s (load_model's defaults),
+            # Whisper's temperature fallback sampling the best of 5, and MLX's buffer cache cleared every 20
+            # chunks (chunks of every length leave buffers of every shape: memory that grows over a long video)
+            "vad_onset": 0.500, "vad_offset": 0.363, "vad_chunk_s": 30, "mlx_best_of": 5, "mlx_clear_every": 20,
+            # the alignment on the Apple GPU (MPS): kept there when the most likely character of 98% of the frames
+            # is the CPU's, over one piece of this video's speech (the first segment of 2 s or more, up to 30 s)
+            "mps_agreement": 0.98, "mps_piece_s": [2.0, 30.0]}
 
 
 def _pipe_peek():
@@ -244,8 +263,15 @@ def default_threads():
     return max(1, min(16, n if sys.platform == "darwin" else n // 2))
 
 
+_OOM = ("out of memory", "insufficient memory", "outofmemory", "[metal::malloc]")
+
+
 def is_oom(exc):
-    return "out of memory" in str(exc).lower() or type(exc).__name__ == "OutOfMemoryError"
+    """Out of memory: CUDA's and PyTorch's ("out of memory", OutOfMemoryError, MPS's "MPS backend out of
+    memory") and Metal's under MLX ("Insufficient Memory", kIOGPUCommandBufferCallbackErrorOutOfMemory, a
+    buffer larger than [metal::malloc] allows)."""
+    text = str(exc).lower()
+    return any(k in text for k in _OOM) or type(exc).__name__ == "OutOfMemoryError"
 
 
 def clean_number(v):
@@ -300,17 +326,68 @@ def load_libs():
     return torch, whisperx
 
 
-def pick_device(torch, wanted):
-    """auto: CUDA only on a GPU from Volta on (TRANSCRIBE_DEFAULTS["gpu_min_compute_cap"]): torch still sees a
-    Pascal or Maxwell card, but CTranslate2's float16 needs 7.0 and the cu128 build has no kernels for it."""
+def default_device():
+    """The --device of a command line that gives none: VA_TRANSCRIBE_DEVICE when it holds one of DEVICES (cpu
+    keeps the whole transcription on the CPU, on any machine), else auto."""
+    value = os.environ.get(DEVICE_ENV, "").strip().lower()
+    return value if value in DEVICES else "auto"
+
+
+def cuda_usable(torch):
+    """CUDA only on a GPU from Volta on (TRANSCRIBE_DEFAULTS["gpu_min_compute_cap"]): torch still sees a Pascal
+    or Maxwell card, but CTranslate2's float16 needs 7.0 and the cu128 build has no kernels for it."""
+    try:
+        return bool(torch.cuda.is_available()) and tuple(torch.cuda.get_device_capability(0)) >= MIN_GPU_CAPABILITY
+    except Exception:
+        return False
+
+
+def mps_usable(torch):
+    """PyTorch sees the GPU of Apple silicon (MPS)."""
+    try:
+        return bool(torch.backends.mps.is_available())
+    except Exception:
+        return False
+
+
+def mlx_ready(model=None):
+    """Whisper can run on the GPU with MLX here: a Mac (MLX has no build for Intel Macs) whose environment has the
+    mlx-whisper of the setup, and a model converted for it (va.WHISPER_MLX_MODELS); MlxAsr.load says whether the
+    Metal GPU answers."""
+    if sys.platform != "darwin" or (model is not None and model not in va.WHISPER_MLX_MODELS):
+        return False
+    return version_of("mlx-whisper") == va.TRANSCRIBE_DEFAULTS["mlx_whisper_version"]
+
+
+def pick_device(torch, wanted, model=None):
+    """Where Whisper runs: ``mlx`` (the GPU of Apple silicon), ``cuda`` or ``cpu``. auto: MLX when mlx_ready
+    (for ``model``, when given), else CUDA when cuda_usable, else the CPU."""
+    if wanted in ("cpu", "cuda", "mlx"):
+        return wanted
+    if mlx_ready(model):
+        return "mlx"
+    return "cuda" if cuda_usable(torch) else "cpu"
+
+
+def pick_torch_device(torch, wanted):
+    """Where the alignment and the speakers run (PyTorch): ``cpu`` and ``cuda`` as asked; else CUDA when
+    cuda_usable, the GPU of Apple silicon (``mps``) when PyTorch sees it, else the CPU."""
     if wanted in ("cpu", "cuda"):
         return wanted
+    if cuda_usable(torch):
+        return "cuda"
+    return "mps" if mps_usable(torch) else "cpu"
+
+
+def empty_cache(torch, device):
+    """Hand the memory PyTorch keeps for a GPU back to the system."""
     try:
-        if not torch.cuda.is_available():
-            return "cpu"
-        return "cuda" if tuple(torch.cuda.get_device_capability(0)) >= MIN_GPU_CAPABILITY else "cpu"
+        if device == "cuda":
+            torch.cuda.empty_cache()
+        elif device == "mps":
+            torch.mps.empty_cache()
     except Exception:
-        return "cpu"
+        pass
 
 
 def version_of(dist):
@@ -321,8 +398,16 @@ def version_of(dist):
         return None
 
 
+def short(exc, n=300):
+    """``Name: message`` of an exception, on one line."""
+    return f"{type(exc).__name__}: {' '.join(str(exc).split())[:n]}"
+
+
 class Asr:
-    """The Whisper model and its settings, reloaded with a lighter compute type when memory runs out."""
+    """The Whisper model and its settings, reloaded with a lighter compute type when memory runs out
+    (faster-whisper, through whisperx's pipeline: CUDA or the CPU)."""
+
+    engine = None    # asr.json's "engine": faster-whisper's is the default, written as none
 
     def __init__(self, whisperx, torch, model, device, language, batch_size, threads):
         self.whisperx, self.torch = whisperx, torch
@@ -377,37 +462,333 @@ class Asr:
                 log(f"ERROR: out of memory even with batch 1: {exc}")
                 sys.exit(5)
 
+    def detect(self, window):
+        """(language, probability): faster-whisper's detect_language over up to 6 speech windows (Silero VAD)."""
+        lang, prob, _ = self.model.model.detect_language(audio=window, vad_filter=True,
+                                                         language_detection_segments=DEFAULTS["detect_segments"])
+        return lang, prob
+
+    def detect_first(self, window):
+        """whisperx's own detection: the first 30 s, without a probability."""
+        return self.model.detect_language(window), None
+
+
+def mlx_device_name(mx):
+    """The name of the GPU MLX runs on ("Apple M4 Pro"), or None."""
+    for get in (getattr(mx, "device_info", None), getattr(getattr(mx, "metal", None), "device_info", None)):
+        try:
+            name = (get() or {}).get("device_name") if get else None
+        except Exception:
+            name = None
+        if name:
+            return str(name)
+    return None
+
+
+def clear_mlx_cache(mx):
+    """Free the buffers MLX keeps for reuse (it never frees what is still in use: the model stays)."""
+    for clear in (getattr(mx, "clear_cache", None), getattr(getattr(mx, "metal", None), "clear_cache", None)):
+        if clear is not None:
+            try:
+                clear()
+                return
+            except Exception:
+                continue
+
+
+def mlx_model_path(repo, weights):
+    """The folder of an MLX model in the Hugging Face cache: its config.json and its weights, downloaded when they
+    are not all there, so that mlx-whisper loads it from disk without asking the Hub at every run."""
+    from huggingface_hub import snapshot_download
+    files = [*va.TRANSCRIBE_DEFAULTS["mlx_files"], weights]
+    try:
+        path = snapshot_download(repo, allow_patterns=files, local_files_only=True)
+        if all(os.path.isfile(os.path.join(path, f)) for f in files):
+            return path
+    except Exception:
+        pass
+    return snapshot_download(repo, allow_patterns=files)
+
+
+def load_vad(torch):
+    """whisperx's VAD (pyannote's segmentation, the model whisperx ships: no download), on the CPU, with the
+    thresholds of whisperx.load_model: the same chunks the faster-whisper pipeline transcribes."""
+    from whisperx.vads import Pyannote
+    return Pyannote(torch.device("cpu"), token=None, vad_onset=DEFAULTS["vad_onset"],
+                    vad_offset=DEFAULTS["vad_offset"], chunk_size=DEFAULTS["vad_chunk_s"])
+
+
+class MlxAsr:
+    """Whisper on the GPU of Apple silicon, with MLX (mlx-whisper). As whisperx's faster-whisper pipeline does,
+    its VAD cuts each block into chunks of up to 30 s of speech, and each chunk is decoded on its own: no text
+    carried over from the chunk before (which can turn one bad chunk into a loop), no timestamps (the alignment
+    times the words), greedy, with Whisper's temperature fallback (the best of 5 samples). mlx-whisper has no beam
+    search, the pipeline's 5 beams. A chunk Whisper finds silent is dropped. Same interface as Asr."""
+
+    engine = "mlx-whisper"
+
+    def __init__(self, whisperx, torch, model, language, threads):
+        if model not in va.WHISPER_MLX_MODELS:
+            raise ValueError(f"{model} has no MLX conversion (the models that have one: "
+                             f"{', '.join(sorted(va.WHISPER_MLX_MODELS))})")
+        self.whisperx, self.torch = whisperx, torch
+        self.name, self.device, self.language = model, "mlx", language
+        self.compute_type, self.batch_size = "float16", 1
+        self.threads = threads or default_threads()
+        self.repo, self.weights = va.WHISPER_MLX_MODELS[model]
+        self.version = version_of("mlx-whisper")
+        self.mx = self.mlx_whisper = self.model = self.vad = self.path = self.gpu = None
+        self.decoded = 0
+
+    def load(self):
+        self.free()
+        import mlx.core as mx
+        import mlx_whisper
+        from mlx_whisper.transcribe import ModelHolder
+        metal = getattr(getattr(mx, "metal", None), "is_available", None)
+        if metal is not None and not metal():
+            raise RuntimeError("MLX does not see the Metal GPU")
+        self.mx, self.mlx_whisper = mx, mlx_whisper
+        self.gpu = mlx_device_name(mx)
+        self.path = mlx_model_path(self.repo, self.weights)
+        log(f"loading {self.name} on {self.gpu or 'the Apple GPU'} with MLX (mlx-whisper {self.version}, "
+            f"{self.compute_type})")
+        self.model = ModelHolder.get_model(self.path, mx.float16)   # the model mlx_whisper.transcribe reuses
+        self.vad = load_vad(self.torch)
+        return self
+
+    def clear(self):
+        gc.collect()
+        if self.mx is not None:
+            clear_mlx_cache(self.mx)
+
+    def free(self):
+        if self.model is None and self.vad is None:
+            return
+        try:
+            from mlx_whisper.transcribe import ModelHolder
+            ModelHolder.model = ModelHolder.model_path = None
+        except Exception:
+            pass
+        self.model = self.vad = None
+        self.clear()
+
+    def chunks(self, audio):
+        """whisperx's VAD over ``audio`` and its merge into chunks of up to 30 s: [{"start", "end"}] in seconds
+        ([] without speech)."""
+        import numpy as np
+        from whisperx.vads import Pyannote
+        wave = Pyannote.preprocess_audio(np.ascontiguousarray(audio, dtype=np.float32))
+        scores = self.vad({"waveform": wave, "sample_rate": SR})
+        return Pyannote.merge_chunks(scores, DEFAULTS["vad_chunk_s"], onset=DEFAULTS["vad_onset"],
+                                     offset=DEFAULTS["vad_offset"])
+
+    def decode(self, piece, language, **options):
+        """One chunk -> its text ("" when Whisper finds it silent). Out of memory: MLX's cache cleared and the
+        chunk tried once more; exit 5 when it fails again."""
+        import numpy as np
+        kwargs = {"path_or_hf_repo": self.path, "language": language, "task": "transcribe", "verbose": None,
+                  "condition_on_previous_text": False, "word_timestamps": False, "without_timestamps": True,
+                  "best_of": DEFAULTS["mlx_best_of"], **options}
+        piece = np.ascontiguousarray(piece, dtype=np.float32)
+        for attempt in (1, 2):
+            try:
+                res = self.mlx_whisper.transcribe(piece, **kwargs)
+                break
+            except Exception as exc:
+                if not is_oom(exc):
+                    raise
+                if attempt == 2:
+                    log(f"ERROR: out of memory on the Apple GPU, even with MLX's cache cleared: {exc}")
+                    sys.exit(5)
+                log("out of memory on the Apple GPU: MLX's cache cleared, the chunk again")
+                self.clear()
+        self.decoded += 1
+        if self.decoded % DEFAULTS["mlx_clear_every"] == 0:
+            self.clear()
+        texts = (str(s.get("text") or "").strip() for s in res.get("segments") or [])
+        return " ".join(t for t in texts if t)
+
+    def transcribe(self, audio, language, callback):
+        """One block -> {"segments": [{"text", "start", "end"}]}, times from the block's start (as whisperx's)."""
+        chunks = self.chunks(audio)
+        segments = []
+        for i, c in enumerate(chunks):
+            text = self.decode(audio[int(c["start"] * SR):int(c["end"] * SR)], language)
+            if text:
+                segments.append({"text": text, "start": round(float(c["start"]), 3), "end": round(float(c["end"]), 3)})
+            callback(100.0 * (i + 1) / len(chunks))
+        self.clear()
+        return {"segments": segments, "language": language}
+
+    def detect(self, window):
+        """faster-whisper's detect_language with vad_filter, on the GPU: the speech of ``window`` (its VAD chunks,
+        joined) cut into up to 6 pieces of 30 s; the first piece whose most likely language passes 0.5 decides,
+        else the language most pieces chose, with its best probability. An English-only model: en."""
+        import numpy as np
+        if not self.model.is_multilingual:
+            return "en", 1.0
+        chunks = self.chunks(window)
+        speech = (np.concatenate([window[int(c["start"] * SR):int(c["end"] * SR)] for c in chunks])
+                  if chunks else window)
+        return self._vote(speech[: DEFAULTS["detect_segments"] * 30 * SR])
+
+    def detect_first(self, window):
+        """The first 30 s, as mlx-whisper's own transcribe detects it."""
+        if not self.model.is_multilingual:
+            return "en", 1.0
+        return self._vote(window[: 30 * SR])
+
+    def _vote(self, speech):
+        import numpy as np
+        from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+        votes = {}
+        for i in range(0, max(len(speech), 1), N_SAMPLES):
+            mel = log_mel_spectrogram(np.ascontiguousarray(speech[i:i + N_SAMPLES], dtype=np.float32),
+                                      n_mels=self.model.dims.n_mels, padding=N_SAMPLES)
+            _, probs = self.model.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(self.mx.float16))
+            lang = max(probs, key=probs.get)
+            if probs[lang] > DEFAULTS["detect_threshold"]:
+                return lang, float(probs[lang])
+            votes.setdefault(lang, []).append(float(probs[lang]))
+        lang = max(votes, key=lambda k: len(votes[k]))
+        return lang, max(votes[lang])
+
+    def prove(self):
+        """A second of silence through the GPU, as a chunk goes: MLX loads, runs and answers (the setup's proof)."""
+        import numpy as np
+        self.decode(np.zeros(SR, dtype=np.float32), "en", temperature=0.0)
+
+
+def load_asr(args, torch, whisperx, notes):
+    """The Whisper of this run (pick_device): MLX on Apple silicon; when MLX does not load (no Metal GPU, a model
+    that does not download, a broken package), faster-whisper on the CPU, with the reason in ``notes``, unless
+    --device mlx asked for MLX."""
+    device = pick_device(torch, args.device, args.model)
+    if device == "mlx":
+        asr = None
+        try:
+            asr = MlxAsr(whisperx, torch, args.model, args.language, args.threads)
+            return asr.load()
+        except Exception as exc:
+            if args.device == "mlx":
+                raise
+            if asr is not None:
+                asr.free()
+            log(f"MLX did not load ({short(exc)}): transcribing on the CPU")
+            notes.append(f"transcribed on the CPU, not on the Apple GPU: Whisper did not load with MLX ({short(exc)})")
+            device = "cpu"
+    return Asr(whisperx, torch, args.model, device, args.language, args.batch_size, args.threads).load()
+
 
 def detect_language(asr, audio, work, progress):
-    """auto: faster-whisper's detect_language over up to 6 speech windows (Silero VAD) of the first 15
-    minutes; whisperx's own (the first 30 s) only if that fails. Kept in partial/language.json, so a resumed
-    run keeps the language of the blocks already done."""
+    """auto: faster-whisper's detect_language over up to 6 speech windows of the first 15 minutes (with MLX, the
+    same rule on the GPU: MlxAsr.detect); the first 30 s only if that fails. Kept in partial/language.json, so a
+    resumed run keeps the language of the blocks already done."""
     path = os.path.join(work, "partial", "language.json")
     saved = read_json(path)
     if isinstance(saved, dict) and saved.get("model") == asr.name and saved.get("language"):
         return saved["language"], saved.get("probability")
     progress("language", 0.0, force=True)
     window = audio[: int(DEFAULTS["detect_window_s"] * SR)]
-    prob = None
     try:
-        lang, prob, _ = asr.model.model.detect_language(audio=window, vad_filter=True,
-                                                        language_detection_segments=DEFAULTS["detect_segments"])
+        lang, prob = asr.detect(window)
     except Exception as exc:
         log(f"detection over speech windows failed ({type(exc).__name__}: {exc}); using the first 30 s")
-        lang = asr.model.detect_language(window)
+        lang, prob = asr.detect_first(window)
     prob = clean_number(prob)
     log(f"language: {lang}" + (f" ({prob:.2f})" if prob is not None else ""))
     write_json(path, {"model": asr.name, "language": lang, "probability": prob})
     return lang, prob
 
 
+def _emissions(torch, model, meta, wave, device):
+    """The alignment model's log-probabilities over ``wave`` on ``device``, back on the CPU (as whisperx.align
+    computes them: torchaudio's models return (emissions, lengths), Hugging Face's .logits)."""
+    with torch.inference_mode():
+        out = model(wave.to(device))
+        em = out[0] if meta.get("type") == "torchaudio" else out.logits
+        return torch.log_softmax(em.float(), dim=-1)[0].cpu()
+
+
+def mps_agrees(torch, model, meta, audio, segments):
+    """Whether the alignment model answers on the GPU of Apple silicon (MPS) as on the CPU, over a piece of this
+    video's speech: the first segment of 2 s or more (the first segment when none is), up to 30 s. The most likely
+    character of each frame must be the CPU's in 98% of the frames, and every value finite: a wrong answer from
+    the GPU would only misplace the words, silently. The model stays on MPS when it agrees, else on the CPU."""
+    import numpy as np
+    lo, hi = DEFAULTS["mps_piece_s"]
+    timed = [s for s in segments if isinstance(s.get("start"), (int, float)) and isinstance(s.get("end"), (int, float))]
+    seg = next((s for s in timed if s["end"] - s["start"] >= lo), timed[0] if timed else None)
+    if seg is None:
+        return False
+    piece = audio[int(seg["start"] * SR):int(min(seg["end"], seg["start"] + hi) * SR)]
+    if len(piece) < SR // 10:
+        return False
+    wave = torch.from_numpy(np.ascontiguousarray(piece, dtype=np.float32)).unsqueeze(0)
+    try:
+        cpu = _emissions(torch, model, meta, wave, "cpu")
+        model.to("mps")
+        gpu = _emissions(torch, model, meta, wave, "mps")
+        same = tuple(cpu.shape) == tuple(gpu.shape)
+        agree = float((cpu.argmax(-1) == gpu.argmax(-1)).float().mean()) if same else 0.0
+        ok = same and bool(torch.isfinite(gpu).all()) and agree >= DEFAULTS["mps_agreement"]
+    except Exception as exc:
+        log(f"alignment on the Apple GPU (MPS) failed ({short(exc)}): on the CPU")
+        ok = False
+    else:
+        log(f"alignment on the Apple GPU (MPS): {agree:.1%} of the frames agree with the CPU"
+            + ("" if ok else ": on the CPU"))
+    if not ok:
+        model.to("cpu")
+        empty_cache(torch, "mps")
+    return ok
+
+
+def align_words(whisperx, torch, segments, lang, audio, device, duration, progress):
+    """whisperx's word alignment -> (its result, the device it ran on). On the GPU of Apple silicon (MPS) only when
+    mps_agrees; a failure there is retried on the CPU."""
+    model_a, meta = whisperx.load_align_model(language_code=lang, device="cpu" if device == "mps" else device)
+    if device == "mps" and not mps_agrees(torch, model_a, meta, audio, segments):
+        device = "cpu"
+
+    def acb(*a, **k):
+        pct = next((float(x) for x in list(a) + list(k.values()) if isinstance(x, (int, float))), None)
+        if pct is not None:
+            progress("align", duration * min(100.0, max(0.0, pct)) / 100.0)
+
+    def run(model, dev):
+        try:
+            return whisperx.align(segments, model, meta, audio, dev, return_char_alignments=False,
+                                  progress_callback=acb)
+        except TypeError:
+            return whisperx.align(segments, model, meta, audio, dev, return_char_alignments=False)
+
+    try:
+        try:
+            result = run(model_a, device)
+        except Exception as exc:
+            if device != "mps":
+                raise
+            log(f"alignment on the Apple GPU (MPS) failed ({short(exc)}): on the CPU")
+            model_a.to("cpu")
+            empty_cache(torch, "mps")
+            device = "cpu"
+            result = run(model_a, device)
+    finally:
+        model_a = None
+        gc.collect()
+        empty_cache(torch, device)
+    return result, device
+
+
 def run_asr(args, torch, whisperx, audio, duration, progress):
     """ASR (in checkpointed blocks) and alignment -> the asr.json document."""
     t0 = time.perf_counter()
     timing, notes = {}, []
-    device = pick_device(torch, args.device)
-    asr = Asr(whisperx, torch, args.model, device, args.language, args.batch_size, args.threads).load()
-    if device == "cpu":
+    asr = load_asr(args, torch, whisperx, notes)
+    device = asr.device
+    if device != "cuda":     # the CPU's threads: faster-whisper's, and MLX's VAD
         try:
             torch.set_num_threads(asr.threads)
         except Exception:
@@ -424,6 +805,8 @@ def run_asr(args, torch, whisperx, audio, duration, progress):
     for i, (s, e) in enumerate(chunks):
         part = os.path.join(args.work, "partial", f"chunk_{i:03d}.json")
         header = {"version": CHUNK_VERSION, "model": args.model, "language": lang, "start": s, "end": e}
+        if asr.engine:       # another engine's blocks are not reused (faster-whisper's header stays as it was)
+            header["engine"] = f"{asr.engine} {asr.version}"
         saved = read_json(part)
         if isinstance(saved, dict) and saved.get("header") == header and isinstance(saved.get("segments"), list):
             segments += saved["segments"]
@@ -447,36 +830,30 @@ def run_asr(args, torch, whisperx, audio, duration, progress):
     batch, compute = asr.batch_size, asr.compute_type
     asr.free()
     t2 = time.perf_counter()
-    aligned = False
+    aligned, align_device = False, None
     if segments:
         progress("align", 0.0, force=True)
         try:
-            model_a, meta = whisperx.load_align_model(language_code=lang, device=device)
-
-            def acb(*a, **k):
-                pct = next((float(x) for x in list(a) + list(k.values()) if isinstance(x, (int, float))), None)
-                if pct is not None:
-                    progress("align", duration * min(100.0, max(0.0, pct)) / 100.0)
-            try:
-                result = whisperx.align(segments, model_a, meta, audio, device, return_char_alignments=False,
-                                        progress_callback=acb)
-            except TypeError:
-                result = whisperx.align(segments, model_a, meta, audio, device, return_char_alignments=False)
+            result, align_device = align_words(whisperx, torch, segments, lang, audio,
+                                               pick_torch_device(torch, args.device), duration, progress)
             segments = clean_segments(result.get("segments"))
             aligned = True
-            del model_a
-            gc.collect()
         except Exception as exc:
             msg = " ".join(str(exc).split())[:300]
             log(f"alignment skipped: {type(exc).__name__}: {msg}")
             notes.append(f"word alignment skipped ({type(exc).__name__}: {msg}): the cues keep the segments' times")
     timing["align"] = round(time.perf_counter() - t2, 1)
     timing["total"] = round(time.perf_counter() - t0, 1)
-    return {"schema": SCHEMA_ASR, "complete": True, "whisperx": version_of("whisperx"), "model": args.model,
-            "device": device, "compute_type": compute, "batch_size": batch, "threads": asr.threads,
-            "language": lang, "language_probability": prob, "language_requested": args.language,
-            "aligned": aligned, "duration_s": round(duration, 3), "has_speech": bool(segments), "chunks": len(chunks),
-            "timing_s": timing, "warnings": notes, "segments": segments, "created": iso_now()}
+    doc = {"schema": SCHEMA_ASR, "complete": True, "whisperx": version_of("whisperx"), "model": args.model,
+           "device": device, "compute_type": compute, "batch_size": batch, "threads": asr.threads,
+           "language": lang, "language_probability": prob, "language_requested": args.language,
+           "aligned": aligned, "duration_s": round(duration, 3), "has_speech": bool(segments), "chunks": len(chunks),
+           "timing_s": timing, "warnings": notes, "segments": segments, "created": iso_now()}
+    if asr.engine:           # only another engine than faster-whisper's: asr.json stays as it was for those
+        doc.update(engine=asr.engine, engine_version=asr.version, gpu=asr.gpu)
+    if align_device is not None:
+        doc["align_device"] = align_device
+    return doc
 
 
 def token_present():
@@ -487,8 +864,19 @@ def token_present():
         return False
 
 
+def diarization_pipeline(args, device):
+    """whisperx's pyannote pipeline on ``device``, with the token `hf auth login` saved."""
+    from whisperx.diarize import DiarizationPipeline
+    pipe = DiarizationPipeline(model_name=args.diarize_model, token=None, device=device)
+    if getattr(pipe, "model", None) is None:
+        raise RuntimeError("pyannote returned no pipeline: 'NoneType' object has no attribute 'to'")
+    return pipe
+
+
 def run_diarization(args, torch, audio, device, progress):
-    """pyannote's turns -> the diar-<d8>.json document; never raises (diarized: false and the reason)."""
+    """pyannote's turns -> the diar-<d8>.json document; never raises (diarized: false and the reason). On the GPU
+    of Apple silicon (MPS), a failure that is not one of access is retried on the CPU; ``device`` records where
+    the turns came from."""
     t0 = time.perf_counter()
     doc = {"schema": SCHEMA_DIAR, "complete": True, "key": args.diar_key, "speakers": args.speakers,
            "mode": "pyannote", "model": args.diarize_model, "min_speakers": args.min_speakers,
@@ -499,15 +887,6 @@ def run_diarization(args, torch, audio, device, progress):
         log("diarization skipped: no Hugging Face token (hf auth login)")
         return doc
     progress("diarize", 0.0, force=True)
-    try:
-        from whisperx.diarize import DiarizationPipeline
-        pipe = DiarizationPipeline(model_name=args.diarize_model, token=None, device=device)
-        if getattr(pipe, "model", None) is None:
-            raise RuntimeError("pyannote returned no pipeline: 'NoneType' object has no attribute 'to'")
-    except Exception as exc:
-        doc["reason"] = classify_failure(exc, has_token)
-        log(f"diarization skipped ({doc['reason']}): {type(exc).__name__}: {exc}")
-        return doc
     kwargs = {}
     if args.min_speakers is not None and args.min_speakers == args.max_speakers:
         kwargs["num_speakers"] = args.min_speakers
@@ -516,21 +895,36 @@ def run_diarization(args, torch, audio, device, progress):
             kwargs["min_speakers"] = args.min_speakers
         if args.max_speakers is not None:
             kwargs["max_speakers"] = args.max_speakers
-    try:
-        df = pipe(audio, **kwargs)
-        if isinstance(df, tuple):
-            df = df[0]
-        turns = []
-        for row in df[["start", "end", "speaker"]].itertuples(index=False):
-            s, e = clean_number(row[0]), clean_number(row[1])
-            if s is not None and e is not None and e >= s:
-                turns.append([s, e, str(row[2])])
-        turns.sort(key=lambda t: (t[0], t[1]))
-        doc.update(diarized=True, turns=turns, speakers_found=len({t[2] for t in turns}))
-        log(f"diarization: {len(turns)} turns, {doc['speakers_found']} speakers")
-    except Exception as exc:
-        doc["reason"] = classify_failure(exc, has_token)
-        log(f"diarization failed ({doc['reason']})")
+    for dev in ([device, "cpu"] if device == "mps" else [device]):
+        pipe, ran = None, False
+        try:
+            pipe = diarization_pipeline(args, dev)
+            ran = True
+            df = pipe(audio, **kwargs)
+            if isinstance(df, tuple):
+                df = df[0]
+            turns = []
+            for row in df[["start", "end", "speaker"]].itertuples(index=False):
+                s, e = clean_number(row[0]), clean_number(row[1])
+                if s is not None and e is not None and e >= s:
+                    turns.append([s, e, str(row[2])])
+            turns.sort(key=lambda t: (t[0], t[1]))
+            doc.update(diarized=True, reason=None, turns=turns, speakers_found=len({t[2] for t in turns}), device=dev)
+            log(f"diarization: {len(turns)} turns, {doc['speakers_found']} speakers ({dev})")
+            break
+        except Exception as exc:
+            doc["reason"] = classify_failure(exc, has_token)
+            if dev == "mps" and doc["reason"].startswith("error"):
+                log(f"diarization on the Apple GPU (MPS) failed ({short(exc)}): on the CPU")
+                pipe = None
+                gc.collect()
+                empty_cache(torch, "mps")
+                continue
+            if ran:
+                log(f"diarization failed ({doc['reason']})")
+            else:
+                log(f"diarization skipped ({doc['reason']}): {type(exc).__name__}: {exc}")
+            break
     doc["timing_s"] = round(time.perf_counter() - t0, 1)
     return doc
 
@@ -546,15 +940,14 @@ def transcribe(args):
     saved = read_json(args.asr_out)
     keep = (isinstance(saved, dict) and saved.get("schema") == SCHEMA_ASR and saved.get("complete") is True
             and saved.get("model") == args.model and saved.get("language_requested") == args.language)
+    device = pick_torch_device(torch, args.device)   # the diarization's; asr.json's "device" is only a record
     if keep:
         log("asr.json already complete: only the diarization runs")
-        device = pick_device(torch, args.device)    # this run's device; asr.json's "device" is only a record
-        if saved.get("device") and saved.get("device") != device:
+        if args.diar_out and saved.get("device") and saved.get("device") != device:
             log(f"ASR made on {saved.get('device')}; diarization on {device}")
     else:
         doc = run_asr(args, torch, whisperx, audio, duration, progress)
         write_json(args.asr_out, doc)
-        device = doc["device"]
         log(f"asr.json: {len(doc['segments'])} segments, {doc['language']}, {doc['timing_s']}")
     if args.diar_out:
         doc = run_diarization(args, torch, audio, device, progress)
@@ -564,32 +957,76 @@ def transcribe(args):
     return 0
 
 
+def mps_runs(torch, model, meta):
+    """The alignment model runs on the GPU of Apple silicon (MPS) and answers finite values (the setup's proof,
+    over a second of quiet noise: whether it answers as the CPU is mps_agrees' question, over real speech). The
+    model goes back to the CPU."""
+    import numpy as np
+    wave = torch.from_numpy((np.random.default_rng(0).standard_normal(SR) * 0.01).astype(np.float32)).unsqueeze(0)
+    try:
+        model.to("mps")
+        return bool(torch.isfinite(_emissions(torch, model, meta, wave, "mps")).all())
+    except Exception as exc:
+        log(f"the alignment model does not run on the Apple GPU (MPS): {short(exc)}")
+        return False
+    finally:
+        model.to("cpu")
+        empty_cache(torch, "mps")
+
+
 def check(args):
     """The setup's proof: the libraries load, and the Whisper model, the alignment models and (with
-    --diarize and a token) pyannote load too, which downloads them. The last line of stdout is a JSON."""
+    --diarize and a token) pyannote load too, which downloads them. The last line of stdout is a JSON.
+    On Apple silicon, Whisper also decodes a second on the GPU with MLX; when MLX fails, the CPU's model is
+    proved instead (the transcriptions then run there) and ``mlx_error`` says why. ``torch_device``,
+    ``align_device`` and ``diarization_device``: where the alignment and the speakers run (mps: the Apple GPU)."""
     torch, whisperx = load_libs()
-    device = pick_device(torch, args.device)
+    device = pick_device(torch, args.device, args.model)
+    tdev = pick_torch_device(torch, args.device)
     out = {"ok": False, "python": sys.version.split()[0], "whisperx": version_of("whisperx"),
            "torch": getattr(torch, "__version__", None), "ctranslate2": version_of("ctranslate2"),
-           "pyannote_audio": version_of("pyannote.audio"), "device": device, "gpu": None, "vram_mb": None,
-           "model": args.model, "model_ok": False, "align": {}, "diarization": None, "error": None}
+           "pyannote_audio": version_of("pyannote.audio"), "mlx_whisper": version_of("mlx-whisper"),
+           "mlx": version_of("mlx"), "device": device, "torch_device": tdev, "gpu": None, "vram_mb": None,
+           "model": args.model, "model_ok": False, "mlx_error": None, "align": {}, "align_device": None,
+           "diarization": None, "diarization_device": None, "error": None}
+    code = 0
+    if device == "mlx":
+        asr = None
+        try:
+            asr = MlxAsr(whisperx, torch, args.model, None, args.threads)
+            asr.load()
+            out["gpu"] = asr.gpu
+            asr.prove()
+            out["model_ok"] = True
+        except Exception as exc:
+            out["mlx_error"] = short(exc)
+            log(f"Whisper does not run on the Apple GPU with MLX ({out['mlx_error']}): proving the CPU's model")
+            device = out["device"] = "cpu"
+        finally:
+            if asr is not None:
+                asr.free()
     if device == "cuda":
         try:
             props = torch.cuda.get_device_properties(0)
             out["gpu"], out["vram_mb"] = props.name, int(props.total_memory / 2**20)
         except Exception:
             pass
-    code = 0
-    try:
-        asr = Asr(whisperx, torch, args.model, device, None, None, args.threads).load()
-        asr.free()
-        out["model_ok"] = True
-    except Exception as exc:
-        out["error"] = f"{args.model}: {type(exc).__name__}: {' '.join(str(exc).split())[:300]}"
-        code = 4
+    if not out["model_ok"]:
+        try:
+            asr = Asr(whisperx, torch, args.model, device, None, None, args.threads).load()
+            asr.free()
+            out["model_ok"] = True
+        except Exception as exc:
+            out["error"] = f"{args.model}: {type(exc).__name__}: {' '.join(str(exc).split())[:300]}"
+            code = 4
     for lang in args.align or []:
         try:
-            model_a, _meta = whisperx.load_align_model(language_code=lang, device=device)
+            model_a, meta = whisperx.load_align_model(language_code=lang, device="cpu" if tdev == "mps" else tdev)
+            if tdev == "mps":
+                adev = "mps" if mps_runs(torch, model_a, meta) else "cpu"
+                out["align_device"] = adev if out["align_device"] in (None, adev) else "cpu"
+            else:
+                out["align_device"] = tdev
             del model_a
             gc.collect()
             out["align"][lang] = "ok"
@@ -601,14 +1038,19 @@ def check(args):
         if not has_token:
             out["diarization"] = "no_token"
         else:
-            try:
-                from whisperx.diarize import DiarizationPipeline
-                pipe = DiarizationPipeline(model_name=args.diarize_model, token=None, device=device)
-                if getattr(pipe, "model", None) is None:
-                    raise RuntimeError("pyannote returned no pipeline: 'NoneType' object has no attribute 'to'")
-                out["diarization"] = "ok"
-            except Exception as exc:
-                out["diarization"] = classify_failure(exc, has_token)
+            for dev in ([tdev, "cpu"] if tdev == "mps" else [tdev]):
+                try:
+                    diarization_pipeline(args, dev)
+                    out["diarization"], out["diarization_device"] = "ok", dev
+                    break
+                except Exception as exc:
+                    out["diarization"] = classify_failure(exc, has_token)
+                    if not (dev == "mps" and out["diarization"].startswith("error")):
+                        break
+                    log(f"pyannote does not load on the Apple GPU (MPS): {short(exc)}")
+                finally:
+                    gc.collect()
+                    empty_cache(torch, dev)
     out["ok"] = code == 0
     print(json.dumps(out, ensure_ascii=False), flush=True)
     return code
@@ -630,7 +1072,9 @@ def build_parser():
     ap.add_argument("--diarize-model", default=DEFAULTS["diarize_model"])
     ap.add_argument("--diarize", action="store_true", help="--check: also load pyannote")
     ap.add_argument("--align", action="append", help="--check: an alignment model to load (language code)")
-    ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+    ap.add_argument("--device", default=default_device(), choices=list(DEVICES),
+                    help=f"where Whisper runs: mlx is the GPU of Apple silicon; cpu also keeps the alignment and the "
+                         f"speakers on the CPU (default: {DEVICE_ENV}, else auto)")
     ap.add_argument("--batch-size", type=int)
     ap.add_argument("--threads", type=int)
     ap.add_argument("--progress")
@@ -649,6 +1093,11 @@ def main(argv=None):
     # transformers, loading an alignment model published only as pytorch_model.bin (the Portuguese one), starts a
     # background thread that downloads the Hub bot's safetensors conversion: 1.2 GB that is never loaded
     os.environ.setdefault("DISABLE_SAFETENSORS_CONVERSION", "true")
+    # before torch loads: on the Apple GPU (MPS), an operation PyTorch has no Metal code for runs on the CPU
+    # instead of failing the alignment or the speakers
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    # pyannote 4 reports each use of its models to its own server (OpenTelemetry) unless told not to
+    os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "false")
     ap = build_parser()
     args = ap.parse_args(argv)
     if args.check:

@@ -278,6 +278,17 @@ def test_note_says_how_many_speakers_were_found():
     assert "speakers detected automatically)" in human(mode="pyannote", diarized=True, speakers="auto")
 
 
+def test_note_names_the_apple_gpu_when_mlx_transcribed():
+    """Whisper on the Mac's GPU (MLX): the NOTE's sentence says so. Without that key, the sentence of a CPU or
+    CUDA transcript stays word for word as it was."""
+    base = {"version": TRANSCRIBE_VERSION, "whisperx": "3.8.6", "model": "large-v3-turbo", "language": "en",
+            "mode": "single", "diarized": True, "speakers": "1", "speakers_found": 1}
+    assert T.note_lines(base)[1].startswith("Subtitles generated automatically by the video-analysis skill "
+                                            "(WhisperX 3.8.6, large-v3-turbo, language en, 1 speaker).")
+    assert "(WhisperX 3.8.6 with MLX Whisper 0.4.3 on the Apple GPU, large-v3-turbo, language en, 1 speaker)." in \
+        T.note_lines({**base, "mlx_whisper": "0.4.3"})[1]
+
+
 def test_render_vtt_cleans_text():
     text = T.render_vtt([{"start": 1, "end": 1, "speaker": None, "text": "a --> b\nc"}, {"start": 2, "end": 3, "text": " "}],
                         None, {"version": "x"})
@@ -471,6 +482,21 @@ def test_plan_without_a_token_and_with_a_gpu(tmp_path):
     assert (gpu["device"], gpu["model"]) == ("cuda", "large-v3")
 
 
+def test_plan_on_apple_silicon(tmp_path):
+    """A Mac whose Whisper runs on the GPU (MLX): every model with an MLX conversion runs there, and one without
+    (distil-large-v2) on the CPU, which its estimate counts. The transcript's key is the same on every device: what
+    the GPU made is reused when the transcription later runs on the CPU (VA_TRANSCRIBE_DEVICE=cpu), and back."""
+    mac = {**STATUS, "device": "mlx"}
+    p = plan(tmp_path, status=mac)
+    assert (p["device"], p["model"], p["akey"]) == ("mlx", "large-v3-turbo", plan(tmp_path)["akey"])
+    assert plan(tmp_path, {"whisper_model": "large-v3"}, status=mac)["device"] == "mlx"
+    assert plan(tmp_path, {"whisper_model": "distil-large-v2"}, status=mac)["device"] == "cpu"
+    mlx = T.estimate_seconds(3600, "mlx", "large-v3-turbo", "asr", "pyannote")
+    assert TRANSCRIBE_DEFAULTS["cost"]["cpu"]["startup_s"] < mlx < T.estimate_seconds(3600, "cpu", "large-v3-turbo",
+                                                                                      "asr", "pyannote")
+    assert T.estimate_seconds(3600, "mlx", "large-v3", "asr", "pyannote") > mlx
+
+
 def test_plan_failed_diarization_is_tried_again(tmp_path):
     p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("3")})
     finish_asr(p)
@@ -639,6 +665,42 @@ def test_make_transcribes_writes_next_to_the_video_and_reuses(tmp_path, video, m
     assert drv2.calls == [] and res2["state"] == "cached" and res2["sidecar"] is None
     assert any("appeared next to the video" in w for w in res2["warnings"])      # the sidecar is already there
     assert res2["vtt"] == res2["cache_vtt"]
+
+
+class MlxDriver(FakeDriver):
+    """transcribe.py on a Mac's GPU: asr.json says which engine ran, its version, the chip and where the words
+    were aligned."""
+
+    def __call__(self, cmd, log_path, env=None):
+        code = super().__call__(cmd, log_path, env)
+        out = Path(cmd[cmd.index("--asr-out") + 1])
+        doc = read_json(out)
+        doc.update(device="mlx", compute_type="float16", engine="mlx-whisper", engine_version="0.4.3",
+                   gpu="Apple M4 Pro", align_device="mps")
+        write_json(out, doc)
+        return code
+
+
+def test_make_on_the_apple_gpu_says_so(tmp_path, video, monkeypatch):
+    """stage.json keeps the engine, its version, the chip and the alignment's device; the NOTE names MLX Whisper,
+    also when the subtitles are rendered again from the cache. A transcript made elsewhere has none of it."""
+    p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status={**STATUS, "device": "mlx"})
+    res = make(tmp_path, video, monkeypatch, MlxDriver(), p=p)
+    stage = read_json(Path(res["sdir"]) / "stage.json")
+    assert ({k: stage.get(k) for k in ("device", "compute_type", "engine", "engine_version", "gpu", "align_device")}
+            == {"device": "mlx", "compute_type": "float16", "engine": "mlx-whisper", "engine_version": "0.4.3",
+                "gpu": "Apple M4 Pro", "align_device": "mps"})
+    assert "(WhisperX 3.8.6 with MLX Whisper 0.4.3 on the Apple GPU, large-v3-turbo, language en," in \
+        res["vtt"].read_text(encoding="utf-8")
+    assert T.read_note(res["vtt"])["mlx_whisper"] == "0.4.3"
+    res["vtt"].unlink()
+    again = make(tmp_path, video, monkeypatch, FakeDriver(), p=plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}))
+    assert again["state"] == "cached" and again["vtt"].read_bytes() == res["cache_vtt"].read_bytes()
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    cpu = make(other, video, monkeypatch, FakeDriver(), p=plan(other, {"num_speakers": T.parse_num_speakers("2")}))
+    assert "mlx_whisper" not in T.read_note(cpu["cache_vtt"]) and "MLX" not in cpu["cache_vtt"].read_text(encoding="utf-8")
+    assert "engine" not in read_json(Path(cpu["sdir"]) / "stage.json")
 
 
 def test_make_without_access_gives_subtitles_without_speakers(tmp_path, video, monkeypatch):

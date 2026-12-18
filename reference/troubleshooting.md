@@ -432,7 +432,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** on a CPU, the transcription takes 2 to 3 times the length of the video (measured on a 4-core 2017
   laptop: 2.7; the speech 1.2×, the times of the words 0.4×, the speakers 1.0×), more on a machine busy with
   other work, and the whole video is transcribed, even with `--range`. With an NVIDIA GPU, the environment may have the CPU
-  build of PyTorch: the `device` of the `transcription` item says `cpu`.
+  build of PyTorch: the `device` of the `transcription` item says `cpu`. On a Mac with Apple silicon, the same `cpu`
+  (instead of `mlx`) means Whisper is not running on the GPU ("On a Mac with Apple silicon…", below).
 - **What to do:** let it run in the background: it happens once per video, and the blocks of ~10 min are
   checkpoints, so an interruption loses at most one block. For a quicker and rougher pass,
   `whisper_model: small`. With an NVIDIA GPU and `device: cpu`, run `--install-transcription` again: it
@@ -445,6 +446,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   have the transcription killed by the system (on Linux, the out-of-memory killer): the `detail` then says
   that the process was killed by a signal.
 - **What to do:** close what uses the GPU or the memory, or `whisper_model: large-v3-turbo` (or `medium`).
+  On a Mac with Apple silicon the GPU shares the machine's memory: before this error, MLX's cache was cleared
+  and the chunk tried once more, so what holds the memory is another program.
 
 ### `the WhisperX environment does not load` (exit code 3 or 4)
 
@@ -473,10 +476,31 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** an NVIDIA GPU older than Volta (compute capability below 7.0: GTX 9xx, GTX 10xx, Quadro P).
   The PyTorch 2.8 CUDA 12.8 build has no code for it and Whisper's `float16` needs 7.0, so the setup
   installs the CPU build and the transcription uses `large-v3-turbo` on the CPU. The driver being too old
-  (below 528; on Linux, 525) has the same effect. An AMD or Intel GPU, and the Mac's GPU, are never used.
+  (below 528; on Linux, 525) has the same effect. An AMD or Intel GPU is never used. A Mac: the next entry.
 - **What to do:** nothing; it works, only slower. Forcing a CUDA build (`VA_TORCH_BACKEND=cu126`) does not
   make these cards transcribe. An environment installed on such a card before this check is reinstalled
   with the CPU build by `/video-analysis setup` (step 6).
+
+### On a Mac with Apple silicon, the transcription runs on the CPU
+
+- **Cause:** Whisper runs on the GPU with MLX Whisper, which step 6 installs on macOS 14 or newer. The
+  `transcription` item comes out `[WARN]` (`device: cpu`, and `mlx_problem` in `--json`) when MLX Whisper
+  is missing or of another version (`absent`, `version`: an environment made before, or changed by hand) or
+  when macOS is older than 14 (`macos`: MLX has no build for it). A transcription whose warnings say
+  `transcribed on the CPU, not on the Apple GPU: Whisper did not load with MLX (…)` had MLX installed, but
+  it did not load (the end of the error is there; `transcribe.log` has all of it). A model without an MLX
+  conversion (`distil-large-v2`, `distil-small.en`, `distil-large-v3.5`) always runs on the CPU, and so
+  does everything with the variable `VA_TRANSCRIBE_DEVICE=cpu`.
+- **What to do:** `absent` or `version`, or MLX that did not load → `/video-analysis setup`, step 6: it
+  installs MLX Whisper and proves it on the GPU (if it still does not run there, its result says why, and
+  the transcription goes on, on the CPU). `macos` → update macOS to 14 or newer and run step 6 again, or
+  leave it: it works, only slower.
+- **The times of the words and the speakers** run on the GPU too (PyTorch's MPS), each one only where it
+  works there; the times of the words also only when, on a piece of each video, the GPU gives the same
+  characters as the CPU. Otherwise they run on the CPU, by themselves: `transcribe.log` says why, and
+  `stage.json` in `transcript-<a8>/` (`device`, `engine`, `gpu`, `align_device`) and `diar-<d8>.json`
+  (`device`) say where each part ran. If the GPU misbehaves anyway, `VA_TRANSCRIBE_DEVICE=cpu` in the
+  environment of Claude Code keeps the whole transcription on the CPU.
 
 ### The first transcription on a recent NVIDIA GPU spends minutes before starting
 

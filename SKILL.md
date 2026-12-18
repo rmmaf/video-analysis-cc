@@ -65,7 +65,7 @@ script starts, where the restricted mode cannot see them. Paths and the objectiv
 | `--language xx` | `language` | language of the reports (default: that of the objective, which step 3 passes; without it, `en`) |
 | `--speakers "SPEAKER_01=Name;…"` | `speakers` | real names of the speakers in the subtitles |
 | `--num-speakers N` | `num_speakers` | how many people speak, for a video the skill transcribes: `3`, a range `2-4`, a minimum `4+`, `auto`, or `1` (no speaker separation), with numbers from 1 to 20 (more people than that: a minimum, `20+`); per video, `v1=3; v2=auto`. Without it, step 4 asks |
-| `--whisper-model NAME` | `whisper_model` | Whisper model of the transcription (default `large-v3-turbo` on a CPU and on a Mac, `large-v3` on an NVIDIA GPU) |
+| `--whisper-model NAME` | `whisper_model` | Whisper model of the transcription (default `large-v3-turbo` on a CPU and on a Mac, where it runs on the GPU with MLX; `large-v3` on an NVIDIA GPU) |
 | `--audio-language xx` | `audio_language` | language spoken in the video, for the transcription (default `auto`: detected over the speech); `--language` is the reports' |
 | `--sensitivity low\|normal\|high` | `sensitivity` | `high` catches smaller changes (more frames); `low`, the opposite |
 | `--ignore-region x,y,w,h` | `ignore_region` | region (fractions of the frame) left out of the comparison: webcam, clock |

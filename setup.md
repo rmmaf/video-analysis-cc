@@ -23,6 +23,13 @@ without asking for permission for each file, and a video without subtitles is tr
 needs, has no build for it: the setup ends with that warning, and every video needs its `.vtt`. Steps 6
 and 7 do not apply there, and `speakers` stays `[WARN]` too.
 
+**On a Mac with Apple silicon (M1 to M5), the transcription uses the GPU.** Step 6 installs MLX Whisper
+with WhisperX, and Whisper runs on the GPU with Apple's MLX (macOS 14 or newer). A transcription that
+works, but would run on the CPU, comes out `[WARN]`: without MLX Whisper, or with another version of it (the
+detail ends with `(--install-transcription installs it)`: step 6 adds it, also to an environment made
+before), or on a macOS older than 14 (MLX has no build for it: the transcription stays on the CPU, and the
+setup ends with that warning).
+
 **The installed agents and workflow never come out `[MISSING]`, only `[WARN]`.** Without the copies in
 `~/.claude/agents/`, or with copies different from the skill's, the analysis runs in `inline` mode,
 which works the same and spends a little more per agent. Without the workflow saved in
@@ -53,11 +60,11 @@ person's "yes" (the transcription rows with step 6; the token with step 7; DeepF
 | the two agent roles | `~/.claude/agents/video-analysis-*.md` | delete the two files |
 | the saved workflow | `~/.claude/workflows/video-analysis.js` | delete the file |
 | the permission rules for the central folder | `~/.claude/settings.json` | restore `settings.json.bak-<date>` |
-| the transcription environment (WhisperX, PyTorch and NLTK's punkt) | `~/whisperx-env/` | delete the folder |
+| the transcription environment (WhisperX, PyTorch, NLTK's punkt and, on Apple silicon, MLX Whisper) | `~/whisperx-env/` | delete the folder |
 | uv, when the machine has none and pip accepts it | the user's Python scripts folder (`pip install --user uv==0.13.13`) | `python -m pip uninstall uv` |
 | the Python 3.12 of that environment, which uv downloads when the machine has none | the folder that `uv python dir` prints | `uv python uninstall 3.12` |
 | the packages uv downloaded | the folder that `uv cache dir` prints | `uv cache clean` |
-| the models: Whisper, Portuguese alignment, pyannote | `~/.cache/huggingface/hub/` (or under `HF_HOME`) | delete the `models--*` folders (the cache may hold other programs' models) |
+| the models: Whisper (on Apple silicon, its MLX conversion), Portuguese alignment, pyannote | `~/.cache/huggingface/hub/` (or under `HF_HOME`) | delete the `models--*` folders (the cache may hold other programs' models) |
 | the Hugging Face token (the person saves it) | `~/.cache/huggingface/token` | `hf auth logout`, with the `hf` of the environment |
 | the DeepFace environment and the YuNet weights | `~/deepface-env/` and `~/.deepface/weights/face_detection_yunet_2023mar.onnx` | delete the environment folder and the YuNet file (the `weights` folder is DeepFace's and may hold other models) |
 
@@ -113,8 +120,11 @@ terms of `winget`, the Windows elevation prompt (UAC) and every `sudo` are the p
      set, or `~/.claude`.
 3. **Resolve the `[MISSING]` items in step order, one at a time.** The order follows the
    dependencies: each step only needs what the previous ones left ready. Steps 4 and 5 apply even
-   when the rest is `[OK]`. Steps 7 and 8 are optional: offer each one once, at the end, when `speakers`
-   or `deepface` comes out `[WARN]`; step 7 only once `transcription` is `[OK]`.
+   when the rest is `[OK]`. A `transcription` `[WARN]` whose detail ends with
+   `(--install-transcription installs it)` (a Mac with Apple silicon, transcribing on the CPU) is resolved
+   by step 6 too. Steps 7 and 8 are optional: offer each one once, at the end, when `speakers` or
+   `deepface` comes out `[WARN]`; step 7 only once the transcription works (`[OK]`, or the `[WARN]` of a Mac
+   with Apple silicon that transcribes on its CPU).
 4. **Each action carries one of two marks:**
    - **you run it**: show the command, say in one sentence what it changes on the machine and run it
      only after the person's "yes". The four actions of the verifier (`--install-agents`,
@@ -333,16 +343,18 @@ with a `[WARN]` (PyTorch 2.8 has no build for that processor), and every video n
 **Say what it costs** before the "yes":
 
 - a Python environment of its own, `~/whisperx-env/`, with whisperx 3.8.6 and PyTorch 2.8 (3.7 GB with the
-  CPU build), plus the models, which the proof downloads: the default Whisper model of the machine
-  (`large-v3-turbo`, 1.6 GB, on a CPU and on a Mac; `large-v3`, about 3 GB, on an NVIDIA GPU with 8 GB or
-  more) and the Portuguese alignment model (1.2 GB). On a machine without NVIDIA, about 6.5 GB in all, and
-  9 minutes on the connection where it was measured; with NVIDIA, more (the CUDA build of PyTorch and
-  `large-v3`);
+  CPU build; on a Mac with Apple silicon, also MLX Whisper and Apple's MLX, about 150 MB to download), plus
+  the models, which the proof downloads: the default Whisper model of the machine (`large-v3-turbo`, 1.6 GB:
+  on a CPU, and on a Mac with Apple silicon its MLX conversion, of the same size; `large-v3`, about 3 GB, on
+  an NVIDIA GPU with 8 GB or more) and the Portuguese alignment model (1.2 GB). On a machine without NVIDIA,
+  about 6.5 GB in all, and 9 minutes on the connection where it was measured; with NVIDIA, more (the CUDA
+  build of PyTorch and `large-v3`);
 - then each video without subtitles is transcribed once, before its first analysis. On a CPU it is slow:
   on the 4-core 2017 laptop where it was measured, 2.7 times the length of the video (25 min for a 9-min
-  meeting: the speech 1.2×, the times of the words 0.4×, the speakers 1.0×); a newer CPU is faster, and an
-  NVIDIA GPU should take minutes per hour (not measured). The estimate of each analysis gives the figure,
-  and the result stays in the video's cache and next to the video.
+  meeting: the speech 1.2×, the times of the words 0.4×, the speakers 1.0×); a newer CPU is faster. An
+  NVIDIA GPU, and the GPU of a Mac with Apple silicon (M4, M5…), should take minutes per hour of video (not
+  measured). The estimate of each analysis gives the figure, and the result stays in the video's cache and
+  next to the video.
 
 **You run it**, after the "yes", always with `run_in_background` (wait for the notification):
 
@@ -360,18 +372,26 @@ python "<skill folder>/check_environment.py" --install-transcription
   downloads that Python when the machine lacks it.
 - Installs whisperx 3.8.6 with the PyTorch build of the machine: CUDA with an NVIDIA GPU whose driver is
   recent enough (`cu128` from driver 570; `cu126` from 528 on Windows and from 525 on Linux; read from
-  `nvidia-smi`), CPU otherwise and on every Mac. A GPU older than Volta (compute capability below 7.0: GTX
-  9xx and 10xx) transcribes on the CPU: the CUDA builds and Whisper's float16 do not support it. The
-  variable `VA_TORCH_BACKEND` forces one (`cpu`, `cu126`, `cu128`…).
+  `nvidia-smi`), CPU otherwise, and PyPI's build on a Mac (which also reaches the GPU of Apple silicon,
+  through MPS). A GPU older than Volta (compute capability below 7.0: GTX 9xx and 10xx) transcribes on the
+  CPU: the CUDA builds and Whisper's float16 do not support it. The variable `VA_TORCH_BACKEND` forces one
+  (`cpu`, `cu126`, `cu128`…).
+- On a Mac with Apple silicon and macOS 14 or newer, also installs **MLX Whisper** 0.4.3 with Apple's MLX
+  0.32.5, which runs Whisper on the GPU (WhisperX's own Whisper, CTranslate2, has no Mac GPU support).
 - Downloads NLTK's punkt, which the alignment uses, straight from NLTK's repository into the environment
   (NLTK's own downloader fails behind some proxies): the zip of a fixed commit, checked by its SHA-256
   before anything is extracted.
 - Then the **proof**: `scripts/transcribe.py --check` loads the default Whisper model and the Portuguese
   alignment model and, with the token of step 7, pyannote, downloading them on the way. A proof that cannot
-  import whisperx reinstalls it once.
+  import whisperx reinstalls it once. On Apple silicon, Whisper also decodes a second of audio on the GPU;
+  if MLX does not run there, the proof loads the CPU's model instead and the result says so (the videos are
+  then transcribed on the CPU).
 - A part already in place is skipped, and a download that failed resumes when it runs again: running it
   again repairs the environment. Other languages download their alignment model at first use.
-- **Mac**: Apple silicon only, on the CPU. WhisperX's Whisper (CTranslate2) does not use the Mac's GPU.
+- **Mac**: Apple silicon only. Whisper runs on the GPU with MLX Whisper; the times of the words and the
+  speakers run on the GPU too (PyTorch's MPS), each one only where it works there (the times of the words
+  also only when they come out as on the CPU, checked on each video), else on the CPU. The variable
+  `VA_TRANSCRIBE_DEVICE=cpu` keeps the whole transcription on the CPU, on any machine.
 
 If it fails, the item's `detail` says where; the most common causes (proxy, SSL, a download that stalls,
 pip refusing to install uv) are in [`reference/troubleshooting.md`](reference/troubleshooting.md), "Local
