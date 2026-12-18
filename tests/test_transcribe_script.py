@@ -480,7 +480,7 @@ def test_mlx_decodes_each_speech_chunk_on_its_own(mlx):
     assert [n for n, _ in mlx.calls] == [3 * SR, int(3.5 * SR), SR, SR]
     assert mlx.calls[0][1] == {"path_or_hf_repo": "/hf/mlx-community/whisper-large-v3-turbo", "language": "pt",
                                "task": "transcribe", "verbose": None, "condition_on_previous_text": False,
-                               "word_timestamps": False, "without_timestamps": True, "best_of": 5, "sample_len": 444}
+                               "word_timestamps": False, "without_timestamps": True, "best_of": 5, "sample_len": 224}
     assert [round(p) for p in pct] == [33, 67, 100] and mlx.cleared == 2         # after the OOM, after the block
     asr.free()
     assert mlx.holder.model is None and asr.model is None

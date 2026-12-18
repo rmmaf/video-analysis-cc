@@ -637,14 +637,14 @@ class MlxAsr:
                                      offset=DEFAULTS["vad_offset"])
 
     def decode(self, piece, language, **options):
-        """One chunk -> its text ("" when Whisper finds it silent). Up to 444 tokens, as faster-whisper's 448 with
-        the 4 of the prompt: mlx-whisper's own limit, half the context (224), would cut a chunk of fast speech in a
-        language of many tokens per word, and without timestamps the rest of the chunk is never decoded. Out of
-        memory: MLX's cache cleared and the chunk tried once more; exit 5 when it fails again."""
+        """One chunk -> its text ("" when Whisper finds it silent). Up to 224 tokens, half the context, as on the
+        CPU and CUDA: whisperx's pipeline asks CTranslate2 for max_length 448, which it caps at half, so the same
+        chunk keeps the same text on every device (the transcript's key leaves the device out). Out of memory:
+        MLX's cache cleared and the chunk tried once more; exit 5 when it fails again."""
         import numpy as np
         kwargs = {"path_or_hf_repo": self.path, "language": language, "task": "transcribe", "verbose": None,
                   "condition_on_previous_text": False, "word_timestamps": False, "without_timestamps": True,
-                  "best_of": DEFAULTS["mlx_best_of"], "sample_len": self.model.dims.n_text_ctx - 4, **options}
+                  "best_of": DEFAULTS["mlx_best_of"], "sample_len": self.model.dims.n_text_ctx // 2, **options}
         piece = np.ascontiguousarray(piece, dtype=np.float32)
         res = None
         for attempt in (1, 2):
