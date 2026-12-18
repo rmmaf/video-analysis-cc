@@ -7,13 +7,15 @@ import math
 import os
 import re
 import shutil
+import signal
 import time
 from pathlib import Path
 
 import pytest
 
 from conftest import SKILL_DIR
-from va import TRANSCRIBE_DEFAULTS, TRANSCRIBE_VERSION, cache, discover, transcript as T, vtt
+from va import CRASH_WARNING, GPU_LABELS, GPU_PART_LABELS, TRANSCRIBE_DEFAULTS, TRANSCRIBE_VERSION, cache, common, \
+    discover, transcript as T, vtt
 from va.common import read_json, write_json
 
 STATUS = {"ok": True, "state": "ok", "device": "cpu", "default_model": "large-v3-turbo", "token": True,
@@ -731,10 +733,62 @@ def test_make_says_where_whisper_ran_when_mlx_did_not(tmp_path, video, monkeypat
     assert "Whisper did not run with MLX (RuntimeError: MLX does not see the Metal GPU)" in " ".join(res["warnings"])
     assert "mlx_whisper" not in T.read_note(res["vtt"]) and "MLX" not in res["vtt"].read_text(encoding="utf-8")
     assert read_json(Path(res["sdir"]) / "stage.json")["device"] == "cpu"
-    again = make(tmp_path, video, monkeypatch, FakeDriver(),
-                 p=plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status={**STATUS, "device": "mlx"}))
+    p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status={**STATUS, "device": "mlx"})
+    assert (p["state"], p["device"]) == ("cached", "cpu")          # the estimate says so too, as stage.json does
+    assert plan(tmp_path, status={**STATUS, "device": "mlx"})["device"] == "cpu"     # kept: no count given
+    again = make(tmp_path, video, monkeypatch, FakeDriver(), p=p)
     assert (again["state"], again["device"]) == ("cached", "cpu")
     assert any("Whisper did not run with MLX" in w for w in again["warnings"])
+
+
+class MpsRefusedDriver(MlxDriver):
+    """transcribe.py on a Mac whose GPU answered the alignment unlike the CPU: asr.json's mps_refused (the
+    speakers then run on the CPU)."""
+
+    def __call__(self, cmd, log_path, env=None):
+        code = super().__call__(cmd, log_path, env)
+        out = Path(cmd[cmd.index("--asr-out") + 1])
+        write_json(out, {**read_json(out), "align_device": "cpu", "mps_refused": True})
+        return code
+
+
+def test_the_estimate_of_the_speakers_again_on_a_mac_whose_gpu_failed_the_alignment(tmp_path, video, monkeypatch):
+    """Only the speakers again, on a video whose alignment found the Apple GPU failing (stage.json keeps
+    mps_refused from asr.json): transcribe.py separates them on the CPU, and the plan estimates them there."""
+    mac = {**STATUS, "device": "mlx"}
+    first = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status=mac)
+    res = make(tmp_path, video, monkeypatch, MpsRefusedDriver(), p=first)
+    assert read_json(Path(res["sdir"]) / "stage.json")["mps_refused"] is True
+    again = plan(tmp_path, {"num_speakers": T.parse_num_speakers("3")}, status=mac)
+    assert (again["state"], again["phase"], again["device"]) == ("pending", "diar", "cpu")
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    make(other, video, monkeypatch, MlxDriver(), p=plan(other, {"num_speakers": T.parse_num_speakers("2")}, status=mac))
+    assert plan(other, {"num_speakers": T.parse_num_speakers("3")}, status=mac)["device"] == "mlx"   # MPS, there
+    assert T.estimate_seconds(3600, "cpu", "large-v3-turbo", "diar", "pyannote") > \
+        10 * T.estimate_seconds(3600, "mlx", "large-v3-turbo", "diar", "pyannote")
+    res = make(tmp_path, video, monkeypatch, FakeDriver(), p=again)              # only the speakers: asr.json stays
+    assert (res["state"], res["device"]) == ("made", "mlx")                    # where Whisper ran, as stage.json says
+
+
+def test_the_plans_device_comes_from_the_transcript_where_there_is_one(tmp_path):
+    """A transcript whose words were timed on the CPU for another cause (no MPS refusal): the speakers again run
+    where the status says (MPS, on a Mac); and a transcript whose stage.json does not say where it ran (made
+    before MLX) counts as made where the status runs Whisper."""
+    mac = {**STATUS, "device": "mlx"}
+    first = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status=mac)
+    sdir = Path(first["sdir"])
+    sdir.mkdir(parents=True)
+    write_json(sdir / "asr.json", asr_doc(SEGMENTS))
+    cache.write_stage_json(sdir, T.STAGE, first["akey"], language="en", device="mlx", align_device="cpu")
+    again = plan(tmp_path, {"num_speakers": T.parse_num_speakers("3")}, status=mac)
+    assert (again["state"], again["phase"], again["device"]) == ("pending", "diar", "mlx")
+    finish_diar(first)
+    assert plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status=STATUS)["device"] == "mlx"
+    cache.write_stage_json(sdir, T.STAGE, first["akey"], language="en")                    # where: not said
+    for status in (mac, STATUS):
+        p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status=status)
+        assert (p["state"], p["device"]) == ("cached", status["device"])
 
 
 def test_make_without_access_gives_subtitles_without_speakers(tmp_path, video, monkeypatch):
@@ -808,10 +862,223 @@ def test_make_driver_failures(tmp_path, video, monkeypatch, code, needle):
     assert not video.with_name("lesson.vtt").exists()
 
 
+class CrashingDriver(FakeDriver):
+    """transcribe.py that crashes, as a crash in the GPU's own code ends it: killed by a signal (a negative return
+    code; on Windows an NTSTATUS, or abort()'s exit 3), with partial/gpu.json naming the part that was on a GPU
+    then, and faulthandler's dump at the end of the log (``dump``: its first line). ``crashes``: (code, part) of
+    the first runs (part None: no file), then it succeeds, keeping in asr.json what each --after-crash says, as
+    transcribe.py does (``refuse``: mps_refused after the Apple GPU's); ``stale``: whether a file was there when a
+    run started."""
+
+    def __init__(self, crashes, dump="Fatal Python error: Aborted", refuse=True, **kw):
+        super().__init__(**kw)
+        self.crashes, self.stale, self.dump, self.refuse = list(crashes), [], dump, refuse
+
+    def __call__(self, cmd, log_path, env=None):
+        mark = Path(cmd[cmd.index("--work") + 1]) / "partial" / "gpu.json"
+        self.stale.append(mark.exists())
+        if not self.crashes:
+            code = super().__call__(cmd, log_path, env)
+            self.keep(cmd[3:])
+            return code
+        code, part = self.crashes.pop(0)
+        self.calls.append(cmd[3:])
+        text = f"block 1/1\n{abs(code)}: failed assertion in the GPU's code\n"
+        if self.dump and (common.crash_name(code) or (common.WINDOWS and code == 3 and part)):   # faulthandler's
+            text += f"{self.dump}\n\nCurrent thread 0x7f (most recent call first):\n  File \"x.py\", line 9\n"
+        Path(log_path).write_text(text, encoding="utf-8")
+        if part:
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            write_json(mark, {"part": part[0], "device": part[1]})
+        return code
+
+    def keep(self, args):
+        out = Path(args[args.index("--asr-out") + 1])
+        doc = read_json(out)
+        for spec in (args[i + 1] for i, a in enumerate(args) if a == "--after-crash"):
+            part, device, crash = spec.split(":", 2)
+            said = CRASH_WARNING.format(crash=crash, what=GPU_PART_LABELS[part], where=GPU_LABELS.get(device, device))
+            if said not in doc.setdefault("warnings", []):
+                doc["warnings"].append(said)
+            if self.refuse and part == "torch" and device == "mps":
+                doc["mps_refused"] = True
+        write_json(out, doc)
+
+
+ABRT, SEGV, ILL = -int(signal.SIGABRT), -int(signal.SIGSEGV), -int(signal.SIGILL)
+MPS_CRASH = ("transcribe.py crashed (SIGABRT) with the alignment or the speakers on the Apple GPU (MPS): run again on "
+             "the CPU")
+
+
+@pytest.fixture
+def posix(monkeypatch):
+    """The POSIX rules of a child's end (a signal: a negative code), on any system; no VA_TRANSCRIBE_DEVICE."""
+    monkeypatch.setattr(common, "WINDOWS", False)
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+
+
+@pytest.mark.parametrize("crashes, runs, said", [
+    ([(ABRT, ("torch", "mps"))], [[], ["--after-crash", "torch:mps:SIGABRT"]], [MPS_CRASH]),
+    ([(SEGV, ("whisper", "mlx"))], [[], ["--after-crash", "whisper:mlx:SIGSEGV"]],
+     ["transcribe.py crashed (SIGSEGV) with Whisper on the Apple GPU (MLX): run again on the CPU"]),
+    ([(ABRT, ("torch", "mps")), (ILL, ("whisper", "mlx"))],
+     [[], ["--after-crash", "torch:mps:SIGABRT"],
+      ["--after-crash", "torch:mps:SIGABRT", "--after-crash", "whisper:mlx:SIGILL"]],
+     [MPS_CRASH, "transcribe.py crashed (SIGILL) with Whisper on the Apple GPU (MLX): run again on the CPU"]),
+])
+def test_make_runs_a_part_that_crashed_on_the_gpu_again_on_the_cpu(tmp_path, video, monkeypatch, posix, crashes, runs,
+                                                                   said):
+    """A crash in the GPU's own code (Metal's, MPS's, a driver's) kills transcribe.py with a signal, past every
+    except: the video runs again with --after-crash, which puts the part its partial/gpu.json names on the CPU
+    (Whisper: every part; the alignment or the speakers: Whisper staying on its GPU), and the warnings say so,
+    once, though asr.json keeps them too."""
+    drv, told = CrashingDriver(crashes), []
+    res = make(tmp_path, video, monkeypatch, drv, log=told.append)
+    assert (res["state"], res["n_cues"]) == ("made", 4)
+    assert [args[args.index("--watch-stdin") + 1:] for args in drv.calls] == runs
+    assert [w for w in res["warnings"] if "crashed" in w] == said == told
+    assert read_json(Path(res["sdir"]) / "asr.json")["warnings"] == said
+    assert not any(drv.stale)                                      # each run starts without a file of the one before
+    again = make(tmp_path, video, monkeypatch, FakeDriver())
+    assert again["state"] == "cached" and [w for w in again["warnings"] if "crashed" in w] == said   # asr.json's
+
+
+@pytest.mark.parametrize("crashes, calls, needle", [
+    ([(ABRT, None)], 1, "transcribe.py crashed (SIGABRT) (VA_TRANSCRIBE_DEVICE=cpu runs every part on the CPU): "),
+    ([(ABRT, ("torch", "mps")), (ABRT, ("torch", "mps"))], 2,
+     f"{MPS_CRASH}, where transcribe.py crashed (SIGABRT) (VA_TRANSCRIBE_DEVICE=cpu runs every part on the CPU): "),
+    ([(SEGV, ("whisper", "cuda")), (SEGV, ("whisper", "cuda"))], 2,
+     "transcribe.py crashed (SIGSEGV) with Whisper on the NVIDIA GPU (CUDA): run again on the CPU, where "
+     "transcribe.py crashed (SIGSEGV): "),
+    ([(-int(signal.SIGTERM), ("whisper", "mlx"))], 1, "transcribe.py was stopped from outside (SIGTERM): "),
+    ([(ABRT, ("torch", "mps")), (5, None)], 2, f"{MPS_CRASH}, where out of memory even with the smallest batch"),
+    ([(ABRT, ("other", "mps"))], 1, "transcribe.py crashed (SIGABRT) (VA_TRANSCRIBE_DEVICE=cpu runs every part on "),
+    ([(3, ("whisper", "mlx"))], 1, "the WhisperX environment does not load"),         # POSIX: abort() is SIGABRT
+])
+def test_make_after_a_crash_elsewhere_or_again(tmp_path, video, monkeypatch, posix, crashes, calls, needle):
+    """A crash outside the GPU (no partial/gpu.json), or again in a part already on the CPU, ends the video, as
+    a process stopped from outside does: the error names the crashes before (they explain why a part was on the
+    CPU), the end, and the variable that keeps every part on the CPU, unless Whisper already was; no run again.
+    The end of the log is what came before faulthandler's dump."""
+    drv = CrashingDriver(crashes * 2)
+    with pytest.raises(T.TranscriptError) as exc:
+        make(tmp_path, video, monkeypatch, drv)
+    assert len(drv.calls) == calls and needle in str(exc.value)
+    assert str(exc.value).endswith("failed assertion in the GPU's code") and not video.with_name("lesson.vtt").exists()
+
+
+def test_make_runs_again_after_each_crash_signal(tmp_path, video, monkeypatch, posix):
+    """Every signal of a process's own crash (CRASH_SIGNALS) that this system has: the part on the GPU again, on
+    the CPU (SIGFPE: a division by zero in a kernel; SIGBUS, SIGTRAP: Apple's)."""
+    names = [n for n in ("SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGTRAP") if hasattr(signal, n)]
+    for name in names:
+        shutil.rmtree(tmp_path / "cache", ignore_errors=True)
+        video.with_name("lesson.vtt").unlink(missing_ok=True)
+        drv = CrashingDriver([(-int(getattr(signal, name)), ("whisper", "cuda"))])
+        res = make(tmp_path, video, monkeypatch, drv)
+        assert [args[args.index("--watch-stdin") + 1:] for args in drv.calls] == \
+            [[], ["--after-crash", f"whisper:cuda:{name}"]]
+        said = f"transcribe.py crashed ({name}) with Whisper on the NVIDIA GPU (CUDA): run again on the CPU"
+        assert said in res["warnings"]
+
+
+def test_make_names_no_variable_already_set(tmp_path, video, monkeypatch, posix):
+    monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", " CPU ")
+    with pytest.raises(T.TranscriptError) as exc:
+        make(tmp_path, video, monkeypatch, CrashingDriver([(ABRT, None)]))
+    said = str(exc.value)
+    assert "transcribe.py crashed (SIGABRT): block 1/1" in said and "VA_TRANSCRIBE_DEVICE" not in said
+
+
+WIN_AV = 0xC0000005
+
+
+@pytest.mark.parametrize("crashes, runs, said", [
+    ([(WIN_AV, ("whisper", "cuda"))], [[], ["--after-crash", "whisper:cuda:0xC0000005, access violation"]],
+     ["transcribe.py crashed (0xC0000005, access violation) with Whisper on the NVIDIA GPU (CUDA): run again on the "
+      "CPU"]),
+    ([(3, ("torch", "cuda"))], [[], ["--after-crash", "torch:cuda:exit 3, an abort"]],
+     ["transcribe.py crashed (exit 3, an abort) with the alignment or the speakers on the NVIDIA GPU (CUDA): run "
+      "again on the CPU"]),
+])
+def test_make_after_a_crash_on_windows(tmp_path, video, monkeypatch, crashes, runs, said):
+    """Windows: a crash is the NTSTATUS of an exception, or abort()'s exit 3 while partial/gpu.json names a part
+    (transcribe.py's own exit 3, an environment that does not load, comes before any part runs)."""
+    monkeypatch.setattr(common, "WINDOWS", True)
+    drv = CrashingDriver(crashes, dump="Windows fatal exception: access violation")
+    res = make(tmp_path, video, monkeypatch, drv)
+    assert [args[args.index("--watch-stdin") + 1:] for args in drv.calls] == runs
+    assert [w for w in res["warnings"] if "crashed" in w] == said
+
+
+@pytest.mark.parametrize("crashes, calls, needle", [
+    ([(3, None)], 1, "the WhisperX environment does not load: run /video-analysis setup (step 6 repairs it): "),
+    ([(0xC0000409, None)], 1, "transcribe.py crashed (0xC0000409, fail-fast, as abort() can end) "
+                              "(VA_TRANSCRIBE_DEVICE=cpu runs every part on the CPU): "),
+    ([(WIN_AV, ("whisper", "mlx")), (WIN_AV, None)], 2,
+     "run again on the CPU, where transcribe.py crashed (0xC0000005, access violation): block 1/1"),
+])
+def test_make_after_a_crash_on_windows_that_ends_the_video(tmp_path, video, monkeypatch, crashes, calls, needle):
+    monkeypatch.setattr(common, "WINDOWS", True)
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    drv = CrashingDriver(crashes * 2, dump="Windows fatal exception: access violation")
+    with pytest.raises(T.TranscriptError) as exc:
+        make(tmp_path, video, monkeypatch, drv)
+    assert len(drv.calls) == calls and needle in str(exc.value) and "x.py" not in str(exc.value)
+
+
+def test_make_records_a_crash_of_the_speakers_on_the_apple_gpu(tmp_path, video, monkeypatch, posix):
+    """Speakers redone for another count, and MPS crashes under them: transcribe.py keeps the warning and the
+    refusal in asr.json, and make() its stage.json, which the plan reads: every later count runs on the CPU."""
+    mac = {**STATUS, "device": "mlx", "default_model": "large-v3-turbo"}
+    first = make(tmp_path, video, monkeypatch, FakeDriver(), p=plan(tmp_path, status=mac))
+    sdir = Path(first["sdir"])
+    assert "mps_refused" not in read_json(sdir / "stage.json")
+    p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("3")}, status=mac)
+    assert (p["state"], p["phase"], p["device"]) == ("pending", "diar", "mlx")
+    drv, told = CrashingDriver([(ABRT, ("torch", "mps"))]), []
+    res = make(tmp_path, video, monkeypatch, drv, p=p, log=told.append)
+    assert [args[args.index("--watch-stdin") + 1:] for args in drv.calls] == \
+        [[], ["--after-crash", "torch:mps:SIGABRT"]]
+    assert told == [MPS_CRASH] and [w for w in res["warnings"] if "crashed" in w] == [MPS_CRASH]
+    stage = read_json(sdir / "stage.json")
+    assert stage["mps_refused"] is True and stage["device"] == first["device"]
+    p4 = plan(tmp_path, {"num_speakers": T.parse_num_speakers("4")}, status=mac)
+    assert (p4["state"], p4["phase"], p4["device"]) == ("pending", "diar", "cpu")
+
+
+def test_make_takes_no_crash_for_the_gpus_from_an_earlier_run(tmp_path, video, monkeypatch, posix):
+    """partial/gpu.json left by an earlier run (a crash there, then the computer restarted): deleted before the run,
+    so a crash elsewhere is not taken for the GPU's."""
+    p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")})
+    left = Path(p["sdir"]) / "partial" / "gpu.json"
+    left.parent.mkdir(parents=True)
+    write_json(left, {"part": "whisper", "device": "mlx"})
+    drv = CrashingDriver([(ABRT, None)])
+    with pytest.raises(T.TranscriptError, match=r"crashed \(SIGABRT\)"):
+        make(tmp_path, video, monkeypatch, drv, p=p)
+    assert len(drv.calls) == 1 and drv.stale == [False]
+
+
+def test_the_end_of_a_child_process(monkeypatch):
+    monkeypatch.setattr(common, "WINDOWS", False)
+    assert [T._exit_reason(c) for c in (0x1, 5, -1, 0xFFFFFFFF)] == [
+        "transcribe.py exited with 1", T.DRIVER_EXIT[5], T.DRIVER_EXIT[-1], T.DRIVER_EXIT[-1]]
+    assert T._exit_reason(-int(signal.SIGINT)) == "transcribe.py was stopped from outside (SIGINT)"
+    assert T._exit_reason(-int(signal.SIGSEGV)) == "transcribe.py crashed (SIGSEGV)"
+    if hasattr(signal, "SIGKILL"):     # POSIX: the system's kill when memory runs out, or a person's
+        assert "short of memory" in T._exit_reason(-int(signal.SIGKILL))
+    assert T._exit_reason(-250) == "transcribe.py was stopped from outside (signal 250)"
+    assert T._exit_reason(WIN_AV) == "transcribe.py crashed (0xC0000005, access violation)"   # Windows' crash
+    monkeypatch.setattr(common, "WINDOWS", True)
+    assert [T._exit_reason(c) for c in (3, 0xFFFFFFFF)] == [T.DRIVER_EXIT[3], T.DRIVER_EXIT[-1]]
+
+
 def test_make_video_without_audio(tmp_path, video, monkeypatch):
     drv = FakeDriver()
     res = make(tmp_path, video, monkeypatch, drv, has_audio=False)
     assert drv.calls == [] and res["n_cues"] == 0 and any("no audio track" in w for w in res["warnings"])
+    assert res["device"] is None                                       # nothing ran, anywhere
     assert vtt.parse_vtt_bytes(res["vtt"].read_bytes())["cues"] == []
 
 

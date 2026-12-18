@@ -27,13 +27,18 @@ from . import NAMES, WORKSPACE_DEFAULT_NAME, WORKSPACE_ENV
 
 __all__ = [
     "AmbiguousPathError",
+    "CRASH_SIGNALS",
+    "WINDOWS_CRASHES",
     "as_posix",
     "atomic_create_bytes",
     "atomic_write_bytes",
     "batch_filename",
     "batch_id",
+    "before_crash_dump",
+    "crash_name",
     "cue_id",
     "dumps_json",
+    "ended_by",
     "fmt_hhmmss_compact",
     "fmt_hms",
     "frame_filename",
@@ -50,6 +55,7 @@ __all__ = [
     "resolve_unicode_paths",
     "s_to_ms",
     "setup_console",
+    "signal_name",
     "slugify",
     "video_title",
     "workspace_home",
@@ -202,6 +208,63 @@ def write_json(path: str | os.PathLike, obj: Any) -> Path:
 def read_json(path: str | os.PathLike) -> Any:
     """Read a JSON file (UTF-8; a BOM written by other tools is tolerated)."""
     return json.loads(Path(path).read_bytes().decode("utf-8-sig"))
+
+
+# --- child processes ---------------------------------------------------------------------
+
+CRASH_SIGNALS = frozenset({"SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGTRAP"})   # a process's own crash
+# what a Windows process that crashed exits with: the NTSTATUS of an exception nothing handled, or of a fail-fast
+WINDOWS_CRASHES = {0xC0000005: "access violation", 0xC000001D: "illegal instruction",
+                   0xC0000094: "integer division by zero", 0xC00000FD: "stack overflow", 0xC0000374: "heap corruption",
+                   0xC0000409: "fail-fast, as abort() can end", 0x80000003: "breakpoint"}
+WINDOWS = os.name == "nt"        # where abort() ends a process with exit 3, not SIGABRT (tests set it)
+
+
+def signal_name(returncode: Any) -> str | None:
+    """The signal that ended a child process: POSIX gives it as a negative return code (-6: SIGABRT). None for an
+    exit code (Windows' are never negative)."""
+    if isinstance(returncode, bool) or not isinstance(returncode, int) or returncode >= 0:
+        return None
+    import signal
+    try:
+        return signal.Signals(-returncode).name
+    except ValueError:
+        return f"signal {-returncode}"
+
+
+def crash_name(returncode: Any) -> str | None:
+    """The crash that ended a child process: on POSIX a signal of CRASH_SIGNALS (a negative return code: -6 is
+    SIGABRT); on Windows the NTSTATUS of a crash ("0xC0000005, access violation"), past any POSIX exit status (they
+    end at 255), so both read the same everywhere. None for any other end."""
+    if isinstance(returncode, bool) or not isinstance(returncode, int):
+        return None
+    status = returncode & 0xFFFFFFFF
+    if status in WINDOWS_CRASHES:
+        return f"0x{status:08X}, {WINDOWS_CRASHES[status]}"
+    name = signal_name(returncode)
+    return name if name in CRASH_SIGNALS else None
+
+
+CRASH_DUMP = ("Fatal Python error:", "Windows fatal exception:")   # the first line of faulthandler's dump
+
+
+def before_crash_dump(lines: list[str]) -> list[str]:
+    """``lines`` of the output of a process that crashed, up to faulthandler's dump (its "Fatal Python error: ..."
+    and the stacks of the threads, which stay in the log): what the process said last."""
+    cut = [i for i, line in enumerate(lines) if line.lstrip().startswith(CRASH_DUMP)]
+    return lines[:cut[-1]] if cut else lines
+
+
+def ended_by(returncode: Any) -> str | None:
+    """How a child process ended when it did not exit by itself: ``crashed (SIGSEGV)``, ``was killed (SIGKILL:
+    ...)`` or ``was stopped from outside (SIGTERM)``; None for an exit code."""
+    crash = crash_name(returncode)
+    if crash:
+        return f"crashed ({crash})"
+    name = signal_name(returncode)
+    if name == "SIGKILL":
+        return "was killed (SIGKILL: by the system, short of memory, or from outside)"
+    return f"was stopped from outside ({name})" if name else None
 
 
 # --- time --------------------------------------------------------------------------------

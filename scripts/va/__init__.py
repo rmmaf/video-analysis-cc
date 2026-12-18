@@ -311,6 +311,14 @@ WHISPER_MLX_MODELS = {
     "distil-large-v3": ["mlx-community/distil-whisper-large-v3", "weights.npz"],
     "large-v3-turbo": ["mlx-community/whisper-large-v3-turbo", "weights.safetensors"],
 }
+# cpu: every part of the transcription on the CPU, on any machine (the default --device of scripts/transcribe.py,
+# the setup's status); the variable knows no other device
+TRANSCRIBE_DEVICE_ENV = "VA_TRANSCRIBE_DEVICE"
+# how the warnings name the GPU a part of the transcription ran on, and the parts (partial/gpu.json's "part")
+GPU_LABELS = {"mlx": "the Apple GPU (MLX)", "mps": "the Apple GPU (MPS)", "cuda": "the NVIDIA GPU (CUDA)"}
+GPU_PART_LABELS = {"whisper": "Whisper", "torch": "the alignment or the speakers"}
+# the warning of a crash of transcribe.py with a part on a GPU: transcript.make's, which asr.json keeps
+CRASH_WARNING = "transcribe.py crashed ({crash}) with {what} on {where}: run again on the CPU"
 
 TRANSCRIBE_DEFAULTS = {
     "env_name": "whisperx-env",     # %USERPROFILE%\<this> (~/<this> on macOS), or the folder in VA_WHISPERX_ENV
@@ -342,6 +350,10 @@ TRANSCRIBE_DEFAULTS = {
     # error and the versions of mlx-whisper and mlx it tried). While they stay the same, the status and the runs
     # use the CPU; the proof tries MLX again each time the setup runs it, and deletes the file when MLX works.
     "mlx_refused_file": "va-mlx-refused.json",
+    # in a transcription's partial/: the part of the run on a GPU right now ({"part": whisper or torch, "device"}).
+    # A crash in the GPU's own code (Metal's, a driver's) kills transcribe.py past every except and finally, and
+    # leaves it: transcript.make then runs that part again on the CPU.
+    "gpu_mark_file": "gpu.json",
     "diarize_model": "pyannote/speaker-diarization-community-1",   # gated: a token and its conditions accepted
     "diarize_files": ["config.yaml", "embedding/pytorch_model.bin", "segmentation/pytorch_model.bin"],
     # alignment models the setup downloads ahead (whisperx's DEFAULT_ALIGN_MODELS_HF); others come at first use

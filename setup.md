@@ -388,16 +388,23 @@ python "<skill folder>/check_environment.py" --install-transcription
 - Then the **proof**: `scripts/transcribe.py --check` loads the default Whisper model and the Portuguese
   alignment model and, with the token of step 7, pyannote, downloading them on the way. A proof that cannot
   import whisperx reinstalls it once. On Apple silicon, Whisper also decodes a second of audio on the GPU;
-  if MLX does not run there, the proof loads the CPU's model instead, the result says so and the environment
-  keeps it (`va-mlx-refused.json`): the `transcription` item comes out `[WARN]` with the reason, and the videos
-  are transcribed on the CPU until a new run of this step finds MLX working. An MLX model that does not
-  download fails the proof like any other download.
+  if MLX does not run there (out of memory included), the proof loads the CPU's model instead. When MLX's
+  own packages fail (a module that does not import, MLX's Metal library that does not load), this step
+  installs MLX Whisper and MLX again and proves the environment again, once. If MLX still does not run, or
+  the cause is the GPU (one MLX does not see, as in a virtual machine, or short of memory), the result says
+  so and the environment keeps it (`va-mlx-refused.json`): the `transcription` item comes out `[WARN]` with
+  the reason, and the videos are transcribed on the CPU until a new run of this step finds MLX working. An
+  MLX model that does not download fails the proof like any other download. Where MLX runs, only its Whisper
+  model is downloaded: a transcription that runs on the CPU later downloads the CPU's at its first use
+  (about 1.6 GB, once).
 - A part already in place is skipped, and a download that failed resumes when it runs again: running it
   again repairs the environment. Other languages download their alignment model at first use.
 - **Mac**: Apple silicon only. Whisper runs on the GPU with MLX Whisper; the times of the words and the
   speakers run on the GPU too (PyTorch's MPS), each one only where it works there (the times of the words
-  also only when they come out as on the CPU, checked on each video), else on the CPU. The variable
-  `VA_TRANSCRIBE_DEVICE=cpu` keeps the whole transcription on the CPU, on any machine.
+  also only when they come out as on the CPU, checked on each video), else on the CPU; the speakers of a
+  video also run on the CPU when its times of the words found the GPU failing or unlike the CPU. A part
+  that crashes on the GPU (the process killed by its own code) runs again on the CPU, on that video. The
+  variable `VA_TRANSCRIBE_DEVICE=cpu` keeps the whole transcription on the CPU, on any machine.
 
 If it fails, the item's `detail` says where; the most common causes (proxy, SSL, a download that stalls,
 pip refusing to install uv) are in [`reference/troubleshooting.md`](reference/troubleshooting.md), "Local

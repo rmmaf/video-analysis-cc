@@ -137,8 +137,10 @@ How a video is transcribed:
    30 s of speech, and each chunk is decoded on its own, as in the other path (no text carried over from the
    chunk before, the words timed by step 4; up to 224 tokens per chunk, as there); its decoding is greedy,
    with Whisper's temperature fallback, where the other path searches 5 beams. MLX is used only once it
-   decodes a second of audio on the GPU at the start of the transcription; otherwise the CPU transcribes,
-   with a warning. Out of memory, MLX's cache is cleared and the chunk tried once more.
+   decodes a second of audio on the GPU at the start of the transcription (out of memory included);
+   otherwise the CPU transcribes, with a warning. Out of memory on a chunk, MLX's cache is cleared and the
+   chunk tried once more. A crash that kills the process while Whisper is on the GPU has the video
+   transcribed again on the CPU (reference/troubleshooting.md, "`transcribe.py crashed`").
 4. **Words.** The alignment model of the language (wav2vec2; the Portuguese one comes with the setup, the
    others at their first use) gives each word its time. Without a model for the language, or when the
    alignment fails, the times stay per segment, with a warning. On a Mac with Apple silicon it runs on the
@@ -150,7 +152,8 @@ How a video is transcribed:
    number, a symbol) takes the speaker of the word before. Without the token, or without access to the
    model, the subtitles come out without speakers, with a warning. On a Mac with Apple silicon, pyannote
    runs on the GPU (MPS), and again on the CPU when it fails there; on the CPU from the start when the GPU
-   failed the alignment of the same video or gave it unlike the CPU (step 4).
+   failed the alignment of the same video or gave it unlike the CPU (step 4). A crash that kills the process
+   while the alignment or the speakers are on the GPU has them run again on the CPU.
 6. **Cues.** A new cue at each sentence, at each change of speaker, at a pause of 0.8 s or more, and before
    going past 8 s or 160 characters: short cues, which the subtitle parser does not need to repair. A
    word whose speaker was not found is labelled `SPEAKER_?`.

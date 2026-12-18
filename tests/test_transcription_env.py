@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import zipfile
@@ -474,6 +475,8 @@ class Machine:
         st = ok_status(self.env_dir, torch=self.state if self.state.startswith("2.8") else "2.8.0+cpu")
         if self.mlx == "installed":
             st.update(device="mlx", mlx="0.4.3", gpu={"name": "Apple M4 Pro"})
+        elif self.mlx == "files":                         # mlx-whisper's metadata, without its module
+            st.update(mlx="0.4.3", mlx_problem="absent", mlx_detail="mlx: absent")
         elif self.mlx:
             st.update(mlx_problem=self.mlx, mlx_detail=f"mlx: {self.mlx}")
         return st
@@ -612,6 +615,32 @@ def test_setup_ends_with_a_warning_when_mlx_does_not_run_here(tmp_path, monkeypa
     assert E.transcription_status()["device"] == "mlx"
 
 
+def test_the_proof_records_mlx_where_the_status_reads_it(env_dir):
+    """The record's writer (transcribe.py, which runs with the environment's own Python: its sys.prefix) and its
+    reader (the status, in whisperx_env_dir()) agree on its place, in a real virtual environment: there sys.prefix
+    is the environment's folder, not sys.base_prefix (the Python it was made from) nor its bin/ or Scripts/. The
+    other tests point mlx_refused_path at the folder by hand."""
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env_dir)], check=True, capture_output=True,
+                   timeout=300)
+    code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import transcribe as TX; path = TX.mlx_refused_path(); "
+            "print(path); folder = os.path.dirname(path); "
+            "here = os.path.isdir(folder) and os.path.samefile(folder, sys.argv[2]); "   # nothing written elsewhere
+            "here and (TX.forget_mlx_refused() if sys.argv[3] == '-' else TX.remember_mlx_refused(sys.argv[3]))")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+    def proof(error):
+        r = subprocess.run([str(E.whisperx_python()), "-B", "-c", code, str(E.TRANSCRIBE_SCRIPT.parent), str(env_dir),
+                            error], capture_output=True, text=True, timeout=120, env=env)
+        assert r.returncode == 0, r.stderr
+        return Path(r.stdout.strip().splitlines()[-1])
+    written = proof("RuntimeError: MLX does not see the Metal GPU")
+    assert written.name == TRANSCRIBE_DEFAULTS["mlx_refused_file"] and written.parent.resolve() == env_dir.resolve()
+    versions = {"mlx-whisper": None, "mlx": None}            # the bare environment has neither: so says the record
+    assert E.mlx_refused(E.whisperx_env_dir(), versions) == "RuntimeError: MLX does not see the Metal GPU"
+    proof("-")                                               # a later proof that finds MLX working
+    assert E.mlx_refused(E.whisperx_env_dir(), versions) is None
+
+
 def test_install_reinstalls_once_when_whisperx_does_not_load(machine, env_dir):
     machine.check_codes = [3, 0]
     E.install_transcription(runner=machine, uv=["uv"], backend="cpu")
@@ -620,10 +649,11 @@ def test_install_reinstalls_once_when_whisperx_does_not_load(machine, env_dir):
     assert not any(c.startswith("mlx") for c in machine.cmds[3])
 
 
-def test_reinstalls_keep_mlx_whisper_in_the_resolution(machine, env_dir):
+def test_reinstalls_keep_mlx_whisper_in_the_resolution(machine, env_dir, monkeypatch):
     """With mlx-whisper in the environment, every install that resolves whisperx's dependencies again names it:
     numba, which only mlx-whisper brings, caps numpy, and a --reinstall without it would take a numpy that numba
     refuses, and with it MLX. The same for the repair of a broken environment."""
+    monkeypatch.setattr(E, "mlx_installable", lambda: True)
     machine.state, machine.mlx, machine.check_codes = "ok", "installed", [3, 0]
     py = E.whisperx_python(env_dir)
     py.parent.mkdir(parents=True)
@@ -638,13 +668,253 @@ def test_reinstalls_keep_mlx_whisper_in_the_resolution(machine, env_dir):
     assert machine.cmds[0][-2:] == ["mlx-whisper==0.4.3", "mlx==0.32.5"] and "--check" in machine.cmds[1]
 
 
+@pytest.mark.parametrize("apple, macos", [(True, (13, 6)), (False, None)])
+def test_reinstalls_name_mlx_only_where_it_installs(machine, env_dir, monkeypatch, apple, macos):
+    """mlx-whisper in an environment where MLX has no build (installed by hand on macOS 13, or on Linux): the
+    repair's reinstall leaves MLX's pins out, which uv could not resolve there."""
+    monkeypatch.setattr(E, "apple_silicon", lambda: apple)
+    monkeypatch.setattr(E, "macos_version", lambda: macos)
+    monkeypatch.setattr(E, "platform_supported", lambda: (True, ""))      # Linux, also on the macOS runner
+    machine.state, machine.mlx, machine.check_codes = "ok", "installed", [3, 0]
+    py = E.whisperx_python(env_dir)
+    py.parent.mkdir(parents=True)
+    py.write_bytes(b"")
+    E.install_transcription(runner=machine, uv=["uv"], backend=None)
+    check, reinstall, check2 = machine.cmds
+    assert "--reinstall" in reinstall and not any(c.startswith("mlx") for c in reinstall)
+
+
+@pytest.mark.parametrize("apple, macos, expected", [(True, (14, 0), True), (True, (26, 1), True), (True, None, True),
+                                                    (True, (13, 6), False), (False, None, False)])
+def test_where_mlx_installs(monkeypatch, apple, macos, expected):
+    monkeypatch.setattr(E, "apple_silicon", lambda: apple)
+    monkeypatch.setattr(E, "macos_version", lambda: macos)
+    assert E.mlx_installable() is expected
+
+
+MLX_AGAIN = ["--reinstall-package", "mlx-whisper", "--reinstall-package", "mlx", "--reinstall-package", "mlx-metal"]
+MLX_PINS = ["whisperx==3.8.6", "torch==2.8.0", "torchaudio==2.8.0", "torchvision==0.23.0", "mlx-whisper==0.4.3",
+            "mlx==0.32.5"]
+NO_METAL = "RuntimeError: MLX does not see the Metal GPU"
+NO_DYLIB = "ImportError: dlopen(libmlx.dylib, 0x0002): tried: '/env/lib/libmlx.dylib' (no such file)"
+
+
+def proofs_in_turn(machine, *proofs):
+    """The runner of ``machine`` whose proofs answer ``proofs`` in turn (exit 0)."""
+    queue = list(proofs)
+
+    def runner(cmd, timeout):
+        if "--check" in cmd:
+            machine.cmds.append(cmd)
+            return 0, "downloading model...\n" + json.dumps({**machine.proof, **queue.pop(0), "ok": True}) + "\n"
+        return machine(cmd, timeout)
+    return runner
+
+
+def environment_there(env_dir):
+    py = E.whisperx_python(env_dir)
+    py.parent.mkdir(parents=True)
+    py.write_bytes(b"")
+
+
+def test_a_refusal_is_proved_again_without_installing(machine, env_dir):
+    """refused: the proof tries MLX again (as after any proof that found it failing), and nothing is installed
+    first: --reinstall-package would need PyPI at every run, and a Metal GPU MLX does not see (a virtual machine),
+    or one short of memory, is no package's fault. The proof records it again: the CPU."""
+    machine.state, machine.mlx = "ok", "refused"
+    environment_there(env_dir)
+    machine.proof = {**machine.proof, "mlx_error": NO_METAL, "mlx_broken": False}
+    r = E.install_transcription(runner=machine, uv=["uv"], backend=None)
+    assert ["--check" in c for c in machine.cmds] == [True]
+    assert f"Whisper did not run on the Apple GPU with MLX ({NO_METAL}): the videos are transcribed on the CPU" \
+        in r["done"]
+
+
+@pytest.mark.parametrize("before", ["installed", "refused"])
+def test_install_repairs_the_mlx_packages_the_proof_found_broken(machine, env_dir, before):
+    """The proof found the MLX packages themselves failing (mlx_broken: a module that does not import, MLX's
+    Metal library that does not load): they are installed again over what is there, in the same run, and the
+    environment is proved again; so a package that broke after the setup (the status still said mlx) is repaired
+    by the run of step 6 that the warning asks for, and a refusal recorded before by the next one."""
+    machine.state, machine.mlx = "ok", before
+    environment_there(env_dir)
+    broken = {"mlx_error": NO_DYLIB, "mlx_broken": True}
+    r = E.install_transcription(runner=proofs_in_turn(machine, broken, {"device": "mlx", "align_device": "mps"}),
+                                uv=["uv"], backend=None)
+    check, again, check2 = machine.cmds
+    assert "--check" in check and "--check" in check2
+    assert again[5:11] == MLX_AGAIN and again[-6:] == MLX_PINS
+    assert f"install mlx-whisper==0.4.3 and mlx==0.32.5 again (Whisper did not run with MLX: {NO_DYLIB})" in r["done"]
+    assert r["check"]["device"] == "mlx" and not any("did not run on the Apple GPU" in d for d in r["done"])
+    assert r["done"][-1].startswith("downloaded and loaded large-v3-turbo on the Apple GPU (MLX)")
+
+
+def test_a_repair_of_mlx_without_pypi_keeps_the_proof(machine, env_dir):
+    """The repair's reinstall cannot reach PyPI (offline, a proxy): the setup ends all the same, with the proof it
+    has (the CPU), and says so; the next run tries again."""
+    machine.state, machine.mlx = "ok", "installed"
+    environment_there(env_dir)
+    proof = proofs_in_turn(machine, {"device": "cpu", "mlx_error": NO_DYLIB, "mlx_broken": True})
+
+    def runner(cmd, timeout):
+        if "--check" in cmd:
+            return proof(cmd, timeout)
+        machine.cmds.append(cmd)
+        return 2, ("error: Failed to fetch: `https://pypi.org/simple/mlx/`\n"
+                   "  Caused by: Connection refused (os error 111)\n")
+    r = E.install_transcription(runner=runner, uv=["uv"], backend=None)
+    assert ["--check" in c for c in machine.cmds] == [True, False]
+    assert any(d.startswith("could not install mlx-whisper==0.4.3 and mlx==0.32.5 again (Whisper did not run with MLX")
+               and "Connection refused" in d and d.endswith(": the next run of the setup tries it again")
+               for d in r["done"])
+    assert r["check"]["device"] == "cpu" and r["done"][-1].endswith(" on cpu")
+    assert f"Whisper did not run on the Apple GPU with MLX ({NO_DYLIB}): the videos are transcribed on the CPU" \
+        in r["done"]
+
+
+def test_install_puts_back_mlx_whisper_whose_files_are_gone(machine, env_dir):
+    """mlx-whisper's metadata without its module (an install cut short, a folder removed): uv counts it as
+    installed, so the step reinstalls it over what is there; a proof that still finds the packages failing does
+    not reinstall them once more in the same run."""
+    machine.state, machine.mlx = "ok", "files"
+    environment_there(env_dir)
+    r = E.install_transcription(runner=proofs_in_turn(machine, {"mlx_error": NO_DYLIB, "mlx_broken": True}),
+                                uv=["uv"], backend=None)
+    again, check = machine.cmds
+    assert again[5:11] == MLX_AGAIN and again[-6:] == MLX_PINS and "--check" in check
+    assert "install mlx-whisper==0.4.3 and mlx==0.32.5 again (their files were missing)" in r["done"]
+
+
+def test_a_mac_whose_torch_build_changes_keeps_the_mlx_pins(machine, env_dir, monkeypatch):
+    """A whole environment on a Mac, MLX absent, and another PyTorch build asked for (VA_TORCH_BACKEND): the torch
+    reinstall resolves whisperx's dependencies again with MLX's pins, since MLX is about to be installed."""
+    monkeypatch.setattr(E, "mlx_installable", lambda: True)
+    machine.state, machine.mlx = "2.8.0+cpu", "absent"
+    environment_there(env_dir)
+    E.install_transcription(runner=machine, uv=["uv"], backend="cu128")
+    torch, check = machine.cmds
+    assert "--reinstall-package" in torch and torch[-2:] == MLX_PINS[-2:] and "--check" in check
+
+
+def test_install_names_what_kept_whisperx_from_loading(machine, env_dir):
+    """The reinstall after a proof whose whisperx did not import names the ERROR transcribe.py logged, not a
+    library's notice that came after it."""
+    out = ("[10:00:01] ERROR: the WhisperX environment does not load: ImportError: libsndfile.so.1\n"
+           "Lightning automatically upgraded your loaded checkpoint from v1.5.4 to v2.6.6\n")
+    codes = [3]
+
+    def runner(cmd, timeout):
+        if "--check" in cmd and codes:
+            machine.cmds.append(cmd)
+            return codes.pop(), out
+        return machine(cmd, timeout)
+    r = E.install_transcription(runner=runner, uv=["uv"], backend="cpu")
+    assert ("reinstall whisperx, which did not load (the WhisperX environment does not load: ImportError: "
+            "libsndfile.so.1)") in r["done"]
+
+
+CRASH = ("/AppleInternal/Library/BuildRoots/x/MPSNDArray.mm:850: failed assertion `[MPSNDArray initWithDevice:"
+         "descriptor:] Error: total bytes of NDArray > 2**32'")
+GPU_HINT = (". A crash in the GPU's own code does this: with VA_TRANSCRIBE_DEVICE=cpu the proof and the transcriptions "
+            "run on the CPU")
+
+
+def proof_ending(machine, code, output):
+    def runner(cmd, timeout):
+        if "--check" in cmd:
+            return code, output
+        return machine(cmd, timeout)
+    return runner
+
+
+@pytest.mark.parametrize("apple, build, hint", [(True, None, True), (False, "cu128", True), (False, "cpu", False)],
+                         ids=["apple-silicon", "cuda-build", "cpu-only"])
+def test_install_proof_that_crashes(machine, monkeypatch, apple, build, hint):
+    """A crash kills the proof past every except (no JSON): the setup names it, and where a GPU can be in the proof
+    (Apple silicon: MLX, MPS; a CUDA build of PyTorch, the status' device cpu as without nvidia-smi), the way around
+    it, the CPU, instead of a download to resume; not when the CPU was all the proof had, nor when
+    VA_TRANSCRIBE_DEVICE already keeps it there (in any case)."""
+    monkeypatch.setattr(E, "apple_silicon", lambda: apple)
+    monkeypatch.setattr(E, "platform_supported", lambda: (True, ""))
+    monkeypatch.setattr(E, "transcription_status", lambda *a, **k: {**machine.status(*a, **k), "backend": build})
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    runner = proof_ending(machine, -int(signal.SIGABRT), "loading large-v3-turbo\n" + CRASH + "\n")
+    with pytest.raises(E.SetupError) as exc:
+        E.install_transcription(runner=runner, uv=["uv"], backend="cpu")
+    said = f"the proof of the environment crashed (SIGABRT): {CRASH[-300:]}"
+    assert str(exc.value) == said + (GPU_HINT if hint else "")
+    monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", "CPU")                 # already on the CPU: nothing more to try
+    with pytest.raises(E.SetupError) as exc:
+        E.install_transcription(runner=runner, uv=["uv"], backend="cpu")
+    assert str(exc.value) == said
+
+
+@pytest.mark.parametrize("code, output, expected", [
+    (-int(signal.SIGSEGV), "", "crashed (SIGSEGV): no output"),                 # a crash as the Metal device opens
+    (-int(signal.SIGSEGV), "[10:00:00] loading large-v3-turbo\nFatal Python error: Segmentation fault\n\n"
+                           "Current thread 0x00007f (most recent call first):\n  File \"transcribe.py\", line 9\n",
+     "crashed (SIGSEGV): [10:00:00] loading large-v3-turbo"),                    # faulthandler's dump cut
+    (-int(signal.SIGTERM), "[10:00:00] loading large-v3-turbo\n",
+     "was stopped from outside (SIGTERM): [10:00:00] loading large-v3-turbo"),
+    (0xC0000005, "[10:00:00] loading\nWindows fatal exception: access violation\n\nThread 0x1:\n",
+     "crashed (0xC0000005, access violation): [10:00:00] loading"),
+], ids=["no-output", "dump", "sigterm", "windows-crash"])
+def test_install_proof_that_ends_otherwise(machine, monkeypatch, code, output, expected):
+    monkeypatch.setattr(E, "apple_silicon", lambda: False)
+    monkeypatch.setattr(E, "platform_supported", lambda: (True, ""))
+    with pytest.raises(E.SetupError) as exc:
+        E.install_transcription(runner=proof_ending(machine, code, output), uv=["uv"], backend="cpu")
+    assert str(exc.value) == f"the proof of the environment {expected}"
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="SIGKILL is POSIX's")
+def test_install_proof_killed_for_lack_of_memory(machine, monkeypatch):
+    with pytest.raises(E.SetupError) as exc:
+        E.install_transcription(runner=proof_ending(machine, -int(signal.SIGKILL), "loading pyannote\n"), uv=["uv"],
+                                backend="cpu")
+    assert str(exc.value) == ("the proof of the environment was killed (SIGKILL: by the system, short of memory, or "
+                              "from outside): loading pyannote")
+
+
 def test_install_proof_failure(machine):
     machine.check_codes = [4]
     machine.proof = {"model_ok": False, "error": "large-v3-turbo: LocalEntryNotFoundError: connection reset",
                      "align": {"pt": "ok"}}
     with pytest.raises(E.SetupError) as exc:
         E.install_transcription(runner=machine, uv=["uv"], backend="cpu")
-    assert "connection reset" in str(exc.value) and "resumes when you run it again" in str(exc.value)
+    assert str(exc.value) == ("the proof of the environment failed (exit 4): large-v3-turbo: LocalEntryNotFoundError: "
+                              "connection reset. A download that failed resumes when you run it again")
+
+
+@pytest.mark.parametrize("code, output, expected", [
+    (3, "[10:00:01] ERROR: the WhisperX environment does not load: ImportError: libsndfile.so.1\n"
+        "Lightning automatically upgraded your loaded checkpoint from v1.5.4 to v2.6.6\n",
+     "the proof of the environment failed (exit 3): the WhisperX environment does not load: ImportError: "
+     "libsndfile.so.1"),
+    (1, "loading large-v3-turbo\nTraceback (most recent call last):\n  File \"transcribe.py\", line 9\n"
+        "ValueError: an answer the proof did not expect\n",
+     "the proof of the environment failed (exit 1): ValueError: an answer the proof did not expect"),
+    (-1, "TimeoutExpired: Command '...' timed out after 3600 seconds",
+     "the proof of the environment failed (exit -1): TimeoutExpired: Command '...' timed out after 3600 seconds. "
+     "A download that failed resumes when you run it again"),
+    (1, "[10:00:01] ERROR: the first\n[10:00:02] ERROR: the last\n[10:00:03] ERROR: \nnotice\n",
+     "the proof of the environment failed (exit 1): the last"),
+    (1, "[10:00:01] ERROR: " + "x" * 290 + "the end, past 300 characters\n",
+     "the proof of the environment failed (exit 1): " + ("x" * 290 + "the end, past 300 characters")[-300:]),
+], ids=["whisperx-still-broken", "traceback", "time-out", "the-last-error", "cut"])
+def test_install_proof_that_prints_no_json(machine, code, output, expected):
+    """No JSON: the detail is what transcribe.py logged as ERROR (stdout comes before stderr in the output, where
+    a library's notice can be the last line), else the last line; the download is named only where it can be the
+    cause (exit 4, or the time that ran out)."""
+    def runner(cmd, timeout):
+        if "--check" in cmd:
+            machine.cmds.append(cmd)
+            return code, output
+        return machine(cmd, timeout)
+    with pytest.raises(E.SetupError) as exc:
+        E.install_transcription(runner=runner, uv=["uv"], backend="cpu")
+    assert str(exc.value) == expected
+    assert sum("--check" in c for c in machine.cmds) == (2 if code == 3 else 1)   # exit 3: reinstalled, proved again
 
 
 def test_install_without_uv(machine, env_dir, monkeypatch):

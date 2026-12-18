@@ -46,8 +46,10 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from . import TRANSCRIBE_DEFAULTS, TRANSCRIBE_VERSION, WHISPER_ALIASES, WHISPER_MLX_MODELS, WHISPER_MODELS, cache
-from .common import as_posix, atomic_create_bytes, atomic_write_bytes, nfc_casefold, read_json, write_json
+from . import (CRASH_WARNING, GPU_LABELS, GPU_PART_LABELS, TRANSCRIBE_DEFAULTS, TRANSCRIBE_DEVICE_ENV,
+               TRANSCRIBE_VERSION, WHISPER_ALIASES, WHISPER_MLX_MODELS, WHISPER_MODELS, cache, common)
+from .common import (as_posix, atomic_create_bytes, atomic_write_bytes, before_crash_dump, crash_name, ended_by,
+                     nfc_casefold, read_json, write_json)
 
 __all__ = [
     "EXPORT_JSON", "LOCK_NAME", "STAGE", "TranscriptError", "asr_done", "asr_key", "build_cues", "canon_language",
@@ -319,12 +321,13 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
         device = "cpu"                           # a model without an MLX conversion: transcribe.py runs it there
     out.update(model=model, language=language, device=device, akey=akey, sdir=sdir)
     done = asr_done(sdir, akey)
+    ran = (done or {}).get("device") or device   # transcribed: where Whisper ran, as make() reports it
     if given is None and speakers_kept is not None:
         speakers, mode = speakers_kept, _mode(speakers_kept, token)
     elif given is None:
         prev = _latest_diar(sdir) if done else None
         if prev is not None:                      # this video was transcribed before: no question
-            out.update(state="cached", speakers=prev.get("speakers") or "auto", mode=prev.get("mode"),
+            out.update(state="cached", device=ran, speakers=prev.get("speakers") or "auto", mode=prev.get("mode"),
                        dkey=prev.get("key"))
             return out
         speakers, mode = "auto", _mode("auto", token)
@@ -334,9 +337,11 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
     dkey = diar_key(speakers, mode)
     out.update(speakers=speakers, mode=mode, dkey=dkey)
     if done and (mode != "pyannote" or diar_done(sdir, dkey, retry_failed=given is not None)):
-        out["state"] = "cached"
+        out.update(state="cached", device=ran)
     elif done:
         out.update(state="pending", phase="diar")
+        if done.get("mps_refused"):           # the speakers of this video run on the CPU (transcribe.py's rule)
+            out["device"] = "cpu"
     else:
         out.update(state="pending", phase="asr")
     if vtt is None and candidates and given is None and out["state"] != "cached":
@@ -373,7 +378,8 @@ def _render_again(out: dict, own: dict | None, video_dir: str | os.PathLike, vid
         return None
     akey, dkey = asr_key(video_key, model, language), diar_key(speakers, mode)
     sdir = stage_dir(video_dir, akey)
-    if (akey, dkey) != (own.get("asr"), own.get("diar")) or asr_done(sdir, akey) is None:
+    done = asr_done(sdir, akey)
+    if (akey, dkey) != (own.get("asr"), own.get("diar")) or done is None:
         return None
     if mode == "pyannote" and diar_done(sdir, dkey) is None:
         return None
@@ -384,7 +390,8 @@ def _render_again(out: dict, own: dict | None, video_dir: str | os.PathLike, vid
     except TranscriptError:
         return None
     return {**out, "state": "cached", "replace": True, "model": model, "language": language, "speakers": speakers,
-            "speakers_given": False, "mode": mode, "akey": akey, "dkey": dkey, "sdir": sdir}
+            "speakers_given": False, "mode": mode, "akey": akey, "dkey": dkey, "sdir": sdir,
+            "device": done.get("device")}      # where Whisper ran, as for any cached transcript
 
 
 def needs_status(own: dict | None, given: str | None, model: str | None, language: str | None) -> bool:
@@ -808,13 +815,48 @@ def driver_env(nltk_data: str | os.PathLike | None) -> dict:
     return env
 
 
-def _tail(path: Path, lines: int = 2) -> str:
+def _tail(path: Path, lines: int = 2, crashed: bool = False) -> str:
+    """The last lines of transcribe.log; after a crash, those before faulthandler's dump (the stacks stay in the
+    log)."""
     try:
         text = path.read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return "no log"
     last = [line.strip() for line in text.splitlines() if line.strip()]
+    if crashed:
+        last = before_crash_dump(last)
     return " | ".join(last[-lines:])[-500:] or "empty log"
+
+
+def _exit_reason(code: int) -> str:
+    """What the end of transcribe.py means: DRIVER_EXIT's codes, else how it ended (a crash, a signal: ended_by),
+    else its exit code."""
+    if code in DRIVER_EXIT:
+        return DRIVER_EXIT[code]
+    how = ended_by(code)
+    return f"transcribe.py {how}" if how else f"transcribe.py exited with {code}"
+
+
+def _gpu_crash(code: int, mark: Path) -> dict | None:
+    """After a crash (crash_name; on Windows also an exit 3 while a part was on a GPU: abort() ends so there, and
+    transcribe.py's own exit 3, an environment that does not load, comes before any part runs), the part of the
+    run that was on a GPU then: ``mark`` (partial/gpu.json, which transcribe.py keeps while a part runs there),
+    as ``{"part", "device", "crash"}``; None after another end, or a crash elsewhere."""
+    crash = crash_name(code) or ("exit 3, an abort" if common.WINDOWS and code == 3 else None)
+    if crash is None:
+        return None
+    try:
+        doc = read_json(mark)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("part") not in GPU_PART_LABELS:
+        return None
+    return {"part": doc["part"], "device": str(doc.get("device") or "a GPU"), "crash": crash}
+
+
+def _crash_warning(crash: dict) -> str:
+    return CRASH_WARNING.format(crash=crash["crash"], what=GPU_PART_LABELS[crash["part"]],
+                                where=GPU_LABELS.get(crash["device"], crash["device"]))
 
 
 def _write_progress(path: str | None, vid: str, info: dict) -> None:
@@ -837,6 +879,7 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
     vdir, sdir = Path(video_dir), Path(p["sdir"])
     t0 = time.perf_counter()
     warnings: list[str] = []
+    crashed: dict[str, dict] = {}       # part -> the crash that sent it to the CPU (_gpu_crash)
     sdir.mkdir(parents=True, exist_ok=True)
     with cache.VideoLock(vdir / LOCK_NAME, wait_s=TRANSCRIBE_DEFAULTS["lock_wait_s"], on_wait=say) as lock:
         cache.touch_last_used(vdir)     # a use of the video: --gc keeps its folder, checkpoints included
@@ -864,17 +907,40 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
             cmd.append("--watch-stdin")
             _write_progress(progress_path, vid, {"phase": "asr" if need_asr else "diarize", "done_s": 0.0,
                                                  "total_s": round(float(duration_s or 0.0), 1)})
-            log_path = sdir / "transcribe.log"
-            code = cache.stage_fn("run_transcribe")(cmd, str(log_path), driver_env(nltk_data))
+            log_path, mark = sdir / "transcribe.log", sdir / "partial" / TRANSCRIBE_DEFAULTS["gpu_mark_file"]
+            run = cache.stage_fn("run_transcribe")
+            while True:
+                try:
+                    mark.unlink()               # what a crash leaves is this run's
+                except OSError:
+                    pass
+                after = [a for c in crashed.values()
+                         for a in ("--after-crash", f"{c['part']}:{c['device']}:{c['crash']}")]
+                code = run(cmd + after, str(log_path), driver_env(nltk_data))
+                crash = _gpu_crash(code, mark)
+                # a crash in the GPU's own code (Metal's, a driver's) kills transcribe.py past every except: the
+                # video runs again with that part on the CPU, once, and asr.json keeps the warning. Whisper's crash
+                # moves every part (MLX's blocks are another engine's: Whisper starts over; CUDA's are kept); the
+                # alignment's or the speakers' runs from Whisper's checkpoints
+                if crash is None or "whisper" in crashed or crash["part"] in crashed:
+                    break
+                crashed[crash["part"]] = crash
+                say(_crash_warning(crash))
+                warnings.append(_crash_warning(crash))
             if code != 0:
-                why = DRIVER_EXIT.get(code, f"transcribe.py exited with {code}")
-                raise TranscriptError(f"{why}: {_tail(log_path)}")
+                forced = os.environ.get(TRANSCRIBE_DEVICE_ENV, "").strip().lower() == "cpu"
+                hint = (f" ({TRANSCRIBE_DEVICE_ENV}=cpu runs every part on the CPU)"
+                        if crash_name(code) and "whisper" not in crashed and not forced else "")
+                before = "".join(f"{_crash_warning(c)}, where " for c in crashed.values())
+                raise TranscriptError(f"{before}{_exit_reason(code)}{hint}: "
+                                      f"{_tail(log_path, crashed=crash_name(code) is not None)}")
             asr = load_asr(sdir / "asr.json")
         else:
             asr = load_asr(sdir / "asr.json")
-        if has_audio and need_asr:
+        if has_audio and (need_asr or crashed):   # crashed: asr.json may have taken the record of the crash
             lock.check()   # cache.LockLost: another prepare.py took the lock meanwhile; nothing is published
-            extra = {k: asr.get(k) for k in ("engine", "engine_version", "gpu", "align_device") if asr.get(k)}
+            extra = {k: asr.get(k) for k in ("engine", "engine_version", "gpu", "align_device", "mps_refused")
+                     if asr.get(k)}
             cache.write_stage_json(sdir, STAGE, p["akey"], model=asr.get("model") or p["model"],
                                    language=asr.get("language"), language_probability=asr.get("language_probability"),
                                    language_requested=p["language"], device=asr.get("device"),
@@ -902,7 +968,7 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
             warnings.append(f"language detected with low confidence ({language}, {prob:.2f}): "
                             "if it is wrong, give audio_language")
         for w in asr.get("warnings") or []:
-            if isinstance(w, str):
+            if isinstance(w, str) and w not in warnings:    # a crash's: make's own warning, kept in asr.json
                 warnings.append(w)
         cues = build_cues(asr, turns, mode)
         meta = {"version": TRANSCRIBE_VERSION, "render": TRANSCRIBE_DEFAULTS["render_version"], "asr": p["akey"],
@@ -924,7 +990,9 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
     if warn:
         warnings.append(warn)
     out = dict(p)
-    if has_audio and asr.get("device"):
+    if not has_audio:
+        out["device"] = None              # nothing ran
+    elif asr.get("device"):
         out["device"] = asr["device"]     # where Whisper ran: the CPU when MLX did not run, whatever the plan said
     out.update(state="made" if (need_asr or need_diar) else "cached", vtt=side or cache_vtt, cache_vtt=cache_vtt,
                sidecar=as_posix(side) if side else None, language=language, language_probability=prob,

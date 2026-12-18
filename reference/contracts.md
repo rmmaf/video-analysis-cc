@@ -260,13 +260,13 @@ which a resume refuses, is never listed). A
 |---|---|
 | `ok`, `error.code`, `error.detail` | the error in one sentence |
 | `estimate.seconds` | with `--estimate`, the estimate of the extraction, local transcriptions and webcam timelines to make included: above 400 s, or with a transcription to make, the prepare runs in the background. In the prepare and the resume, the time it took |
-| `videos[].transcript` | where the video's subtitles come from (not on `--resume`). `state`: `file` (the `.vtt` of the same name; `path`, the other fields null), `pending` (only with `--estimate`: it will be transcribed; `phase` `asr`, the whole transcription, or `diar`, only the speakers; `estimate_s`), `choice` (only with `--estimate`: no `.vtt` of the same name, a similar one in `candidates`, and no `num_speakers`: the prepare stops with `missing_vtt`), `cached` (transcribed before: only rendered) or `made` (transcribed now; `seconds`). `model`, `device` (where Whisper runs: `cpu`, `cuda`, or `mlx`, the GPU of a Mac with Apple silicon; once transcribed (`made`, `cached`), where it ran: `cpu` when MLX did not run, and the video's `warnings` say why), `language` (`auto` in the estimate; the detected one after), `language_probability`, `speakers` (the count asked for: `3`, `2-4`, `4+`, `auto`, `1`), `speakers_found` (null without speaker separation), `diarized`, `needs_speakers` (it will separate the speakers and no count was given: step 4 of `SKILL.md` asks), `sidecar` (the `.vtt` written next to the video by this run, or null), `path` (the subtitles used), `detail` (a limit known in advance, such as the missing Hugging Face token) |
+| `videos[].transcript` | where the video's subtitles come from (not on `--resume`). `state`: `file` (the `.vtt` of the same name; `path`, the other fields null), `pending` (only with `--estimate`: it will be transcribed; `phase` `asr`, the whole transcription, or `diar`, only the speakers; `estimate_s`), `choice` (only with `--estimate`: no `.vtt` of the same name, a similar one in `candidates`, and no `num_speakers`: the prepare stops with `missing_vtt`), `cached` (transcribed before: only rendered) or `made` (transcribed now; `seconds`). `model`, `device` (where Whisper runs: `cpu`, `cuda`, or `mlx`, the GPU of a Mac with Apple silicon; `pending` with `phase` `diar`, the same, or `cpu` when that video's alignment found the Apple GPU failing (its speakers then run on the CPU); once transcribed (`made`, `cached`), where it ran, as `stage.json` says: `cpu` when MLX did not run, and the video's `warnings` say why, in every run that renders it; in the result, null for a video without an audio track), `language` (`auto` in the estimate; the detected one after), `language_probability`, `speakers` (the count asked for: `3`, `2-4`, `4+`, `auto`, `1`), `speakers_found` (null without speaker separation), `diarized`, `needs_speakers` (it will separate the speakers and no count was given: step 4 of `SKILL.md` asks), `sidecar` (the `.vtt` written next to the video by this run, or null), `path` (the subtitles used), `detail` (a limit known in advance, such as the missing Hugging Face token) |
 | `videos[].webcam_timeline` | the webcam timeline of the video (not on `--resume`): `state` is `pending` (only with `--estimate`: it will be made; `estimate_s` assumes a face, so probe and full scan), `made` (now; `seconds`), `cached`, `given` (the request has an `ignore_timeline` file for the video, even one without spans), `off`, `unavailable` (`auto` without a working DeepFace environment; `detail` says why) or `failed` (`detail`; the frames were extracted without it, with a warning). `scan`: `probe` (the probe covered the video and saw no face: an empty timeline) or `full`. `spans` counts the spans the frames use (`given`, `cached`, `made`), null otherwise; `path` is the `timeline.json` in the cache |
 | `estimate.batches`, `estimate.agents` | above 80 agents, confirm with the user |
 | `env.permissions_ok` | `false`: warn and offer the setup |
 | `env.agents_current` | the copies in `~/.claude/agents/` are identical to the skill's; if not, `roles: agents` becomes `inline`, with a warning |
 | `env.workflow_current` | `~/.claude/workflows/video-analysis.js` is identical to the skill's script (the same Claude Code folder the verifier checks: `VA_CLAUDE_HOME`, `CLAUDE_CONFIG_DIR` or `~/.claude`): the Workflow is called by name. If not, missing or of another version: inline script and a setup suggestion (step 6 of `SKILL.md`) |
-| `warnings`, `videos[].warnings` | high density (with a suggested region to ignore), camera-like segment, short or offset subtitles, a video track that ends before its file, a file still being recorded; for a transcribed video, `speakers not separated: …` (no token, no access to pyannote, or a failure), `language detected with low confidence`, `number of speakers not given`, `the video has no audio track` and the subtitles the skill could not write next to the video |
+| `warnings`, `videos[].warnings` | high density (with a suggested region to ignore), camera-like segment, short or offset subtitles, a video track that ends before its file, a file still being recorded; for a transcribed video, `speakers not separated: …` (no token, no access to pyannote, or a failure), `language detected with low confidence`, `number of speakers not given`, `the video has no audio track`, `transcribed on the CPU, not on the Apple GPU: …` (MLX did not run), `transcribe.py crashed (…) with … on …: run again on the CPU` and the subtitles the skill could not write next to the video |
 | `workflow_args` | goes to the Workflow in `args`, as a JSON object and unedited |
 | `script_path` | the skill's script, only for the inline Workflow (step 6 of `SKILL.md`): read and passed in `script`, unedited. In `scriptPath` the tool refuses it; with `env.workflow_current: true`, the normal case is `name: "video-analysis"`, the workflow saved by the setup |
 
@@ -550,8 +550,8 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
     batches-<h8>/                       batch_NNN.md/.json, sheet_NNN.jpg, overview.jpg, transcript.md,
                                         summary.json, timeline.json, batches.json, stage.json
     webcam-<h8>/                        timeline.json (webcam_mask.py --timeline), webcam_mask.log, stage.json
-    transcript-<a8>/                    asr.json, stage.json, transcribe.log, partial/ (language.json, chunk_NNN.json),
-                                        diar-<d8>.json, <d8>-r3.vtt
+    transcript-<a8>/                    asr.json, stage.json, transcribe.log, partial/ (language.json, chunk_NNN.json,
+                                        gpu.json), diar-<d8>.json, <d8>-r3.vtt
     shots-<h8>/                         shot_NN_hhmmss.jpg (12, for the speaker count of --speaker-shots), stage.json
   runs/<YYYYMMDD-HHMMSS>-<slug>/        request.md, objective.md, run.json, prepare.json, status.json, final.md (combined)
     v<N>/                               ledger.md, final.md, prompts/batch_NNN.md, reports/batch_NNN.md,
@@ -603,10 +603,18 @@ const S_FINAL = { type: 'object', required: ['status', 'report_path', 'answered'
   Mac's GPU serves the CPU too, and back. `stage.json` (from `asr.json`) has `device` (`cpu`, `cuda` or
   `mlx`) and `compute_type`; with MLX, also `engine` (`mlx-whisper`), `engine_version` and `gpu` (the chip),
   and the `NOTE` names MLX Whisper (its `mlx_whisper` key, absent otherwise); `align_device` (`cpu`, `cuda`
-  or `mps`) when the words were timed; `asr.json` also has `mps_refused: true` when the Apple GPU (MPS) failed
-  the alignment or gave it unlike the CPU, and the speakers of that video then run on the CPU too.
-  `diar-<d8>.json` has `device`, where the speakers were separated. A block of `partial/` is reused only by
-  the engine that decoded it (MLX writes `engine` in its header).
+  or `mps`) when the words were timed; `asr.json` (and `stage.json`) also has `mps_refused: true` when the Apple
+  GPU (MPS) failed the alignment or gave it unlike the CPU, and the speakers of that video then run on the CPU
+  too. `diar-<d8>.json` has `device`, where the speakers were separated. A block of `partial/` is reused only by
+  the engine that decoded it (MLX writes `engine` in its header). `partial/gpu.json` exists while a part of
+  `transcribe.py` runs on a GPU (`{"part": "whisper" | "torch", "device"}`; removed before that part goes on to
+  the CPU, and at any end the process reaches by itself, so that only a crash or a kill leaves it, until the
+  next run): after a crash that killed the process with it (a signal such as `SIGABRT`; on Windows a crash
+  code such as `0xC0000005`, or the exit 3 of `abort()`), the video is transcribed again at once with
+  `--after-crash PART:DEVICE:CRASH` (`whisper`: every part on the CPU, Whisper from its blocks after CUDA and
+  from the start after MLX; `torch`: the alignment and the speakers, from Whisper's blocks), each part once.
+  The crash's warning goes into the `warnings` of `asr.json` (shown again whenever the subtitles are
+  rendered), a crash on `mps` also sets `mps_refused`, and `stage.json` is written again from `asr.json`.
 - The subtitles next to the video, `<name of the video>.vtt`, are created only when absent, and whole: the
   bytes go to a temporary file in the same folder (`.<name of the video>.vtt.<random>.tmp`), which takes the
   name only once complete and never over a file, so a full disk or an interrupted run leaves no cut `.vtt`
