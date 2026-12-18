@@ -239,7 +239,7 @@ def test_workflow_args_variants_still_valid():
     def resumed(a):
         a["roles_mode"] = "agents"
         a["options"].update(max_batches=None, max_parallel_videos=6, analyst_effort="medium", curator_effort="max",
-                            curation="batches")
+                            curation="batches", curator_model="fable", analyst_model="haiku")
         a["combined_exists"] = True
         v = a["videos"][0]
         v.update(start_batch=5, ledger_exists=True, start_prompt_exists=True, final_exists=True, todo_batches=[],
@@ -306,6 +306,10 @@ def test_workflow_typeddicts_match_example():
     (lambda a: a["options"].update(analyst_effort="ultra"), ["analyst_effort"]),
     (lambda a: a["options"].update(curator_effort=None), ["curator_effort"]),
     (lambda a: a["options"].update(curation="weekly"), ["options.curation"]),
+    (lambda a: a["options"].update(curator_model="gpt-5"), ["options.curator_model"]),
+    (lambda a: a["options"].update(analyst_model="claude-sonnet-5-5"), ["options.analyst_model"]),
+    (lambda a: a["options"].update(analyst_model="Sonnet"), ["options.analyst_model"]),
+    (lambda a: a["options"].update(curator_model=None), ["options.curator_model"]),
     (lambda a: a["options"].update(max_parallel_videos=0), ["max_parallel_videos"]),
     (lambda a: a["options"].update(max_parallel_videos=7), ["max_parallel_videos"]),
     (lambda a: a["options"].update(max_batches=-1), ["max_batches"]),

@@ -16,7 +16,7 @@ import os
 import re
 from typing import Any, TypedDict
 
-from . import CURATION_MODES, EFFORT_LEVELS, ROLES_MODES, SCHEMA_IDS, SCHEMA_VERSION, WORKFLOW_DEFAULTS
+from . import CURATION_MODES, EFFORT_LEVELS, MODEL_ALIASES, ROLES_MODES, SCHEMA_IDS, SCHEMA_VERSION, WORKFLOW_DEFAULTS
 from .common import cue_id, frame_filename, frame_id, s_to_ms
 
 __all__ = [
@@ -314,11 +314,13 @@ class _WorkflowOptionsRequired(TypedDict):
     max_batches: int | None        # None (or 0) = all batches
     max_parallel_videos: int       # default 3; the script clamps to 1..6
     analyst_effort: str            # EFFORT_LEVELS, default "high"
-    curator_effort: str            # EFFORT_LEVELS, default "high"
+    curator_effort: str            # EFFORT_LEVELS, default "high": every curator call (INIT, NEXT, FINAL, CROSS)
 
 
 class WorkflowOptions(_WorkflowOptionsRequired, total=False):
     curation: str                  # optional: CURATION_MODES; absent = "plan"
+    curator_model: str             # optional: MODEL_ALIASES; absent = "opus" (a run of an earlier version)
+    analyst_model: str             # optional: MODEL_ALIASES; absent = "sonnet"
 
 
 class WorkflowVideo(TypedDict):
@@ -761,6 +763,9 @@ def check_workflow_args(args: Any) -> list[str]:
                 errors.append(f"options.{key}: {options[key]!r} not in {EFFORT_LEVELS}")
         if "curation" in options and options["curation"] not in CURATION_MODES:
             errors.append(f"options.curation: {options['curation']!r} not in {CURATION_MODES}")
+        for key in ("curator_model", "analyst_model"):
+            if key in options and options[key] not in MODEL_ALIASES:
+                errors.append(f"options.{key}: {options[key]!r} not in {MODEL_ALIASES}")
     elif "options" in args:
         errors.append("options: expected an object")
 

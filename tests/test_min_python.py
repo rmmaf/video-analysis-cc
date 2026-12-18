@@ -79,7 +79,9 @@ FROZEN = {
                    "sample_fps n_samples n_frames n_unique frames_per_min kinds n_cues n_speakers language cue_style "
                    "n_batches batches est_tokens paths warnings",
                    "schema"),
-    "WorkflowOptions": ("max_batches max_parallel_videos analyst_effort curator_effort curation", "curation"),
+    "WorkflowOptions": ("max_batches max_parallel_videos analyst_effort curator_effort curation curator_model "
+                        "analyst_model",
+                        "curation curator_model analyst_model"),
     "WorkflowVideo": ("slug title duration n_frames batches_dir out_dir batch_images start_batch ledger_exists "
                       "start_prompt_exists final_exists todo_batches earlier_partial",
                       ""),

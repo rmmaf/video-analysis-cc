@@ -187,7 +187,7 @@ The ones used most: `--max-batches N` tests an objective on the first batches, `
 analyses one segment, and `--num-speakers N` skips the question asked before a transcription.
 
 <details>
-<summary><b>All 16 options</b></summary>
+<summary><b>All 18 options</b></summary>
 
 | option | default | effect |
 |---|---|---|
@@ -195,8 +195,10 @@ analyses one segment, and `--num-speakers N` skips the question asked before a t
 | `--range hh:mm:ss-hh:mm:ss` | whole video | only that segment, with its own batches |
 | `--parallel N` | `3` | videos in parallel; `1` against rate limits |
 | `--curation plan\|batches` | `plan` | `batches`: the curator also writes each batch's prompt, carrying the context forward (≈ 2× the cost) |
-| `--analyst-effort low\|medium\|high` | `high` | `medium` costs ~13% less and answers less completely |
-| `--curator-effort low\|medium\|high` | `high` | curator effort per batch, with `--curation batches` only |
+| `--analyst-model opus\|sonnet\|haiku\|fable` | `sonnet` | model of the analyst of each batch |
+| `--analyst-effort low\|medium\|high\|xhigh\|max` | `high` | `medium` costs ~13% less and answers less completely |
+| `--curator-model opus\|sonnet\|haiku\|fable` | `opus` | model of the curator (plan, per-batch curation, reports, synthesis) |
+| `--curator-effort low\|medium\|high\|xhigh\|max` | `high` | effort of every curator call: plan, per-batch curation, reports, synthesis |
 | `--roles agents\|inline` | automatic | `inline` passes the roles in the prompt and costs a little more |
 | `--language xx` | the objective's | language of the reports |
 | `--speakers "SPEAKER_01=Name;…"` | — | real names of the speakers in the subtitles |

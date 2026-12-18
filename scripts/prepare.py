@@ -99,7 +99,8 @@ SKILL_OPTIONS = {("--request",): True, ("--resume",): True, ("--jobs",): True,
                  ("--speaker-shots",): None}
 # only next to --resume: what a resume may change (in a new analysis these are lines of the request)
 RESUME_OPTIONS = {("--roles",): True, ("--max-batches",): True, ("--parallel",): True, ("--analyst-effort",): True,
-                  ("--curator-effort",): True, ("--curation",): True}
+                  ("--curator-effort",): True, ("--curator-model",): True, ("--analyst-model",): True,
+                  ("--curation",): True}
 _DENIED_HINT = {   # permission_denied, by "is this macOS?": what the person does about it
     True: ("On macOS this is usually the privacy protection: an app reads the Desktop, Documents and Downloads "
            "folders, iCloud Drive, external drives and network volumes only after the person allows it, in System "
@@ -146,7 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the restricted mode, the one SKILL.md pre-approves; it must be the first argument. Accepted "
                         "with it: --request (a file of <home>/requests that check_environment.py --skill --paths "
                         "named), --estimate, --speaker-shots, --resume <run_id> with --roles, --max-batches, "
-                        "--parallel, --analyst-effort, --curator-effort and --curation, --jobs, --quiet, --ascii")
+                        "--parallel, --analyst-effort, --curator-effort, --curator-model, --analyst-model and "
+                        "--curation, --jobs, --quiet, --ascii")
     m = p.add_argument_group("mode")
     m.add_argument("--request", dest="request", metavar="MD",
                    help="request.md with # videos, # objective and # options (the skill's input)")
@@ -182,7 +184,12 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--max-batches", dest="max_batches", metavar="N")
     a.add_argument("--parallel", dest="parallel", metavar="N")
     a.add_argument("--analyst-effort", dest="analyst_effort", metavar="LEVEL")
-    a.add_argument("--curator-effort", dest="curator_effort", metavar="LEVEL")
+    a.add_argument("--curator-effort", dest="curator_effort", metavar="LEVEL",
+                   help="effort of every curator call: plan, per-batch curation, reports, synthesis (default: high)")
+    a.add_argument("--curator-model", dest="curator_model", metavar="opus|sonnet|haiku|fable",
+                   help="model of the curator (default: opus; with --resume, the run's)")
+    a.add_argument("--analyst-model", dest="analyst_model", metavar="opus|sonnet|haiku|fable",
+                   help="model of the batch analyst (default: sonnet; with --resume, the run's)")
     a.add_argument("--curation", dest="curation", metavar="plan|batches",
                    help="batches = curator before each batch (default: plan; with --resume, the run's)")
     a.add_argument("--language", dest="language", metavar="xx",
@@ -968,13 +975,15 @@ def run_jobs(ctx: Ctx, jobs: list[dict], n_jobs: int) -> list[dict]:
 
 
 def resume_option_lines(wopts: dict, roles_mode: str) -> list[str]:
-    """The lines of objective.md's "# Options" for the six options a resume may change (RESUME_OPTIONS): the
+    """The lines of objective.md's "# Options" for the eight options a resume may change (RESUME_OPTIONS): the
     request's keys and values (the curator reads ``curation: batches``)."""
     return [f"roles: {roles_mode}",
             f"max_batches: {wopts['max_batches'] if wopts['max_batches'] else 'all'}",
             f"parallel: {wopts['max_parallel_videos']}",
             f"analyst_effort: {wopts['analyst_effort']}",
             f"curator_effort: {wopts['curator_effort']}",
+            f"curator_model: {wopts['curator_model']}",
+            f"analyst_model: {wopts['analyst_model']}",
             f"curation: {wopts['curation']}"]
 
 
@@ -1478,7 +1487,8 @@ def run_resume(ctx: Ctx, args) -> int:
     if refused:
         raise Fail("invalid_usage", f"--resume does not accept {', '.join(refused)}: a resume goes on with the videos, "
                    "the objective and the options of the run, and changes only --roles, --max-batches, --parallel, "
-                   "--analyst-effort, --curator-effort and --curation. For another language, range, speakers or "
+                   "--analyst-effort, --curator-effort, --curator-model, --analyst-model and --curation. For another "
+                   "language, range, speakers or "
                    "sensitivity, start a new analysis (it reuses the cache)")
     # until every check below has passed, nothing is written into the run folder (status.json and prepare.json
     # included): a refused resume leaves the run as it found it
@@ -1515,7 +1525,7 @@ def run_resume(ctx: Ctx, args) -> int:
     except OSError as exc:
         raise Fail("inconsistent_run", f"{as_posix(run_dir / 'objective.md')} unreadable ({exc})") from None
     raw = {k: getattr(args, k) for k in ("roles", "max_batches", "parallel", "analyst_effort", "curator_effort",
-                                         "curation")
+                                         "curator_model", "analyst_model", "curation")
            if getattr(args, k) is not None}
     try:
         over = runs.normalize_options(raw)
@@ -1524,6 +1534,9 @@ def run_resume(ctx: Ctx, args) -> int:
     stored = rj.get("options") or {}
     wopts = {"max_batches": old["options"].get("max_batches"), "max_parallel_videos": old["options"]["max_parallel_videos"],
              "analyst_effort": old["options"]["analyst_effort"], "curator_effort": old["options"]["curator_effort"],
+             # a run of an earlier version has no models in its options: the ones it ran with, the defaults
+             "curator_model": old["options"].get("curator_model") or WORKFLOW_DEFAULTS["curator_model"],
+             "analyst_model": old["options"].get("analyst_model") or WORKFLOW_DEFAULTS["analyst_model"],
              "curation": old["options"]["curation"]}
     if args.max_batches is not None:
         wopts["max_batches"] = over["max_batches"] or None
@@ -1533,6 +1546,9 @@ def run_resume(ctx: Ctx, args) -> int:
         wopts["analyst_effort"] = over["analyst_effort"]
     if over["curator_effort"]:
         wopts["curator_effort"] = over["curator_effort"]
+    for key in ("curator_model", "analyst_model"):
+        if over[key]:
+            wopts[key] = over[key]
     if over["curation"]:
         wopts["curation"] = over["curation"]
     requested = over["roles"] or stored.get("roles_mode_requested") or old.get("roles_mode") or "inline"
@@ -1652,7 +1668,7 @@ def run_resume(ctx: Ctx, args) -> int:
 
 def resume_refusals(args) -> list[str]:
     """The options given with --resume that a resume does not take, by their name (a video: INPUT): every one
-    but the six of RESUME_OPTIONS and those of RESUME_GENERAL. A new option of the parser is refused too."""
+    but the eight of RESUME_OPTIONS and those of RESUME_GENERAL. A new option of the parser is refused too."""
     parser = build_parser()
     defaults = vars(parser.parse_args([]))
     takes = {*RESUME_GENERAL, *(names[0][2:].replace("-", "_") for names in RESUME_OPTIONS)}
@@ -1685,7 +1701,9 @@ def skill_check(tokens: list[str]) -> set[str]:
         if name not in table:
             raise Fail("invalid_usage", f"--skill: {tokens[i]!r} is not accepted. This mode, the one the skill "
                        "pre-approves, takes only --request, --estimate, --speaker-shots, --resume (with --roles, "
-                       "--max-batches, --parallel, --analyst-effort, --curator-effort, --curation), --jobs, --quiet "
+                       "--max-batches, --parallel, --analyst-effort, --curator-effort, --curator-model, "
+                       "--analyst-model, "
+                       "--curation), --jobs, --quiet "
                        "and --ascii, each written in full; the videos go in the request file. Anything else runs "
                        "without --skill, where Claude Code asks for permission first")
         option, takes = table[name]

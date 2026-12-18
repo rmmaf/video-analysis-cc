@@ -334,7 +334,7 @@ def test_request_happy_path(sb, capsys, skill_dir):
     wa = env["workflow_args"]
     assert contracts.check_workflow_args(wa) == []
     assert wa["options"] == {"max_batches": 2, "max_parallel_videos": 2, "analyst_effort": "medium", "curator_effort": "high",
-                             "curation": "plan"}
+                             "curator_model": "opus", "analyst_model": "sonnet", "curation": "plan"}
     assert [v["out_dir"] for v in wa["videos"]] == [f"{as_posix(run_dir)}/v1", f"{as_posix(run_dir)}/v2"]
     assert wa["roles_dir"] == as_posix(sb.home / "roles") and wa["roles_mode"] == "inline" and wa["language"] == "pt-BR"
     assert [v["slug"] for v in wa["videos"]] == ["resume-review-shortlist-20260303-140517", "delivery-deadline"]
@@ -735,7 +735,8 @@ def test_estimate_does_not_consume_and_reports_hits(sb, capsys):
 # Every option of the parser, by what --skill as the first argument does with it. A new option goes into one of
 # the three sets (and, when the skill's flow needs it, into prepare.SKILL_OPTIONS), or the first test fails.
 SKILL_ALLOWED = {"--request", "--estimate", "--speaker-shots", "--resume", "--jobs", "--quiet", "--ascii"}
-SKILL_RESUME_ONLY = {"--roles", "--max-batches", "--parallel", "--analyst-effort", "--curator-effort", "--curation"}
+SKILL_RESUME_ONLY = {"--roles", "--max-batches", "--parallel", "--analyst-effort", "--curator-effort",
+                     "--curator-model", "--analyst-model", "--curation"}
 SKILL_REFUSED = {
     "-h", "--help", "--skill",                                  # --skill: the first argument, and never again
     "--home", "--json-out", "--gc", "--force", "--ignore-agent-limit", "--debug", "--run",
@@ -877,15 +878,20 @@ def test_skill_mode_runs_the_flow(sb, capsys, shots):
     assert sorted(p.name for p in sb.requests.iterdir()) == ["request.md"] and fixed.read_text(encoding="utf-8")
     code, env, _ = run_cli(capsys, "--skill", "--resume", run_dir.name, "--roles", "inline", "--max-batches", "1",
                            "--curation", "batches", "--parallel=2", "--analyst-effort", "medium", "--curator-effort",
-                           "low", "--jobs", "1", "--quiet")
+                           "low", "--curator-model", "sonnet", "--analyst-model=haiku", "--jobs", "1", "--quiet")
     assert code == 0 and env["mode"] == "resume" and env["run_id"] == run_dir.name, env
     assert env["workflow_args"]["options"] == {"max_batches": 1, "max_parallel_videos": 2, "analyst_effort": "medium",
-                                               "curator_effort": "low", "curation": "batches"}
+                                               "curator_effort": "low", "curator_model": "sonnet",
+                                               "analyst_model": "haiku", "curation": "batches"}
     code, env, _ = run_cli(capsys, "--skill", f"--resume={run_dir.name}", "--roles", "inline", "--max-batches", "all",
                            "--curation", "plan", "--parallel", "1", "--analyst-effort", "high", "--curator-effort",
-                           "high", "--ascii")
+                           "high", "--curator-model", "fable", "--ascii")
     assert code == 0 and env["workflow_args"]["options"] == {
-        "max_batches": None, "max_parallel_videos": 1, "analyst_effort": "high", "curator_effort": "high", "curation": "plan"}
+        "max_batches": None, "max_parallel_videos": 1, "analyst_effort": "high", "curator_effort": "high",
+        "curator_model": "fable", "analyst_model": "haiku", "curation": "plan"}
+    code, env, _ = run_cli(capsys, "--skill", "--resume", run_dir.name, "--analyst-model", "gpt-5")
+    assert code == 2 and env["error"]["code"] == "invalid_option", env
+    assert "opus, sonnet, haiku, fable" in env["error"]["detail"]
 
 
 def test_skill_mode_request_is_a_generated_file_of_the_requests_folder(sb, capsys):
@@ -1867,8 +1873,10 @@ def test_resume_writes_its_options_in_objective_md(sb, capsys):
     assert code == 0, res
     md1 = (run_dir / "objective.md").read_text(encoding="utf-8")
     assert md1 == md0.replace(
-        "- max_batches: 1\n- parallel: 3\n- analyst_effort: high\n- curator_effort: high\n- curation: plan\n",
-        "- max_batches: 2\n- parallel: 2\n- analyst_effort: low\n- curator_effort: medium\n- curation: batches\n")
+        "- max_batches: 1\n- parallel: 3\n- analyst_effort: high\n- curator_effort: high\n- curator_model: opus\n"
+        "- analyst_model: sonnet\n- curation: plan\n",
+        "- max_batches: 2\n- parallel: 2\n- analyst_effort: low\n- curator_effort: medium\n- curator_model: opus\n"
+        "- analyst_model: sonnet\n- curation: batches\n")
     assert "- language: en\n- range: 00:00:10-00:04:00\n" in md1 and read_json(run_dir / "run.json")["objective"] == objective
     assert "objective.md: options of this resume" in read_json(run_dir / "run.json")["resumes"][-1]["actions"]
     # a resume that changes nothing leaves the file alone
@@ -1880,6 +1888,37 @@ def test_resume_writes_its_options_in_objective_md(sb, capsys):
     code, res, _ = run_cli(capsys, "--resume", run_dir.name, "--max-batches", "1")
     assert code == 0 and any("objective.md has no '# Options'" in w for w in res["warnings"])
     assert (run_dir / "objective.md").read_text(encoding="utf-8") == f"# Objective (verbatim)\n\n{objective}\n"
+
+
+def test_resume_of_a_run_without_models_keeps_opus_and_sonnet(sb, capsys):
+    """A run made before the models were options (no curator_model/analyst_model in run.json, nor in
+    objective.md): a resume without --curator-model/--analyst-model runs with the models it ran with, and
+    writes them in objective.md; a later resume without them keeps the ones a resume set."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v1], "Explain the screen.", {
+        "roles": "inline", "max_batches": "1", "curator_model": "sonnet", "curator_effort": "low"}))
+    assert code == 0 and env["workflow_args"]["options"]["curator_model"] == "sonnet", env
+    run_dir = Path(env["run_dir"])
+    rj = read_json(run_dir / "run.json")
+    for opts in (rj["workflow_args"]["options"], rj["options"]):
+        for key in ("curator_model", "analyst_model"):
+            opts.pop(key, None)
+    write_json(run_dir / "run.json", rj)
+    md = (run_dir / "objective.md").read_text(encoding="utf-8")
+    old = md.replace("- curator_model: sonnet\n- analyst_model: sonnet\n", "")
+    assert old != md
+    (run_dir / "objective.md").write_text(old, encoding="utf-8")
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name)
+    assert code == 0, res
+    o = res["workflow_args"]["options"]
+    assert (o["curator_model"], o["analyst_model"], o["curator_effort"]) == ("opus", "sonnet", "low")
+    assert "- curation: plan\n- curator_model: opus\n- analyst_model: sonnet\n" in (
+        run_dir / "objective.md").read_text(encoding="utf-8")
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name, "--analyst-model", "Haiku")
+    assert code == 0 and res["workflow_args"]["options"]["analyst_model"] == "haiku", res
+    code, res, _ = run_cli(capsys, "--resume", run_dir.name, "--max-batches", "1")
+    o = res["workflow_args"]["options"]
+    assert code == 0 and (o["curator_model"], o["analyst_model"]) == ("opus", "haiku"), res
+    assert read_json(run_dir / "run.json")["options"]["analyst_model"] == "haiku"
 
 
 @pytest.mark.parametrize("objective", [
@@ -1941,7 +1980,8 @@ def test_objective_md_of_a_plain_objective_is_pinned(sb, capsys):
     assert md == (
         '# Objective (verbatim)\n\nList the decisions of the lesson:\n\n  - indented\n## Format\nTable with "quotes", '
         "50% and #tag.\n\n# Options\n\n- roles: inline\n- max_batches: 2\n- parallel: 3\n- analyst_effort: high\n"
-        "- curator_effort: high\n- curation: plan\n- language: en\n- range: 00:00:10-00:02:00\n"
+        "- curator_effort: high\n- curator_model: opus\n- analyst_model: sonnet\n- curation: plan\n- language: en\n"
+        "- range: 00:00:10-00:02:00\n"
         "- speakers: SPEAKER_01=Ana; SPEAKER_02=Bruno\n- sensitivity: low\n\n# Videos\n\n"
         "- lesson-one: lesson one · 00:01:50 · 1 batches · video <videos>/lessons/lesson one.mp4 · subtitles "
         "<videos>/lessons/lesson one.vtt · range 00:00:10-00:02:00\n"

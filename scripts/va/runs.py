@@ -46,7 +46,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from . import CURATION_MODES, EFFORT_LEVELS, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS, WORKSPACE_DIRS
+from . import (CURATION_MODES, EFFORT_LEVELS, MODEL_ALIASES, SCHEMA_VERSION, WEBCAM_MODES, WORKFLOW_DEFAULTS,
+               WORKSPACE_DIRS)
 from .common import (as_posix, atomic_write_bytes, fmt_hms, is_appledouble, ms_to_s, one_line, parse_time_ms, path_id,
                      read_json, resolve_unicode_paths, slugify)
 
@@ -230,7 +231,8 @@ def read_request(path: str | os.PathLike) -> dict:
 # --- options --------------------------------------------------------------------------------------
 
 # the keys of the request's '# options', also the command-line options (--max-batches -> max_batches)
-OPTION_KEYS = ("roles", "max_batches", "parallel", "analyst_effort", "curator_effort", "curation", "language",
+OPTION_KEYS = ("roles", "max_batches", "parallel", "analyst_effort", "curator_effort", "curator_model",
+               "analyst_model", "curation", "language",
                "range", "speakers", "sensitivity", "ignore_region", "ignore_timeline", "webcam_timeline",
                "num_speakers", "whisper_model", "audio_language")
 # other English spellings of a key (the names of workflow_args and run.json among them) -> the key
@@ -416,6 +418,11 @@ def normalize_options(raw: dict) -> dict:
             if level not in EFFORT_LEVELS:
                 raise _bad(key, value, "use " + ", ".join(EFFORT_LEVELS))
             opts[key] = level
+        elif key in ("curator_model", "analyst_model"):
+            model = fold(value)
+            if model not in MODEL_ALIASES:
+                raise _bad(key, value, "use " + ", ".join(MODEL_ALIASES))
+            opts[key] = model
         elif key == "curation":
             mode = fold(value)
             if mode not in CURATION_MODES:
@@ -457,11 +464,13 @@ def normalize_options(raw: dict) -> dict:
 
 def workflow_options(opts: dict) -> dict:
     """workflow_args.options from the typed options (defaults: all batches, 3 videos, analyst and
-    curator high, curation plan)."""
+    curator high, curator opus, analyst sonnet, curation plan)."""
     return {"max_batches": opts.get("max_batches") or None,
             "max_parallel_videos": opts.get("parallel") or WORKFLOW_DEFAULTS["max_parallel_videos"],
             "analyst_effort": opts.get("analyst_effort") or WORKFLOW_DEFAULTS["analyst_effort"],
             "curator_effort": opts.get("curator_effort") or WORKFLOW_DEFAULTS["curator_effort"],
+            "curator_model": opts.get("curator_model") or WORKFLOW_DEFAULTS["curator_model"],
+            "analyst_model": opts.get("analyst_model") or WORKFLOW_DEFAULTS["analyst_model"],
             "curation": opts.get("curation") or WORKFLOW_DEFAULTS["curation"]}
 
 
@@ -959,6 +968,8 @@ def build_workflow_args(*, run_id: str, run_dir: str | os.PathLike, roles_dir: s
         "language": language,
         "options": {"max_batches": options.get("max_batches"), "max_parallel_videos": options["max_parallel_videos"],
                     "analyst_effort": options["analyst_effort"], "curator_effort": options["curator_effort"],
+                    "curator_model": options.get("curator_model") or WORKFLOW_DEFAULTS["curator_model"],
+                    "analyst_model": options.get("analyst_model") or WORKFLOW_DEFAULTS["analyst_model"],
                     "curation": options.get("curation") or WORKFLOW_DEFAULTS["curation"]},
         "combined_exists": bool(combined_exists),
         "videos": [{

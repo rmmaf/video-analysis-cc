@@ -195,9 +195,11 @@ function contract(ctx, t, { mode = 'inline', eff = {} } = {}) {
     const o = c.opts, cur = c.kind !== 'A', id = c.id
     t(o.phase === PHASE_OF[c.kind], `${id}: phase "${o.phase}" (expected ${PHASE_OF[c.kind]})`)
     t(o.schema && (o.schema.required || []).includes(KEY_OF[c.kind]), `${id}: schema is not the one of mode ${c.kind}`)
-    t(o.model === (cur ? 'opus' : 'sonnet'), `${id}: model ${o.model}`)
     const O = (ctx.args && ctx.args.options) || {}
-    const e = { INIT: 'high', FINAL: 'high', CROSS: 'high', NEXT: eff.next || O.curator_effort || 'high', A: eff.analyst || O.analyst_effort || 'high' }[c.kind]
+    const m = cur ? (eff.curatorModel || O.curator_model || 'opus') : (eff.analystModel || O.analyst_model || 'sonnet')
+    t(o.model === m, `${id}: model ${o.model} (expected ${m})`)
+    const ce = eff.curator || O.curator_effort || 'high'
+    const e = { INIT: ce, FINAL: ce, CROSS: ce, NEXT: ce, A: eff.analyst || O.analyst_effort || 'high' }[c.kind]
     t(o.effort === e, `${id}: effort ${o.effort} (expected ${e})`)
     t(typeof o.label === 'string' && o.label.trim() !== '', `${id}: no label`)
     t(!c.attempt || has(o.label, '· 2nd'), `${id}: retry without "· 2nd" in the label`)
@@ -573,7 +575,19 @@ async function allScenarios() {
     t(has(P(ctx, 'A1'), preamble(`${roles}/video-analysis-analyst.md`) + 'Batch 1/3 of video '), 'inline: analyst preamble')
     const e = fixture('happy'); e.options.analyst_effort = 'medium'; e.options.curator_effort = 'low'
     ctx = await run(e)
-    contract(ctx, t, { mode: 'inline', eff: { next: 'low', analyst: 'medium' } })
+    contract(ctx, t, { mode: 'inline', eff: { curator: 'low', analyst: 'medium' } })
+    // the models and efforts of the options reach every call, INIT, NEXT, FINAL and CROSS included, in both modes
+    for (const mode of ['agents', 'inline']) {
+      const g = fixture('multi'); g.roles_mode = mode
+      Object.assign(g.options, { curator_model: 'fable', analyst_model: 'haiku', curator_effort: 'medium', analyst_effort: 'xhigh' })
+      ctx = await run(g)
+      t(!ctx.error, `${mode} with models: ${errMsg(ctx)}`)
+      const kinds = new Set(ctx.calls.map(c => c.kind))
+      t(['INIT', 'NEXT', 'A', 'FINAL', 'CROSS'].every(k => kinds.has(k)), `${mode}: not every kind of call ran: ${[...kinds]}`)
+      contract(ctx, t, { mode, eff: { curatorModel: 'fable', analystModel: 'haiku', curator: 'medium', analyst: 'xhigh' } })
+      t(ctx.calls.filter(c => c.kind !== 'A').every(c => c.opts.model === 'fable' && c.opts.effort === 'medium'), `${mode}: curator calls`)
+      t(ctx.calls.filter(c => c.kind === 'A').every(c => c.opts.model === 'haiku' && c.opts.effort === 'xhigh'), `${mode}: analyst calls`)
+    }
     const m = fixture('happy'); delete m.roles_mode; delete m.options
     ctx = await run(m)
     t(!ctx.error && ctx.result.roles_mode === 'inline', 'without roles_mode/options → inline')
@@ -618,9 +632,9 @@ async function allScenarios() {
     t(ctx.error && ctx.calls.length === 0, 'should refuse without calling agents')
     for (const k of ['schema_version', 'videos[0].batches_dir', 'videos[0].title', 'videos[0].batch_images', 'videos[0].final_exists', 'run prepare.py and pass workflow_args as a JSON object, without editing'])
       t(has(errMsg(ctx), k), `error without "${k}": ${errMsg(ctx)}`)
-    const b = fixture('happy'); b.options.analyst_effort = 'very high'; b.options.max_parallel_videos = 0; b.roles_mode = 'agent'; b.videos[0].batch_images = [20, 0]
+    const b = fixture('happy'); b.options.analyst_effort = 'very high'; b.options.curator_model = 'gpt'; b.options.analyst_model = 'claude-sonnet'; b.options.max_parallel_videos = 0; b.roles_mode = 'agent'; b.videos[0].batch_images = [20, 0]
     ctx = await run(b)
-    for (const k of ['options.analyst_effort', 'options.max_parallel_videos', 'roles_mode', 'videos[0].batch_images']) t(has(errMsg(ctx), k), `error without "${k}": ${errMsg(ctx)}`)
+    for (const k of ['options.analyst_effort', 'options.curator_model', 'options.analyst_model', 'options.max_parallel_videos', 'roles_mode', 'videos[0].batch_images']) t(has(errMsg(ctx), k), `error without "${k}": ${errMsg(ctx)}`)
     t(!has(errMsg(ctx), 'schema_version'), 'flagged a valid key')
     const c = fixture('multi'); c.videos[1].slug = c.videos[0].slug
     ctx = await run(c)

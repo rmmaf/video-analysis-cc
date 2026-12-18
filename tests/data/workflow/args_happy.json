@@ -6,7 +6,7 @@
  "roles_dir": "C:/Users/joana/video-analysis/roles",
  "roles_mode": "inline",
  "language": "en",
- "options": {"max_batches": null, "max_parallel_videos": 3, "analyst_effort": "high", "curator_effort": "high", "curation": "batches"},
+ "options": {"max_batches": null, "max_parallel_videos": 3, "analyst_effort": "high", "curator_effort": "high", "curator_model": "opus", "analyst_model": "sonnet", "curation": "batches"},
  "combined_exists": false,
  "videos": [
   {"slug": "delivery-deadline", "title": "delivery_deadline", "duration": "00:07:21", "n_frames": 58,

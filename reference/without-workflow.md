@@ -20,8 +20,8 @@ same prompts, word for word (the script keeps them mirrored here). The values co
 
 | role | `subagent_type` | `model` | `prompt` |
 |---|---|---|---|
-| curator: INIT, NEXT, FINAL, CROSS | `video-analysis-curator`; in `inline` mode, `general-purpose` | `opus` | [preamble, only in `inline`] + mode text + [2nd-attempt note] + footer |
-| analyst | `video-analysis-analyst`; in `inline` mode, `general-purpose` | `sonnet` | [preamble, only in `inline`] + analyst text + [2nd-attempt note] + footer |
+| curator: INIT, NEXT, FINAL, CROSS | `video-analysis-curator`; in `inline` mode, `general-purpose` | `options.curator_model` (default `opus`) | [preamble, only in `inline`] + mode text + [2nd-attempt note] + footer |
+| analyst | `video-analysis-analyst`; in `inline` mode, `general-purpose` | `options.analyst_model` (default `sonnet`) | [preamble, only in `inline`] + analyst text + [2nd-attempt note] + footer |
 
 - The mode comes from `roles_mode` in the args. The parts of the prompt are joined with a blank line
   between them.
@@ -31,11 +31,16 @@ same prompts, word for word (the script keeps them mirrored here). The values co
   result. **Several videos:** up to `options.max_parallel_videos` at the same time; send in the same
   message the next call of each active video and advance each one with its own response. The batches of a
   video are always in series.
-- **Without the `model` parameter**, in `inline` mode the analyst runs on the session model (Opus, much
+- **Model:** pass `options.curator_model` to every curator call and `options.analyst_model` to every
+  analyst call, in both modes: the value passed prevails over the role's frontmatter, as in the Workflow.
+  A missing key (a run of an earlier version) is `opus` for the curator and `sonnet` for the analyst.
+- **Without the `model` parameter**, in `agents` mode the frontmatter's model applies (`opus`, `sonnet`),
+  whatever the options say; in `inline` mode the analyst runs on the session model (Opus, much
   more expensive). For long work, run the setup and reopen Claude Code first, to use `agents` mode.
-- **Effort:** INIT, FINAL and CROSS at `high`; NEXT at `options.curator_effort`; analyst at
-  `options.analyst_effort` (both `high` by default). Without an effort parameter in the Agent tool, the
-  `effort` of the role's frontmatter applies (`agents` mode), or the session's (`inline`).
+- **Effort:** every curator call (INIT, NEXT, FINAL, CROSS) at `options.curator_effort`; every analyst
+  call at `options.analyst_effort` (both `high` by default). Pass them in the Agent tool's effort
+  parameter, if it exists; without one, the `effort` of the role's frontmatter applies (`agents` mode), or
+  the session's (`inline`), whatever the options say.
 - **Response:** the last line of the response is the JSON. A response that is not valid JSON is a lost
   attempt.
 - **Reason for a failure:** the `warnings` of the response joined by `; ` (in FINAL and CROSS, the
