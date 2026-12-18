@@ -1091,9 +1091,9 @@ _DEVICE_LABELS = {"mlx": "the Apple GPU (MLX)", "mps": "the Apple GPU (MPS)"}
 
 
 def forced_device() -> str | None:
-    """The device VA_TRANSCRIBE_DEVICE forces (cpu, cuda or mlx), or None."""
-    value = os.environ.get(DEVICE_ENV, "").strip().lower()
-    return value if value in ("cpu", "cuda", "mlx") else None
+    """``cpu`` when VA_TRANSCRIBE_DEVICE keeps the transcription on the CPU, else None: the variable knows no other
+    device (scripts/transcribe.py's default_device reads it the same way)."""
+    return "cpu" if os.environ.get(DEVICE_ENV, "").strip().lower() == "cpu" else None
 
 
 def device_label(device: str | None) -> str:
@@ -1112,21 +1112,44 @@ def platform_supported() -> tuple[bool, str]:
     return True, ""
 
 
-def _mlx_problem(versions: dict, module: bool) -> tuple[str | None, str | None]:
+def mlx_refused(env_dir: str | os.PathLike, versions: dict) -> str | None:
+    """Why the setup's proof found that Whisper does not run with MLX on this Mac (scripts/transcribe.py --check
+    records it in the environment's folder), while mlx-whisper and mlx keep the versions it tried; else None."""
+    try:
+        saved = json.loads((Path(env_dir) / TRANSCRIBE_DEFAULTS["mlx_refused_file"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(saved, dict) or not saved.get("error"):
+        return None
+    if saved.get("mlx_whisper") != versions.get("mlx-whisper") or saved.get("mlx") != versions.get("mlx"):
+        return None
+    return str(saved["error"])
+
+
+def _mlx_problem(versions: dict, module: bool, refused: str | None = None) -> tuple[str | None, str | None]:
     """Why Whisper would not run on the GPU of this Mac with Apple silicon, as (problem, detail); (None, None) when
     it would. problem: ``macos`` (older than 14: MLX has no build for it; the setup cannot change that),
-    ``absent`` or ``version`` (another mlx-whisper than the setup's: --install-transcription installs it)."""
+    ``absent`` or ``version`` (mlx-whisper or mlx missing, or another version of either than the setup's:
+    --install-transcription installs it), ``refused`` (the setup's proof found MLX failing here: ``refused``
+    says why; --install-transcription tries it again)."""
     least = tuple(TRANSCRIBE_DEFAULTS["mlx_min_macos"])
     mac = macos_version()
     if mac is not None and mac < least:
         return "macos", (f"the Apple GPU transcribes from macOS {least[0]} on (MLX has no build for macOS "
                          f"{mac[0]}.{mac[1]}): the transcription runs on the CPU")
     expected, found = TRANSCRIBE_DEFAULTS["mlx_whisper_version"], versions.get("mlx-whisper")
-    if not found or not module:
+    if not found or not module or not versions.get("mlx"):
         return "absent", "MLX Whisper is not installed, so the transcription runs on the CPU, not on the Apple GPU"
     if found != expected:
         return "version", (f"mlx-whisper {found} is installed, and the skill uses {expected}: the transcription runs "
                            "on the CPU, not on the Apple GPU")
+    expected, found = TRANSCRIBE_DEFAULTS["mlx_version"], versions["mlx"]
+    if found != expected:     # what transcribe.py's mlx_ready asks too: the version the setup proved
+        return "version", (f"mlx {found} is installed, and the skill uses {expected}: the transcription runs on the "
+                           "CPU, not on the Apple GPU")
+    if refused:
+        return "refused", (f"Whisper did not run on the Apple GPU with MLX in the setup's proof ({refused}): the "
+                           "transcription runs on the CPU")
     return None, None
 
 
@@ -1262,9 +1285,10 @@ def transcription_status(env_dir: str | os.PathLike | None = None, python: str |
     unsupported (an Intel Mac) or broken (``problem``: python, modules, version or punkt). ``device`` (mlx: the
     GPU of Apple silicon, with MLX; cuda; or cpu), ``default_model`` (large-v3 on an NVIDIA GPU with enough memory,
     large-v3-turbo otherwise), ``token`` (a Hugging Face token is saved: needed to separate the speakers) and
-    ``models`` (repo -> in the cache). On Apple silicon, ``mlx`` is the version of mlx-whisper and, when Whisper
-    would not run on the GPU, ``mlx_problem`` (macos, absent or version: _mlx_problem) and ``mlx_detail`` say why;
-    ``forced`` is VA_TRANSCRIBE_DEVICE's device (cpu: no GPU, and no MLX problem either).
+    ``models`` (repo -> in the cache). ``mlx`` is the version of mlx-whisper in the environment (on Apple silicon)
+    and, when Whisper would not run on the GPU, ``mlx_problem`` (macos, absent, version or refused: _mlx_problem)
+    and ``mlx_detail`` say why; ``forced`` is cpu when VA_TRANSCRIBE_DEVICE keeps the transcription on the CPU
+    (no GPU, and no MLX problem either).
     ``python`` replaces the environment's (tests); ``gpu`` replaces nvidia-smi's answer (tests)."""
     d = whisperx_env_dir(env_dir)
     py = Path(python) if python is not None else whisperx_python(d)
@@ -1304,18 +1328,18 @@ def transcription_status(env_dir: str | os.PathLike | None = None, python: str |
         return broken("python", f"the Python of {as_posix(d)} exited with {r.returncode}: {tail}".rstrip(": "))
     versions = probe.get("versions") or {}
     out.update(python_version=probe.get("python"), version=versions.get("whisperx"), torch=versions.get("torch"),
-               token=bool(probe.get("token")), models=probe.get("cached") or {})
+               mlx=versions.get("mlx-whisper"), token=bool(probe.get("token")), models=probe.get("cached") or {})
     out["backend"] = _torch_build(out["torch"])
     if probe.get("missing"):
         return broken("modules", f"{as_posix(d)} lacks {', '.join(probe['missing'])}")
     if out["version"] != expected:
         return broken("version", f"{as_posix(d)} has whisperx {out['version'] or 'of an unknown version'}, "
                                  f"and the skill uses {expected}")
-    out["mlx"] = versions.get("mlx-whisper")
     if out["forced"] == "cpu":
         pass                                                  # the person keeps the transcription on the CPU
     elif apple:
-        out["mlx_problem"], out["mlx_detail"] = _mlx_problem(versions, bool(probe.get("mlx_module")))
+        out["mlx_problem"], out["mlx_detail"] = _mlx_problem(versions, bool(probe.get("mlx_module")),
+                                                             mlx_refused(d, versions))
         if out["mlx_problem"] is None:
             out.update(device="mlx", gpu={"name": apple_chip() or "Apple silicon"},
                        default_model=TRANSCRIBE_DEFAULTS["model_mlx"])
@@ -1528,14 +1552,21 @@ def install_transcription(env_dir: str | os.PathLike | None = None, runner=None,
         st = transcription_status(d)
     pkgs = [f"whisperx=={TRANSCRIBE_DEFAULTS['whisperx_version']}", *TRANSCRIBE_DEFAULTS["torch_packages"]]
     install = uvc + ["pip", "install", "--python", str(py)] + (["--torch-backend", want] if want else [])
+    mlx = [f"mlx-whisper=={TRANSCRIBE_DEFAULTS['mlx_whisper_version']}", f"mlx=={TRANSCRIBE_DEFAULTS['mlx_version']}"]
+
+    def with_mlx(status: dict) -> list:
+        """MLX Whisper's pins, in every command that resolves whisperx's dependencies once mlx-whisper is in the
+        environment (or about to be): numba, which only mlx-whisper brings, caps numpy, and uv keeps that cap only
+        when mlx-whisper is in the command (a --reinstall would otherwise take a numpy numba refuses)."""
+        return mlx if status.get("mlx") or status.get("mlx_problem") in ("absent", "version") else []
+
     wrong_build = bool(want) and st.get("torch") is not None and _torch_build(st.get("torch")) != want
     if st["problem"] in ("absent", "modules", "version") or wrong_build:
         what = f"install whisperx {TRANSCRIBE_DEFAULTS['whisperx_version']} with the {want or 'default'} PyTorch build"
-        step(install + (["--reinstall-package", "torch"] if wrong_build else []) + pkgs, what,
+        step(install + (["--reinstall-package", "torch"] if wrong_build else []) + pkgs + with_mlx(st), what,
              timeouts["install_timeout_s"])
         st = transcription_status(d)
     if st.get("mlx_problem") in ("absent", "version"):     # Apple silicon, macOS 14 or newer: Whisper on the GPU
-        mlx = [f"mlx-whisper=={TRANSCRIBE_DEFAULTS['mlx_whisper_version']}", f"mlx=={TRANSCRIBE_DEFAULTS['mlx_version']}"]
         # with whisperx and torch in the same command, uv resolves mlx-whisper's dependencies without moving them
         step(install + pkgs + mlx, f"install {mlx[0]} and {mlx[1]} (Whisper on the Apple GPU)",
              timeouts["install_timeout_s"])
@@ -1553,7 +1584,7 @@ def install_transcription(env_dir: str | os.PathLike | None = None, runner=None,
     env.pop("PYTHONPATH", None)
     code, output = attempt(check, timeouts["check_timeout_s"], env)
     if code == 3:                         # whisperx does not import: reinstall it, once
-        step(install + ["--reinstall"] + pkgs, "reinstall whisperx, which did not load "
+        step(install + ["--reinstall"] + pkgs + with_mlx(st), "reinstall whisperx, which did not load "
              f"({_last_line(output)})", timeouts["install_timeout_s"])
         code, output = attempt(check, timeouts["check_timeout_s"], env)
     proof = None
@@ -1573,6 +1604,12 @@ def install_transcription(env_dir: str | os.PathLike | None = None, runner=None,
     if proof.get("mlx_error"):
         done.append(f"Whisper did not run on the Apple GPU with MLX ({proof['mlx_error']}): the videos are "
                     "transcribed on the CPU")
-    done.append(f"downloaded and loaded {st['default_model']} and the alignment of "
-                f"{', '.join(TRANSCRIBE_DEFAULTS['setup_languages'])} on {device_label(proof.get('device'))}")
+    # each part where it runs: Whisper (MLX on the Apple GPU), the alignment and pyannote (MPS there, or the CPU)
+    where = (f"downloaded and loaded {st['default_model']} on {device_label(proof.get('device'))} and the alignment "
+             f"of {', '.join(TRANSCRIBE_DEFAULTS['setup_languages'])}")
+    if proof.get("align_device"):
+        where += f" on {device_label(proof['align_device'])}"
+    if proof.get("diarization") == "ok" and proof.get("diarization_device"):
+        where += f"; pyannote on {device_label(proof['diarization_device'])}"
+    done.append(where)
     return {"env": as_posix(d), "done": done, "status": transcription_status(d), "check": proof}

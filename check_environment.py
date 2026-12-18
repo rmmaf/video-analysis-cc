@@ -256,8 +256,8 @@ def transcription_item() -> dict:
     """The transcription environment: [OK] when it works and the setup already downloaded the default Whisper
     model and the alignment models of the setup's languages; [WARN] on a machine that cannot run it (an Intel
     Mac: the setup ends without it) and on a Mac with Apple silicon whose transcription would not run on the GPU
-    (no mlx-whisper, another version, or a macOS older than 14: it works, on the CPU); [MISSING] otherwise
-    (without it, every video needs its .vtt)."""
+    (no mlx-whisper, another version, a macOS older than 14, or MLX failing in the setup's proof: it works, on the
+    CPU); [MISSING] otherwise (without it, every video needs its .vtt)."""
     st = environment.transcription_status()
     keys = ("env", "python", "python_version", "version", "expected", "torch", "backend", "device", "gpu",
             "default_model", "mlx", "mlx_problem", "forced", "token", "models", "nltk_data", "login_command")
@@ -273,7 +273,8 @@ def transcription_item() -> dict:
         return item("transcription", "missing", f"{st['detail']}, but the models are not downloaded yet "
                     "(--install-transcription downloads them)", **extra), st
     if st.get("mlx_problem"):
-        fix = " (--install-transcription installs it)" if st["mlx_problem"] in ("absent", "version") else ""
+        fix = {"absent": " (--install-transcription installs it)", "version": " (--install-transcription installs it)",
+               "refused": " (--install-transcription tries it again)"}.get(st["mlx_problem"], "")
         return item("transcription", "warn", f"{st['detail']}: videos without subtitles are transcribed here, but "
                     f"{st['mlx_detail']}{fix}", **extra), st
     return item("transcription", "ok", f"{st['detail']}: videos without subtitles are transcribed here", **extra), st

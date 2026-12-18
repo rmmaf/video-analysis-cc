@@ -693,14 +693,48 @@ def test_make_on_the_apple_gpu_says_so(tmp_path, video, monkeypatch):
     assert "(WhisperX 3.8.6 with MLX Whisper 0.4.3 on the Apple GPU, large-v3-turbo, language en," in \
         res["vtt"].read_text(encoding="utf-8")
     assert T.read_note(res["vtt"])["mlx_whisper"] == "0.4.3"
+    first = res["vtt"].read_bytes()
     res["vtt"].unlink()
+    res["cache_vtt"].unlink()                                       # rendered again from asr.json and diar.json
     again = make(tmp_path, video, monkeypatch, FakeDriver(), p=plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}))
-    assert again["state"] == "cached" and again["vtt"].read_bytes() == res["cache_vtt"].read_bytes()
+    assert (again["state"], again["device"]) == ("cached", "mlx")
+    assert again["vtt"].read_bytes() == first == again["cache_vtt"].read_bytes()
     other = tmp_path / "elsewhere"
     other.mkdir()
     cpu = make(other, video, monkeypatch, FakeDriver(), p=plan(other, {"num_speakers": T.parse_num_speakers("2")}))
     assert "mlx_whisper" not in T.read_note(cpu["cache_vtt"]) and "MLX" not in cpu["cache_vtt"].read_text(encoding="utf-8")
     assert "engine" not in read_json(Path(cpu["sdir"]) / "stage.json")
+
+
+class MlxRefusedDriver(FakeDriver):
+    """transcribe.py on a Mac where Whisper did not run with MLX: faster-whisper on the CPU, the reason in
+    asr.json's warnings."""
+
+    def __call__(self, cmd, log_path, env=None):
+        code = super().__call__(cmd, log_path, env)
+        out = Path(cmd[cmd.index("--asr-out") + 1])
+        doc = read_json(out)
+        doc.update(device="cpu", compute_type="int8", align_device="mps",
+                   warnings=["transcribed on the CPU, not on the Apple GPU: Whisper did not run with MLX "
+                             "(RuntimeError: MLX does not see the Metal GPU)"])
+        write_json(out, doc)
+        return code
+
+
+def test_make_says_where_whisper_ran_when_mlx_did_not(tmp_path, video, monkeypatch):
+    """The plan said MLX (the status' device); Whisper ran on the CPU: the result says cpu, with the warning,
+    and the NOTE does not name MLX Whisper. Rendered again later, the same."""
+    p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status={**STATUS, "device": "mlx"})
+    assert p["device"] == "mlx"
+    res = make(tmp_path, video, monkeypatch, MlxRefusedDriver(), p=p)
+    assert (res["state"], res["device"]) == ("made", "cpu")
+    assert "Whisper did not run with MLX (RuntimeError: MLX does not see the Metal GPU)" in " ".join(res["warnings"])
+    assert "mlx_whisper" not in T.read_note(res["vtt"]) and "MLX" not in res["vtt"].read_text(encoding="utf-8")
+    assert read_json(Path(res["sdir"]) / "stage.json")["device"] == "cpu"
+    again = make(tmp_path, video, monkeypatch, FakeDriver(),
+                 p=plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status={**STATUS, "device": "mlx"}))
+    assert (again["state"], again["device"]) == ("cached", "cpu")
+    assert any("Whisper did not run with MLX" in w for w in again["warnings"])
 
 
 def test_make_without_access_gives_subtitles_without_speakers(tmp_path, video, monkeypatch):

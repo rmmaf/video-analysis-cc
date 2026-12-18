@@ -924,6 +924,8 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
     if warn:
         warnings.append(warn)
     out = dict(p)
+    if has_audio and asr.get("device"):
+        out["device"] = asr["device"]     # where Whisper ran: the CPU when MLX did not run, whatever the plan said
     out.update(state="made" if (need_asr or need_diar) else "cached", vtt=side or cache_vtt, cache_vtt=cache_vtt,
                sidecar=as_posix(side) if side else None, language=language, language_probability=prob,
                speakers_found=found, diarized=bool(diarized), reason=reason, mode=mode,

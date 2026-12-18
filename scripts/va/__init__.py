@@ -338,6 +338,10 @@ TRANSCRIBE_DEFAULTS = {
     "mlx_min_macos": [14, 0],
     "model_mlx": "large-v3-turbo",  # the GPU of every Apple silicon chip, from the M1 to the M5
     "mlx_files": ["config.json"],   # with the weights file that WHISPER_MLX_MODELS gives
+    # in the environment's folder: the setup's proof found that Whisper does not run with MLX on this Mac (the
+    # error and the versions of mlx-whisper and mlx it tried). While they stay the same, the status and the runs
+    # use the CPU; the proof tries MLX again each time the setup runs it, and deletes the file when MLX works.
+    "mlx_refused_file": "va-mlx-refused.json",
     "diarize_model": "pyannote/speaker-diarization-community-1",   # gated: a token and its conditions accepted
     "diarize_files": ["config.yaml", "embedding/pytorch_model.bin", "segmentation/pytorch_model.bin"],
     # alignment models the setup downloads ahead (whisperx's DEFAULT_ALIGN_MODELS_HF); others come at first use

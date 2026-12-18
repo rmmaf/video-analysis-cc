@@ -519,9 +519,17 @@ def test_install_deepface_action(sandbox, tools_ok, capsys, monkeypatch):
       "mlx_detail": "the Apple GPU transcribes from macOS 14 on (MLX has no build for macOS 13.6): the transcription "
                     "runs on the CPU"},
      "warn", "(MLX has no build for macOS 13.6): the transcription runs on the CPU"),
+    ({"mlx_problem": "refused", "mlx": "0.4.3",
+      "mlx_detail": "Whisper did not run on the Apple GPU with MLX in the setup's proof (RuntimeError: MLX does not see "
+                    "the Metal GPU): the transcription runs on the CPU"},
+     "warn", "(RuntimeError: MLX does not see the Metal GPU): the transcription runs on the CPU (--install-transcription "
+             "tries it again)"),
     ({"device": "mlx", "gpu": {"name": "Apple M4 Pro"}, "mlx": "0.4.3",
       "detail": "whisperx 3.8.6 and mlx-whisper 0.4.3 in C:/x (mlx, Apple M4 Pro; model large-v3-turbo)"},
      "ok", "(mlx, Apple M4 Pro; model large-v3-turbo): videos without subtitles are transcribed here"),
+    ({"ready": False, "mlx_problem": "absent",                    # models to download: the setup is not done
+      "mlx_detail": "MLX Whisper is not installed, so the transcription runs on the CPU, not on the Apple GPU"},
+     "missing", "but the models are not downloaded yet (--install-transcription downloads them)"),
 ])
 def test_transcription_is_required(sandbox, tools_ok, capsys, monkeypatch, fields, state, needle):
     """Without the transcription environment (or its models) the setup is not done: [MISSING], step 6. A
@@ -533,9 +541,27 @@ def test_transcription_is_required(sandbox, tools_ok, capsys, monkeypatch, field
     code, out = run(capsys, "--install-agents", "--apply-permissions")
     line = line_of(out, "transcription")
     assert line.startswith(CLI.LABEL[state].strip()) and needle in line
-    assert ("installs it" in line) == (fields.get("mlx_problem") in ("absent", "version"))  # not macOS's
+    assert ("installs it" in line) == (state == "warn" and fields.get("mlx_problem") in ("absent", "version"))
     assert line.endswith("-> setup.md, step 6 (transcription)") == (state != "ok")
     assert code == (1 if state == "missing" else 0)
+
+
+def test_transcription_json_says_where_whisper_runs_and_why(sandbox, tools_ok, capsys, monkeypatch):
+    """--json: the item carries the device, mlx-whisper's version, mlx_problem and forced (troubleshooting.md
+    sends the person to mlx_problem)."""
+    user, chome, home = sandbox
+    fields = {"mlx_problem": "refused", "mlx": "0.4.3", "forced": None,
+              "mlx_detail": "Whisper did not run on the Apple GPU with MLX in the setup's proof (RuntimeError: x): the "
+                            "transcription runs on the CPU"}
+    monkeypatch.setattr(environment, "transcription_status", lambda *a, **k: _transcription(user, **fields))
+    code, out = run(capsys, "--install-agents", "--apply-permissions", "--json")
+    it = item_of(json.loads(out), "transcription")
+    assert (it["state"], it["device"], it["mlx"], it["mlx_problem"], it["forced"]) == ("warn", "cpu", "0.4.3", "refused", None)
+    monkeypatch.setattr(environment, "transcription_status",
+                        lambda *a, **k: _transcription(user, forced="cpu", mlx="0.4.3"))
+    code, out = run(capsys, "--install-agents", "--apply-permissions", "--json")
+    it = item_of(json.loads(out), "transcription")
+    assert (it["state"], it["device"], it["mlx_problem"], it["forced"]) == ("ok", "cpu", None, "cpu")
 
 
 @pytest.mark.parametrize("ds, needle", [

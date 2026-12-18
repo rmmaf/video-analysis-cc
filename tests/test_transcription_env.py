@@ -139,7 +139,7 @@ def test_status_broken(tmp_path, monkeypatch, env_dir, site, punkt, problem, nee
 
 
 MLX_TURBO = "mlx-community/whisper-large-v3-turbo"
-MLX = {"versions": {"torch": "2.8.0", "mlx-whisper": "0.4.3", "mlx": "0.29.3"}, "modules": MODULES + ("mlx_whisper",)}
+MLX = {"versions": {"torch": "2.8.0", "mlx-whisper": "0.4.3", "mlx": "0.32.5"}, "modules": MODULES + ("mlx_whisper",)}
 
 
 def test_status_apple_silicon_runs_whisper_on_the_gpu(tmp_path, monkeypatch, env_dir):
@@ -159,8 +159,12 @@ def test_status_apple_silicon_runs_whisper_on_the_gpu(tmp_path, monkeypatch, env
     ({}, (15, 5), "absent", "MLX Whisper is not installed, so the transcription runs on the CPU, not on the Apple GPU"),
     ({"versions": {"mlx-whisper": "0.4.3"}}, (15, 5), "absent",                                       # no module
      "MLX Whisper is not installed, so the transcription runs on the CPU, not on the Apple GPU"),
-    ({"versions": {"mlx-whisper": "0.4.2"}, "modules": MODULES + ("mlx_whisper",)}, (15, 5), "version",
+    ({**MLX, "versions": {**MLX["versions"], "mlx": None}}, (15, 5), "absent",                        # no mlx
+     "MLX Whisper is not installed, so the transcription runs on the CPU, not on the Apple GPU"),
+    ({"versions": {"mlx-whisper": "0.4.2", "mlx": "0.32.5"}, "modules": MODULES + ("mlx_whisper",)}, (15, 5), "version",
      "mlx-whisper 0.4.2 is installed, and the skill uses 0.4.3: the transcription runs on the CPU, not on the Apple GPU"),
+    ({**MLX, "versions": {**MLX["versions"], "mlx": "0.29.3"}}, (15, 5), "version",                  # another mlx
+     "mlx 0.29.3 is installed, and the skill uses 0.32.5: the transcription runs on the CPU, not on the Apple GPU"),
     (MLX, (13, 6), "macos",
      "the Apple GPU transcribes from macOS 14 on (MLX has no build for macOS 13.6): the transcription runs on the CPU"),
 ])
@@ -173,6 +177,38 @@ def test_status_apple_silicon_on_the_cpu(tmp_path, monkeypatch, env_dir, site, m
     assert st["detail"] == f"whisperx 3.8.6 in {env_dir.as_posix()} (cpu; model large-v3-turbo)"
 
 
+def refusal(env_dir, error="RuntimeError: MLX does not see the Metal GPU", mlx_whisper="0.4.3", mlx="0.32.5"):
+    """The record transcribe.py --check leaves in the environment when MLX failed in the setup's proof."""
+    env_dir.mkdir(parents=True, exist_ok=True)
+    path = env_dir / TRANSCRIBE_DEFAULTS["mlx_refused_file"]
+    path.write_text(json.dumps({"error": error, "mlx_whisper": mlx_whisper, "mlx": mlx, "created": "2026-12-18T06:00:00"}),
+                    encoding="utf-8")
+    return path
+
+
+def test_status_after_a_proof_that_found_mlx_failing(tmp_path, monkeypatch, env_dir):
+    """The setup's proof could not run Whisper with MLX on this Mac (a VM without Metal, a GPU that fails): the
+    status says so and counts the CPU, whose model the proof downloaded, so the setup ends with a [WARN] instead of
+    asking for the MLX model again and again. A record of other versions (reinstalled since) does not count."""
+    refusal(env_dir)
+    st = status(tmp_path, monkeypatch, apple=True, cached=(TURBO, ALIGN_PT), **MLX)
+    assert (st["ok"], st["ready"], st["device"], st["gpu"], st["mlx"]) == (True, True, "cpu", None, "0.4.3")
+    assert (st["mlx_problem"], st["mlx_detail"]) == ("refused", (
+        "Whisper did not run on the Apple GPU with MLX in the setup's proof (RuntimeError: MLX does not see the Metal "
+        "GPU): the transcription runs on the CPU"))
+    refusal(env_dir, mlx="0.31.2")                                   # another mlx than the one tried: MLX again
+    st = E.transcription_status(python=sys.executable)
+    assert (st["device"], st["mlx_problem"], st["ready"]) == ("mlx", None, False)
+    (env_dir / TRANSCRIBE_DEFAULTS["mlx_refused_file"]).write_text("{not json", encoding="utf-8")
+    assert E.transcription_status(python=sys.executable)["device"] == "mlx"
+
+
+def test_status_broken_keeps_the_mlx_whisper_it_found(tmp_path, monkeypatch, env_dir):
+    """A broken environment still says which mlx-whisper it has: the repair's install keeps MLX Whisper's pins."""
+    st = status(tmp_path, monkeypatch, apple=True, **{**MLX, "versions": {**MLX["versions"], "whisperx": "3.7.4"}})
+    assert (st["ok"], st["problem"], st["mlx"]) == (False, "version", "0.4.3")
+
+
 def test_status_kept_on_the_cpu_by_the_person(tmp_path, monkeypatch, env_dir):
     """VA_TRANSCRIBE_DEVICE=cpu: the person keeps the transcription on the CPU, so there is nothing to warn about,
     on a Mac (with or without mlx-whisper) as with an NVIDIA GPU."""
@@ -180,10 +216,21 @@ def test_status_kept_on_the_cpu_by_the_person(tmp_path, monkeypatch, env_dir):
     monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", "CPU")
     st = E.transcription_status(python=sys.executable)
     assert (st["ok"], st["device"], st["mlx_problem"], st["forced"], st["mlx"]) == (True, "cpu", None, "cpu", "0.4.3")
-    monkeypatch.setattr(E, "apple_silicon", lambda: False)
+    for other in ("cuda", "mlx", "gpu"):           # the variable knows cpu alone: anything else is the usual choice
+        monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", other)
+        st = E.transcription_status(python=sys.executable)
+        assert (st["forced"], st["device"]) == (None, "mlx")
+    st = status(tmp_path / "plain", monkeypatch, apple=True)                 # a Mac without mlx-whisper
+    assert (st["device"], st["mlx_problem"]) == ("cpu", "absent")
+    monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", "cpu")
+    st = E.transcription_status(python=sys.executable)
+    assert (st["ok"], st["device"], st["mlx_problem"], st["forced"]) == (True, "cpu", None, "cpu")   # no [WARN]
     big = {"name": "RTX 4090", "driver": "581.57", "driver_major": 581, "vram_mb": 24564, "compute_cap": 8.9}
+    st = status(tmp_path / "cuda", monkeypatch, gpu=big, versions={"torch": "2.8.0+cu128"})
+    assert (st["ok"], st["device"], st["default_model"]) == (True, "cuda", "large-v3")
+    monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", "cpu")
     st = E.transcription_status(python=sys.executable, gpu=big)
-    assert (st["ok"], st["device"], st["default_model"]) == (True, "cpu", "large-v3-turbo")
+    assert (st["ok"], st["device"], st["default_model"], st["forced"]) == (True, "cpu", "large-v3-turbo", "cpu")
 
 
 def test_apple_silicon_and_the_macos_version(monkeypatch):
@@ -410,7 +457,8 @@ class Machine:
 
     def __init__(self, env_dir, state="absent", proof=None, check_codes=(0,)):
         self.env_dir, self.state, self.cmds = env_dir, state, []
-        self.proof = proof or {"ok": True, "device": "cpu", "model_ok": True, "align": {"pt": "ok"}, "diarization": "no_token"}
+        self.proof = proof or {"ok": True, "device": "cpu", "model_ok": True, "align": {"pt": "ok"}, "align_device": "cpu",
+                               "diarization": "no_token"}
         self.check_codes = list(check_codes)
         self.mlx = None      # a Mac with Apple silicon: the status' mlx_problem (absent, version, macos) until installed
 
@@ -419,7 +467,8 @@ class Machine:
             return {**ok_status(self.env_dir), "ok": False, "ready": False, "state": "absent", "problem": "absent",
                     "torch": None, "detail": "no transcription environment"}
         if self.state == "modules":
-            return {**ok_status(self.env_dir), "ok": False, "state": "broken", "problem": "modules", "detail": "lacks whisperx"}
+            return {**ok_status(self.env_dir), "ok": False, "state": "broken", "problem": "modules", "detail": "lacks whisperx",
+                    "mlx": "0.4.3" if self.mlx == "installed" else None}
         if self.state == "python":
             return {**ok_status(self.env_dir), "ok": False, "state": "broken", "problem": "python", "detail": "exit 9"}
         st = ok_status(self.env_dir, torch=self.state if self.state.startswith("2.8") else "2.8.0+cpu")
@@ -465,7 +514,7 @@ def test_install_from_scratch(machine, env_dir):
     assert check[1:4] == ["-B", str(E.TRANSCRIBE_SCRIPT), "--check"] and check[check.index("--model") + 1] == "large-v3-turbo"
     assert "--diarize" in check and check[check.index("--align") + 1] == "pt"
     assert r["done"][0].startswith("create the environment") and "NLTK punkt: downloaded" in r["done"]
-    assert r["done"][-1] == "downloaded and loaded large-v3-turbo and the alignment of pt on cpu"
+    assert r["done"][-1] == "downloaded and loaded large-v3-turbo on cpu and the alignment of pt on cpu"
     assert r["check"]["diarization"] == "no_token" and r["status"]["ok"]
 
 
@@ -498,7 +547,8 @@ def test_install_on_apple_silicon_adds_mlx_whisper(machine, env_dir):
     """A Mac with Apple silicon: after whisperx, mlx-whisper in the setup's version, with whisperx and torch in
     the same command so uv keeps them; the proof then loads Whisper on the GPU."""
     machine.mlx = "absent"
-    machine.proof = {**machine.proof, "device": "mlx"}
+    machine.proof = {**machine.proof, "device": "mlx", "align_device": "mps", "diarization": "ok",
+                     "diarization_device": "mps"}
     r = E.install_transcription(runner=machine, uv=["uv"], backend=None)
     venv, pip, mlx, check = machine.cmds
     py = str(E.whisperx_python(env_dir))
@@ -506,7 +556,8 @@ def test_install_on_apple_silicon_adds_mlx_whisper(machine, env_dir):
     assert mlx == ["uv", "pip", "install", "--python", py, "whisperx==3.8.6", "torch==2.8.0", "torchaudio==2.8.0",
                    "torchvision==0.23.0", "mlx-whisper==0.4.3", "mlx==0.32.5"]
     assert "install mlx-whisper==0.4.3 and mlx==0.32.5 (Whisper on the Apple GPU)" in r["done"]
-    assert r["done"][-1] == "downloaded and loaded large-v3-turbo and the alignment of pt on the Apple GPU (MLX)"
+    assert r["done"][-1] == ("downloaded and loaded large-v3-turbo on the Apple GPU (MLX) and the alignment of pt on "
+                             "the Apple GPU (MPS); pyannote on the Apple GPU (MPS)")      # MLX is Whisper's alone
 
 
 @pytest.mark.parametrize("problem, installs", [("version", True), ("macos", False)])
@@ -534,11 +585,57 @@ def test_install_when_mlx_does_not_run(machine, env_dir):
     assert r["done"][-1].endswith(" on cpu")
 
 
+def test_setup_ends_with_a_warning_when_mlx_does_not_run_here(tmp_path, monkeypatch, env_dir):
+    """The loop the proof's record breaks: a Mac where mlx-whisper is installed but MLX does not run (a VM without
+    Metal). The proof (transcribe.py --check) proves the CPU's model and records why MLX failed; the status then
+    counts the CPU, whose model is there: ready, with the reason (a [WARN]), instead of a [MISSING] asking step 6
+    to download the MLX model, again at every run."""
+    import transcribe as TX
+    status(tmp_path, monkeypatch, apple=True, cached=(TURBO, ALIGN_PT), **MLX)
+    monkeypatch.setattr(E, "whisperx_python", lambda env_dir=None: Path(sys.executable))
+    monkeypatch.setattr(E, "prepare_punkt", lambda nd, opener=None: "already in place")
+    monkeypatch.setattr(TX, "mlx_refused_path", lambda: str(env_dir / TRANSCRIBE_DEFAULTS["mlx_refused_file"]))
+    monkeypatch.setattr(TX, "version_of", lambda dist: MLX["versions"].get(dist))
+    proof = {"ok": True, "device": "cpu", "model_ok": True, "mlx_error": "RuntimeError: MLX does not see the Metal GPU",
+             "align": {"pt": "ok"}, "align_device": "mps", "diarization": "no_token"}
+
+    def runner(cmd, timeout):
+        assert "--check" in cmd                    # nothing to install: the environment is whole
+        TX.remember_mlx_refused(proof["mlx_error"])                     # what check() does when MLX fails
+        return 0, json.dumps(proof) + "\n"
+    r = E.install_transcription(runner=runner, uv=["uv"], backend=None)
+    st = r["status"]
+    assert (st["ok"], st["ready"], st["device"], st["mlx_problem"]) == (True, True, "cpu", "refused")
+    assert "(RuntimeError: MLX does not see the Metal GPU)" in st["mlx_detail"]
+    assert r["done"][-1] == "downloaded and loaded large-v3-turbo on cpu and the alignment of pt on the Apple GPU (MPS)"
+    TX.forget_mlx_refused()                                              # a later proof that finds MLX working
+    assert E.transcription_status()["device"] == "mlx"
+
+
 def test_install_reinstalls_once_when_whisperx_does_not_load(machine, env_dir):
     machine.check_codes = [3, 0]
     E.install_transcription(runner=machine, uv=["uv"], backend="cpu")
     kinds = ["check" if "--check" in c else c[1] for c in machine.cmds]
     assert kinds == ["venv", "pip", "check", "pip", "check"] and "--reinstall" in machine.cmds[3]
+    assert not any(c.startswith("mlx") for c in machine.cmds[3])
+
+
+def test_reinstalls_keep_mlx_whisper_in_the_resolution(machine, env_dir):
+    """With mlx-whisper in the environment, every install that resolves whisperx's dependencies again names it:
+    numba, which only mlx-whisper brings, caps numpy, and a --reinstall without it would take a numpy that numba
+    refuses, and with it MLX. The same for the repair of a broken environment."""
+    machine.state, machine.mlx, machine.check_codes = "ok", "installed", [3, 0]
+    py = E.whisperx_python(env_dir)
+    py.parent.mkdir(parents=True)
+    py.write_bytes(b"")
+    E.install_transcription(runner=machine, uv=["uv"], backend=None)
+    check, reinstall, check2 = machine.cmds
+    assert "--reinstall" in reinstall and reinstall[-6:] == ["whisperx==3.8.6", "torch==2.8.0", "torchaudio==2.8.0",
+                                                             "torchvision==0.23.0", "mlx-whisper==0.4.3", "mlx==0.32.5"]
+    machine.cmds.clear()
+    machine.state, machine.check_codes = "modules", [0]
+    E.install_transcription(runner=machine, uv=["uv"], backend=None)
+    assert machine.cmds[0][-2:] == ["mlx-whisper==0.4.3", "mlx==0.32.5"] and "--check" in machine.cmds[1]
 
 
 def test_install_proof_failure(machine):

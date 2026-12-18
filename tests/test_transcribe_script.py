@@ -121,10 +121,13 @@ def test_arguments(tmp_path, capsys):
 
 def test_no_safetensors_conversion_download(tmp_path, monkeypatch):
     """transformers would download the Hub bot's safetensors copy of the Portuguese aligner (1.2 GB, never
-    loaded) in a background thread: the driver turns that off before anything imports transformers."""
-    monkeypatch.delenv("DISABLE_SAFETENSORS_CONVERSION", raising=False)
+    loaded) in a background thread: the driver turns that off before anything imports transformers. Before torch
+    loads too: an operation PyTorch has no Metal code for runs on the CPU instead of failing on the Apple GPU."""
+    for name in ("DISABLE_SAFETENSORS_CONVERSION", "PYTORCH_ENABLE_MPS_FALLBACK"):
+        monkeypatch.delenv(name, raising=False)
     assert TX.main([str(tmp_path / "x.mp4"), "--work", str(tmp_path), "--asr-out", str(tmp_path / "a.json")]) == 2
     assert os.environ.get("DISABLE_SAFETENSORS_CONVERSION") == "true"
+    assert os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK") == "1"
 
 
 @pytest.mark.parametrize("wanted, capability, expected", [("auto", (6, 1), "cpu"), ("auto", (5, 2), "cpu"),
@@ -212,25 +215,29 @@ def test_exit_3_when_whisperx_does_not_load(skill_dir):
 
 import contextlib  # noqa: E402
 import types  # noqa: E402
+import weakref  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
 from va import environment  # noqa: E402
 
 
-@pytest.mark.parametrize("platform, mlx_whisper, model, wanted, expected", [
-    ("darwin", "0.4.3", "large-v3-turbo", "auto", "mlx"),
-    ("darwin", "0.4.3", "large-v3", "auto", "mlx"),
-    ("darwin", "0.4.3", "distil-large-v2", "auto", "cpu"),       # no MLX conversion of it
-    ("darwin", "0.4.2", "large-v3-turbo", "auto", "cpu"),        # another mlx-whisper than the setup's
-    ("darwin", None, "large-v3-turbo", "auto", "cpu"),
-    ("linux", "0.4.3", "large-v3-turbo", "auto", "cpu"),
-    ("darwin", "0.4.3", "large-v3-turbo", "cpu", "cpu"),
-    ("linux", None, "large-v3-turbo", "mlx", "mlx"),             # asked for: obeyed (and its failure is the run's)
+@pytest.mark.parametrize("platform, mlx_whisper, mlx, model, wanted, expected", [
+    ("darwin", "0.4.3", "0.32.5", "large-v3-turbo", "auto", "mlx"),
+    ("darwin", "0.4.3", "0.32.5", "large-v3", "auto", "mlx"),
+    ("darwin", "0.4.3", "0.32.5", "distil-large-v2", "auto", "cpu"),       # no MLX conversion of it
+    ("darwin", "0.4.2", "0.32.5", "large-v3-turbo", "auto", "cpu"),        # another mlx-whisper than the setup's
+    ("darwin", "0.4.3", "0.29.3", "large-v3-turbo", "auto", "cpu"),        # another mlx (as the status says)
+    ("darwin", None, None, "large-v3-turbo", "auto", "cpu"),
+    ("linux", "0.4.3", "0.32.5", "large-v3-turbo", "auto", "cpu"),
+    ("darwin", "0.4.3", "0.32.5", "large-v3-turbo", "cpu", "cpu"),
+    ("linux", None, None, "large-v3-turbo", "mlx", "mlx"),                 # asked for: obeyed (its failure is the run's)
 ])
-def test_whisper_runs_on_the_apple_gpu_when_mlx_is_ready(monkeypatch, platform, mlx_whisper, model, wanted, expected):
+def test_whisper_runs_on_the_apple_gpu_when_mlx_is_ready(monkeypatch, tmp_path, platform, mlx_whisper, mlx, model,
+                                                         wanted, expected):
     torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
     monkeypatch.setattr(TX.sys, "platform", platform)
-    monkeypatch.setattr(TX, "version_of", lambda dist: mlx_whisper if dist == "mlx-whisper" else None)
+    monkeypatch.setattr(TX, "version_of", lambda dist: {"mlx-whisper": mlx_whisper, "mlx": mlx}.get(dist))
+    monkeypatch.setattr(TX, "mlx_refused_path", lambda: str(tmp_path / "va-mlx-refused.json"))
     assert TX.pick_device(torch, wanted, model) == expected
 
 
@@ -251,8 +258,9 @@ def test_the_device_of_every_run_from_the_environment(monkeypatch):
     assert TX.DEVICE_ENV == environment.DEVICE_ENV == "VA_TRANSCRIBE_DEVICE"
     monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", " CPU ")
     assert TX.default_device() == "cpu" and TX.build_parser().parse_args([]).device == "cpu"
-    monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", "metal")
-    assert TX.default_device() == "auto"
+    for other in ("metal", "mlx", "cuda"):        # cpu alone, as the setup's status reads it: else auto
+        monkeypatch.setenv("VA_TRANSCRIBE_DEVICE", other)
+        assert TX.default_device() == "auto" and environment.forced_device() is None
     monkeypatch.delenv("VA_TRANSCRIBE_DEVICE")
     assert TX.build_parser().parse_args([]).device == "auto"
 
@@ -268,11 +276,14 @@ def test_out_of_memory_on_the_apple_gpu(message):
 
 
 @pytest.fixture
-def mlx(monkeypatch):
-    """mlx, mlx_whisper and whisperx's VAD, as stand-ins: ``chunks`` is what the VAD finds (seconds), ``results``
-    what mlx_whisper.transcribe answers in turn (an exception is raised), ``probs`` the language probabilities of
-    each 30-s piece; ``calls`` records the decoded lengths and options."""
-    st = SimpleNamespace(chunks=[], results=[], probs=[], calls=[], mels=[], cleared=0, metal=True, vad_args=None)
+def mlx(monkeypatch, tmp_path):
+    """mlx, mlx_whisper and whisperx's VAD, as stand-ins: ``chunks`` is what the VAD finds (seconds: (start, end), or
+    (start, end, turns) for a chunk of several turns), ``results`` what mlx_whisper.transcribe answers in turn (an
+    exception is raised), ``probs`` the language probabilities of each 30-s piece, ``load_error`` what loading the
+    weights raises; ``calls`` records the decoded lengths and options. The record of a proof that found MLX
+    failing goes to ``refused`` (in tmp_path, not in this Python's folder)."""
+    st = SimpleNamespace(chunks=[], results=[], probs=[], calls=[], mels=[], cleared=0, metal=True, vad_args=None,
+                         load_error=None, refused=tmp_path / "env" / "va-mlx-refused.json")
     core = types.ModuleType("mlx.core")
     core.float16 = np.float16
     core.metal = SimpleNamespace(is_available=lambda: st.metal)
@@ -286,7 +297,7 @@ def mlx(monkeypatch):
 
     class Model:
         is_multilingual = True
-        dims = SimpleNamespace(n_mels=128)
+        dims = SimpleNamespace(n_mels=128, n_text_ctx=448)
 
         def detect_language(self, mel):
             st.mels.append((mel.shape, mel.dtype))
@@ -297,6 +308,8 @@ def mlx(monkeypatch):
 
         @classmethod
         def get_model(cls, path, dtype):
+            if st.load_error is not None:
+                raise st.load_error
             cls.model, cls.model_path = Model(), path
             return cls.model
 
@@ -329,7 +342,8 @@ def mlx(monkeypatch):
 
         @staticmethod
         def merge_chunks(scores, chunk_size, onset, offset):
-            return [{"start": s, "end": e, "segments": []} for s, e in st.chunks]
+            return [{"start": c[0], "end": c[1], "segments": list(c[2]) if len(c) > 2 else [(c[0], c[1])]}
+                    for c in st.chunks]
     wx = types.ModuleType("whisperx")
     vads = types.ModuleType("whisperx.vads")
     vads.Pyannote = Pyannote
@@ -338,7 +352,9 @@ def mlx(monkeypatch):
                       "mlx_whisper.audio": audio, "whisperx": wx, "whisperx.vads": vads}.items():
         monkeypatch.setitem(sys.modules, name, mod)
     monkeypatch.setattr(TX, "mlx_model_path", lambda repo, weights: f"/hf/{repo}")
-    monkeypatch.setattr(TX, "version_of", lambda dist: {"mlx-whisper": "0.4.3", "whisperx": "3.8.6"}.get(dist))
+    monkeypatch.setattr(TX, "version_of", lambda dist: {"mlx-whisper": "0.4.3", "mlx": "0.32.5", "whisperx": "3.8.6"}.get(dist))
+    st.refused.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(TX, "mlx_refused_path", lambda: str(st.refused))
     st.holder, st.whisperx = ModelHolder, wx
     return st
 
@@ -464,7 +480,7 @@ def test_mlx_decodes_each_speech_chunk_on_its_own(mlx):
     assert [n for n, _ in mlx.calls] == [3 * SR, int(3.5 * SR), SR, SR]
     assert mlx.calls[0][1] == {"path_or_hf_repo": "/hf/mlx-community/whisper-large-v3-turbo", "language": "pt",
                                "task": "transcribe", "verbose": None, "condition_on_previous_text": False,
-                               "word_timestamps": False, "without_timestamps": True, "best_of": 5}
+                               "word_timestamps": False, "without_timestamps": True, "best_of": 5, "sample_len": 444}
     assert [round(p) for p in pct] == [33, 67, 100] and mlx.cleared == 2         # after the OOM, after the block
     asr.free()
     assert mlx.holder.model is None and asr.model is None
@@ -496,6 +512,23 @@ def test_mlx_out_of_memory_twice_and_other_failures(mlx):
         TX.MlxAsr(None, FakeTorch(), "large-v3", "en", 4).load()
 
 
+def test_mlx_detects_the_language_over_the_turns_of_speech(mlx):
+    """The VAD merges turns into chunks of up to 30 s, pauses included: the language is detected over the turns
+    alone, joined (as faster-whisper joins Silero's), not over the pauses between them."""
+    mlx.chunks = [(0.0, 30.0, [(0.0, 5.0), (20.0, 30.0)]), (40.0, 70.0)]
+    asr = TX.MlxAsr(None, FakeTorch(), "large-v3-turbo", "auto", 4).load()
+    window = np.arange(900 * SR, dtype=np.float32)
+    seen = []
+    asr._vote = lambda speech: seen.append(speech) or ("pt", 0.9)
+    assert asr.detect(window) == ("pt", 0.9)
+    speech = seen[0]
+    assert len(speech) == 45 * SR                                  # 5 + 10 + 30 s: the 15 s pause left out
+    assert (speech[5 * SR - 1], speech[5 * SR], speech[15 * SR]) == (5 * SR - 1, 20 * SR, 40 * SR)
+    mlx.chunks = []                                                # no speech found: the window as it is
+    asr.detect(window[: 10 * SR])
+    assert len(seen[1]) == 10 * SR
+
+
 def test_mlx_detects_the_language_over_speech(mlx):
     """faster-whisper's rule, on the GPU: the speech of the first 15 minutes in pieces of 30 s (up to 6); the
     first piece above 0.5 decides, else the language most pieces chose, with its best probability."""
@@ -513,26 +546,55 @@ def test_mlx_detects_the_language_over_speech(mlx):
     assert asr.detect(window) == asr.detect_first(window) == ("en", 1.0)
 
 
-def test_mlx_that_does_not_load_transcribes_on_the_cpu(mlx, monkeypatch):
-    """No Metal GPU, a model that does not download, a broken mlx: the run goes on with faster-whisper on the
-    CPU and asr.json's warnings say why; with --device mlx the failure is the run's."""
-    mlx.metal = False
+def cpu_whisper(mlx):
+    """whisperx.load_model (faster-whisper), recording what it loads."""
     loaded = []
 
     def load_model(name, device, compute_type, language, threads):
         loaded.append((name, device, compute_type))
         return SimpleNamespace()
     mlx.whisperx.load_model = load_model
+    return loaded
+
+
+def test_mlx_that_does_not_load_transcribes_on_the_cpu(mlx, monkeypatch):
+    """No Metal GPU, a model that does not download, a broken mlx: the run goes on with faster-whisper on the
+    CPU and asr.json's warnings say why; with --device mlx the failure is the run's."""
+    mlx.metal = False
+    loaded = cpu_whisper(mlx)
     monkeypatch.setattr(TX, "pick_device", lambda torch, wanted, model=None: "mlx")
     args = SimpleNamespace(device="auto", model="large-v3-turbo", language="auto", threads=4, batch_size=None)
     notes = []
     asr = TX.load_asr(args, FakeTorch(), mlx.whisperx, notes)
     assert (asr.device, asr.engine, loaded) == ("cpu", None, [("large-v3-turbo", "cpu", "int8")])
-    assert notes == ["transcribed on the CPU, not on the Apple GPU: Whisper did not load with MLX "
+    assert notes == ["transcribed on the CPU, not on the Apple GPU: Whisper did not run with MLX "
                      "(RuntimeError: MLX does not see the Metal GPU)"]
     args.device = "mlx"
     with pytest.raises(RuntimeError, match="Metal"):
         TX.load_asr(args, FakeTorch(), mlx.whisperx, [])
+
+
+def test_mlx_that_loads_but_does_not_run_transcribes_on_the_cpu(mlx, monkeypatch):
+    """Loading the weights runs nothing on the GPU: a GPU that fails would only show it at the first chunk, and
+    the run would end with an error. The run decodes a second first (the setup's proof), and on the CPU when that
+    fails, as the setup's proof does; MLX's memory is given back, also after a load that failed halfway."""
+    loaded = cpu_whisper(mlx)
+    monkeypatch.setattr(TX, "pick_device", lambda torch, wanted, model=None: "mlx")
+    args = SimpleNamespace(device="auto", model="large-v3-turbo", language="pt", threads=4, batch_size=None)
+    mlx.results = [RuntimeError("[METAL] Command buffer execution failed: Invalid Resource (00000009)")]
+    notes = []
+    asr = TX.load_asr(args, FakeTorch(), mlx.whisperx, notes)
+    assert (asr.device, loaded) == ("cpu", [("large-v3-turbo", "cpu", "int8")])
+    assert [n for n, _ in mlx.calls] == [SR] and mlx.calls[0][1]["temperature"] == 0.0    # the second of the proof
+    assert notes == ["transcribed on the CPU, not on the Apple GPU: Whisper did not run with MLX (RuntimeError: "
+                     "[METAL] Command buffer execution failed: Invalid Resource (00000009))"]
+    assert mlx.holder.model is None and mlx.cleared >= 1                       # the GPU's model let go
+    mlx.cleared, mlx.load_error = 0, RuntimeError("[metal::malloc] Attempting to allocate 1610612736 bytes")
+    TX.load_asr(args, FakeTorch(), mlx.whisperx, [])
+    assert mlx.cleared >= 1                                    # weights loaded halfway: MLX's cache emptied all the same
+    mlx.load_error, mlx.results = None, []
+    asr = TX.load_asr(args, FakeTorch(), mlx.whisperx, [])
+    assert asr.device == "mlx" and len(mlx.calls) == 2         # the GPU answers: the run stays there
 
 
 SEGS = [{"text": "Oi.", "start": 0.5, "end": 1.2}, {"text": "Bom dia a todos.", "start": 2.0, "end": 40.0}]
@@ -598,9 +660,10 @@ def test_word_alignment_on_the_apple_gpu(monkeypatch):
     wx = AlignWhisperx()
     assert TX.align_words(wx, torch, SEGS, "pt", audio, "mps", 10.0, progress) == ({"segments": SEGS}, "mps")
     assert (wx.loaded, wx.ran, seen) == ([("pt", "cpu")], ["mps"], [("align", 5.0)])   # loaded on the CPU, run on MPS
-    wx = AlignWhisperx(fail_on={"mps"})                                        # fails there: again, on the CPU
+    wx, torch = AlignWhisperx(fail_on={"mps"}), FakeTorch()                    # fails there: again, on the CPU
     assert TX.align_words(wx, torch, SEGS, "pt", audio, "mps", 10.0, progress)[1] == "cpu"
-    assert wx.ran == ["mps", "cpu"] and wx.model.device == "cpu" and "mps" in torch.emptied
+    assert wx.ran == ["mps", "cpu"] and wx.model.device == "cpu"
+    assert torch.emptied == ["mps", "mps"]                     # before the CPU's attempt, and at the end
     monkeypatch.setattr(TX, "mps_agrees", lambda *a: False)                    # answers otherwise: the CPU at once
     wx = AlignWhisperx()
     assert TX.align_words(wx, torch, SEGS, "pt", audio, "mps", 10.0, progress)[1] == "cpu" and wx.ran == ["cpu"]
@@ -659,6 +722,88 @@ def test_speakers_on_the_apple_gpu_fall_back_to_the_cpu(monkeypatch):
     assert tried == ["mps"] and (doc["diarized"], doc["reason"]) == (False, "no_access") and "device" not in doc
 
 
+class Held:
+    """What a failed attempt leaves in its traceback's frames: the GPU's tensors."""
+
+
+def probing_torch():
+    """FakeTorch whose MPS empty_cache records whether anything probed is still alive then."""
+    torch, probes, alive = FakeTorch(), [], []
+    torch.mps = SimpleNamespace(empty_cache=lambda: alive.append(any(p() is not None for p in probes)))
+    return torch, probes, alive
+
+
+def test_the_apple_gpus_memory_is_emptied_once_the_failed_attempt_lets_it_go(monkeypatch):
+    """A failure on MPS: until its except block ends, the traceback's frames hold that attempt's tensors (and
+    pyannote's pipeline, the variable that held it), and empty_cache could hand nothing back. Both retries on the
+    CPU empty the cache once they are let go."""
+    torch, probes, alive = probing_torch()
+
+    class Failing(AlignWhisperx):
+        def align(self, segments, model, meta, audio, device, return_char_alignments=False, **kw):
+            held = Held()
+            probes.append(weakref.ref(held))
+            if device == "mps":
+                raise RuntimeError("mps: Insufficient Memory")
+            return {"segments": segments}
+    monkeypatch.setattr(TX, "mps_agrees", lambda torch, model, meta, audio, segs: bool(model.to("mps")))
+    audio = np.zeros(10 * SR, np.float32)
+    assert TX.align_words(Failing(), torch, SEGS, "pt", audio, "mps", 10.0, lambda *a, **k: None)[1] == "cpu"
+    assert alive == [False, False]                 # before the CPU's attempt, and at the end
+
+    torch, probes, alive = probing_torch()
+
+    class Pipeline:
+        def __init__(self, dev):
+            self.dev = dev
+            probes.append(weakref.ref(self))
+
+        def __call__(self, audio, **kw):
+            held = Held()
+            probes.append(weakref.ref(held))
+            if self.dev == "mps":
+                raise RuntimeError("mps: Insufficient Memory")
+            return Turns([(0.5, 2.5, "SPEAKER_00")])
+    monkeypatch.setattr(TX, "token_present", lambda: True)
+    monkeypatch.setattr(TX, "diarization_pipeline", lambda args, dev: Pipeline(dev))
+    args = SimpleNamespace(diar_key="d", speakers="2", diarize_model="pyannote/x", min_speakers=2, max_speakers=2)
+    doc = TX.run_diarization(args, torch, audio, "mps", lambda *a, **k: None)
+    assert (doc["diarized"], doc["device"], alive) == (True, "cpu", [False])
+
+
+@pytest.mark.parametrize("agrees, reused, expected", [(True, False, "mps"), (False, False, "cpu"), (False, True, "cpu")])
+def test_speakers_on_the_cpu_when_the_apple_gpu_failed_the_alignment(mlx, monkeypatch, tmp_path, agrees, reused,
+                                                                     expected):
+    """No answer of pyannote's can be checked against the CPU's: on a Mac whose GPU failed the alignment or gave
+    it unlike the CPU (asr.json's mps_refused), the speakers run on the CPU, also when asr.json is reused."""
+    wx = mlx.whisperx
+    wx.load_audio = lambda path: np.zeros(20 * SR, np.float32)
+    aligner = AlignWhisperx()
+    wx.load_align_model, wx.align = aligner.load_align_model, aligner.align
+    monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), wx))
+    monkeypatch.setattr(TX, "mlx_ready", lambda model=None, again=False: True)
+    monkeypatch.setattr(TX, "mps_agrees", lambda torch, model, meta, audio, segs: agrees and bool(model.to("mps")))
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    seen = []
+
+    def diarization(args, torch, audio, device, progress):
+        seen.append(device)
+        return {"schema": TX.SCHEMA_DIAR, "complete": True, "diarized": False, "reason": "no_token", "turns": []}
+    monkeypatch.setattr(TX, "run_diarization", diarization)
+    mlx.chunks = [(1.0, 4.0)]
+    video, asr_path = tmp_path / "v.mp4", tmp_path / "asr.json"
+    video.write_bytes(b"")
+    if reused:
+        asr_path.write_text(json.dumps({"schema": TX.SCHEMA_ASR, "complete": True, "model": "large-v3-turbo",
+                                        "language_requested": "pt", "language": "pt", "device": "mlx",
+                                        "align_device": "cpu", "mps_refused": True, "segments": []}), encoding="utf-8")
+    assert TX.main([str(video), "--work", str(tmp_path), "--asr-out", str(asr_path), "--model", "large-v3-turbo",
+                    "--language", "pt", "--diar-out", str(tmp_path / "diar.json"), "--diar-key", "d"]) == 0
+    doc = json.loads(asr_path.read_text(encoding="utf-8"))
+    assert (doc["align_device"], doc.get("mps_refused"), seen) == (expected, None if agrees else True, [expected])
+    assert (mlx.calls == []) is reused                             # reused: nothing transcribed again
+
+
 @pytest.mark.parametrize("metal", [True, False])
 def test_the_setups_proof_on_a_mac(mlx, monkeypatch, capsys, metal):
     """--check on Apple silicon: Whisper decodes a second on the GPU with MLX, the aligner runs on MPS, pyannote
@@ -669,7 +814,7 @@ def test_the_setups_proof_on_a_mac(mlx, monkeypatch, capsys, metal):
     wx.load_align_model = aligner.load_align_model
     wx.load_model = lambda name, device, compute_type, language, threads: SimpleNamespace()
     monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), wx))
-    monkeypatch.setattr(TX, "mlx_ready", lambda model=None: True)          # a Mac with the setup's mlx-whisper
+    monkeypatch.setattr(TX, "mlx_ready", lambda model=None, again=False: again)   # the setup's mlx-whisper, refused before
     monkeypatch.setattr(TX, "token_present", lambda: True)
 
     def pipeline(args, dev):
@@ -688,8 +833,89 @@ def test_the_setups_proof_on_a_mac(mlx, monkeypatch, capsys, metal):
     if metal:
         assert (out["device"], out["gpu"], out["mlx_error"]) == ("mlx", "Apple M4 Pro", None)
         assert mlx.calls[0][1]["temperature"] == 0.0 and mlx.holder.model is None
+        assert not mlx.refused.exists()                            # MLX works: the record of a failure goes
     else:
         assert (out["device"], out["gpu"], out["mlx_error"]) == ("cpu", None, "RuntimeError: MLX does not see the Metal GPU")
+        saved = json.loads(mlx.refused.read_text(encoding="utf-8"))
+        assert {k: saved[k] for k in ("error", "mlx_whisper", "mlx")} == \
+            {"error": "RuntimeError: MLX does not see the Metal GPU", "mlx_whisper": "0.4.3", "mlx": "0.32.5"}
+        assert environment.mlx_refused(mlx.refused.parent, {"mlx-whisper": "0.4.3", "mlx": "0.32.5"}) == saved["error"]
+
+
+def test_the_proof_does_not_take_a_failed_download_for_a_gpu_that_fails(mlx, monkeypatch, capsys):
+    """The MLX model that does not download is the network's failure, as on the CPU: exit 4 (the setup says a
+    download failed and resumes it), no CPU model downloaded in its place, and MLX is not recorded as failing."""
+    def offline(repo, weights):
+        raise TX.ModelDownloadError(f"{repo} did not download (LocalEntryNotFoundError: connection reset)")
+    monkeypatch.setattr(TX, "mlx_model_path", offline)
+    loaded = cpu_whisper(mlx)
+    monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), mlx.whisperx))
+    monkeypatch.setattr(TX, "pick_device", lambda torch, wanted, model=None, again=False: "mlx")
+    mlx.refused.write_text(json.dumps({"error": "an older failure", "mlx_whisper": "0.4.3", "mlx": "0.32.5"}),
+                           encoding="utf-8")
+    args = TX.build_parser().parse_args(["--check", "--model", "large-v3-turbo"])
+    assert TX.check(args) == 4
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (out["ok"], out["model_ok"], out["mlx_error"], loaded) == (False, False, None, [])
+    assert out["error"] == ("large-v3-turbo: ModelDownloadError: mlx-community/whisper-large-v3-turbo did not download "
+                            "(LocalEntryNotFoundError: connection reset)")
+    assert "an older failure" in mlx.refused.read_text(encoding="utf-8")       # left as it was
+
+
+def test_the_proof_with_device_mlx_fails_instead_of_proving_the_cpu(mlx, monkeypatch, capsys):
+    """--device mlx asked for MLX: as a run does, the proof fails with it (exit 1) instead of proving the CPU."""
+    mlx.metal = False
+    loaded = cpu_whisper(mlx)
+    monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), mlx.whisperx))
+    args = TX.build_parser().parse_args(["--check", "--model", "large-v3-turbo", "--device", "mlx"])
+    assert TX.check(args) == 1
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (out["ok"], out["device"], out["model_ok"], loaded) == (False, "mlx", False, [])
+    assert out["error"] == ("large-v3-turbo does not run on the Apple GPU with MLX: RuntimeError: MLX does not see "
+                            "the Metal GPU")
+
+
+def test_runs_follow_the_proof_that_found_mlx_failing(mlx, monkeypatch):
+    """After a proof that found MLX failing, auto transcribes on the CPU from the start (as the setup's status
+    says), while mlx-whisper and mlx keep the versions the proof tried; the proof itself tries MLX again."""
+    torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setattr(TX.sys, "platform", "darwin")
+    assert TX.mlx_refused() is None and TX.pick_device(torch, "auto", "large-v3-turbo") == "mlx"
+    TX.remember_mlx_refused("RuntimeError: MLX does not see the Metal GPU")
+    assert TX.mlx_refused() == "RuntimeError: MLX does not see the Metal GPU"
+    assert TX.pick_device(torch, "auto", "large-v3-turbo") == "cpu"
+    assert TX.pick_device(torch, "auto", "large-v3-turbo", again=True) == "mlx"     # the setup's proof
+    assert TX.pick_device(torch, "mlx", "large-v3-turbo") == "mlx"                  # asked for by hand
+    monkeypatch.setattr(TX, "version_of", lambda dist: {"mlx-whisper": "0.4.3", "mlx": "0.33.0"}.get(dist))
+    assert TX.mlx_refused() is None                                # mlx changed since: MLX again
+    TX.forget_mlx_refused()
+    TX.forget_mlx_refused()                                        # already gone: nothing to do
+    assert not mlx.refused.exists()
+
+
+def test_the_mlx_model_that_does_not_download(monkeypatch, tmp_path):
+    """mlx_model_path: the cache first, offline; then the Hub. A download that fails, or a snapshot without the
+    files (the Hub's client answers offline with what the cache has), is a ModelDownloadError."""
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    calls = []
+
+    def snapshot_download(repo, allow_patterns, local_files_only=False):
+        calls.append(local_files_only)
+        if not local_files_only and fail:
+            raise OSError("connection reset")
+        return str(snap)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
+    fail = True
+    with pytest.raises(TX.ModelDownloadError, match=r"mlx-community/x did not download \(OSError: connection reset\)"):
+        TX.mlx_model_path("mlx-community/x", "weights.npz")
+    fail = False
+    with pytest.raises(TX.ModelDownloadError, match=r"\(config.json, weights.npz missing\)"):
+        TX.mlx_model_path("mlx-community/x", "weights.npz")
+    (snap / "config.json").write_text("{}", encoding="utf-8")
+    (snap / "weights.npz").write_bytes(b"")
+    calls.clear()
+    assert TX.mlx_model_path("mlx-community/x", "weights.npz") == str(snap) and calls == [True]   # from the cache
 
 
 def test_a_run_on_the_apple_gpu(mlx, monkeypatch, tmp_path):
@@ -700,7 +926,7 @@ def test_a_run_on_the_apple_gpu(mlx, monkeypatch, tmp_path):
     aligner = AlignWhisperx()
     wx.load_align_model, wx.align = aligner.load_align_model, aligner.align
     monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), wx))
-    monkeypatch.setattr(TX, "mlx_ready", lambda model=None: True)
+    monkeypatch.setattr(TX, "mlx_ready", lambda model=None, again=False: True)
     monkeypatch.setattr(TX, "mps_agrees", lambda torch, model, meta, audio, segs: bool(model.to("mps")))
     monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
     mlx.chunks = [(1.0, 4.0)]
@@ -708,6 +934,7 @@ def test_a_run_on_the_apple_gpu(mlx, monkeypatch, tmp_path):
     video.write_bytes(b"")
     argv = [str(video), "--work", str(tmp_path), "--asr-out", str(asr_path), "--model", "large-v3-turbo", "--language", "pt"]
     assert TX.main(argv) == 0
+    assert [n for n, _ in mlx.calls] == [SR, 3 * SR]                # the second that proves the GPU, then the speech
     doc = json.loads(asr_path.read_text(encoding="utf-8"))
     assert {k: doc[k] for k in ("device", "compute_type", "batch_size", "engine", "engine_version", "gpu", "align_device",
                                 "aligned", "warnings")} == \
@@ -719,8 +946,43 @@ def test_a_run_on_the_apple_gpu(mlx, monkeypatch, tmp_path):
     assert saved["header"]["engine"] == "mlx-whisper 0.4.3"
     asr_path.unlink()
     mlx.calls.clear()
-    assert TX.main(argv) == 0 and mlx.calls == []                   # the same engine: from the checkpoint
+    assert TX.main(argv) == 0 and [n for n, _ in mlx.calls] == [SR]   # the same engine: the block from the checkpoint
     del saved["header"]["engine"]                                    # a block faster-whisper decoded
     part.write_text(json.dumps(saved), encoding="utf-8")
     asr_path.unlink()
-    assert TX.main(argv) == 0 and len(mlx.calls) == 1
+    mlx.calls.clear()
+    assert TX.main(argv) == 0 and [n for n, _ in mlx.calls] == [SR, 3 * SR]
+
+
+def test_a_run_where_mlx_does_not_run_says_why(mlx, monkeypatch, tmp_path):
+    """MLX that does not run on this Mac: the run is faster-whisper's on the CPU, and asr.json's warnings (which
+    the video's warnings repeat) say why."""
+    wx = mlx.whisperx
+    wx.load_audio = lambda path: np.zeros(20 * SR, np.float32)
+    aligner = AlignWhisperx()
+    wx.load_align_model, wx.align = aligner.load_align_model, aligner.align
+    loaded = []
+
+    def load_model(name, device, compute_type, language, threads):
+        loaded.append((name, device, compute_type))
+        return SimpleNamespace(transcribe=lambda audio, batch_size, language, progress_callback=None:
+                               {"segments": [{"text": "olá", "start": 1.0, "end": 4.0}], "language": language})
+    wx.load_model = load_model
+    monkeypatch.setattr(TX, "load_libs", lambda: (FakeTorch(), wx))
+    monkeypatch.setattr(TX, "mlx_ready", lambda model=None, again=False: True)
+    monkeypatch.setattr(TX, "mps_agrees", lambda torch, model, meta, audio, segs: bool(model.to("mps")))
+    monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
+    mlx.results = [RuntimeError("[METAL] Command buffer execution failed: Internal Error (0000000e)")]
+    video, asr_path = tmp_path / "v.mp4", tmp_path / "asr.json"
+    video.write_bytes(b"")
+    assert TX.main([str(video), "--work", str(tmp_path), "--asr-out", str(asr_path), "--model", "large-v3-turbo",
+                    "--language", "pt"]) == 0
+    doc = json.loads(asr_path.read_text(encoding="utf-8"))
+    assert {k: doc.get(k) for k in ("device", "compute_type", "engine", "align_device", "segments")} == \
+        {"device": "cpu", "compute_type": "int8", "engine": None, "align_device": "mps",
+         "segments": [{"text": "olá", "start": 1.0, "end": 4.0}]}
+    assert loaded == [("large-v3-turbo", "cpu", "int8")]
+    assert doc["warnings"] == ["transcribed on the CPU, not on the Apple GPU: Whisper did not run with MLX (RuntimeError: "
+                               "[METAL] Command buffer execution failed: Internal Error (0000000e))"]
+    saved = json.loads((tmp_path / "partial" / "chunk_000.json").read_text(encoding="utf-8"))
+    assert "engine" not in saved["header"]                         # faster-whisper's block, as before MLX

@@ -485,22 +485,29 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 
 - **Cause:** Whisper runs on the GPU with MLX Whisper, which step 6 installs on macOS 14 or newer. The
   `transcription` item comes out `[WARN]` (`device: cpu`, and `mlx_problem` in `--json`) when MLX Whisper
-  is missing or of another version (`absent`, `version`: an environment made before, or changed by hand) or
-  when macOS is older than 14 (`macos`: MLX has no build for it). A transcription whose warnings say
-  `transcribed on the CPU, not on the Apple GPU: Whisper did not load with MLX (…)` had MLX installed, but
-  it did not load (the end of the error is there; `transcribe.log` has all of it). A model without an MLX
-  conversion (`distil-large-v2`, `distil-small.en`, `distil-large-v3.5`) always runs on the CPU, and so
-  does everything with the variable `VA_TRANSCRIBE_DEVICE=cpu`.
-- **What to do:** `absent` or `version`, or MLX that did not load → `/video-analysis setup`, step 6: it
-  installs MLX Whisper and proves it on the GPU (if it still does not run there, its result says why, and
-  the transcription goes on, on the CPU). `macos` → update macOS to 14 or newer and run step 6 again, or
-  leave it: it works, only slower.
+  or Apple's MLX is missing or of another version (`absent`, `version`: an environment made before, or
+  changed by hand), when macOS is older than 14 (`macos`: MLX has no build for it), or when the proof of
+  step 6 found that MLX does not run on this Mac (`refused`: the detail has the error; the environment keeps
+  it in `va-mlx-refused.json`, so every transcription starts on the CPU). A transcription whose warnings say
+  `transcribed on the CPU, not on the Apple GPU: Whisper did not run with MLX (…)` had MLX installed, but it
+  did not load or did not decode a second of audio on the GPU on that run (the end of the error is there;
+  `transcribe.log` has all of it). A model without an MLX conversion (`distil-large-v2`, `distil-small.en`,
+  `distil-large-v3.5`) always runs on the CPU, and so does everything with the variable
+  `VA_TRANSCRIBE_DEVICE=cpu`.
+- **What to do:** `absent` or `version` → `/video-analysis setup`, step 6: it installs MLX Whisper and proves
+  it on the GPU. `refused`, or MLX that did not run on a transcription and keeps failing → the error says
+  why; step 6 tries MLX again (after a macOS update, or with memory freed when the error was out of memory)
+  and, if it still fails, the transcription goes on, on the CPU. `macos` → update macOS to 14 or newer and
+  run step 6 again, or leave it: it works, only slower.
 - **The times of the words and the speakers** run on the GPU too (PyTorch's MPS), each one only where it
   works there; the times of the words also only when, on a piece of each video, the GPU gives the same
   characters as the CPU. Otherwise they run on the CPU, by themselves: `transcribe.log` says why, and
   `stage.json` in `transcript-<a8>/` (`device`, `engine`, `gpu`, `align_device`) and `diar-<d8>.json`
-  (`device`) say where each part ran. If the GPU misbehaves anyway, `VA_TRANSCRIBE_DEVICE=cpu` in the
-  environment of Claude Code keeps the whole transcription on the CPU.
+  (`device`) say where each part ran; when the GPU failed the times of the words or gave them unlike the
+  CPU, the speakers of that video run on the CPU too. If the GPU misbehaves anyway,
+  `VA_TRANSCRIBE_DEVICE=cpu` in the environment of Claude Code keeps the next transcriptions on the CPU; the
+  videos already transcribed keep their subtitles (the transcript does not depend on the device): to redo
+  one, see "To transcribe a video again from scratch".
 
 ### The first transcription on a recent NVIDIA GPU spends minutes before starting
 

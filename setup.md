@@ -25,10 +25,12 @@ and 7 do not apply there, and `speakers` stays `[WARN]` too.
 
 **On a Mac with Apple silicon (M1 to M5), the transcription uses the GPU.** Step 6 installs MLX Whisper
 with WhisperX, and Whisper runs on the GPU with Apple's MLX (macOS 14 or newer). A transcription that
-works, but would run on the CPU, comes out `[WARN]`: without MLX Whisper, or with another version of it (the
-detail ends with `(--install-transcription installs it)`: step 6 adds it, also to an environment made
-before), or on a macOS older than 14 (MLX has no build for it: the transcription stays on the CPU, and the
-setup ends with that warning).
+works, but would run on the CPU, comes out `[WARN]`: without MLX Whisper, or with another version of it or
+of Apple's MLX (the detail ends with `(--install-transcription installs it)`: step 6 adds it, also to an
+environment made before), on a macOS older than 14 (MLX has no build for it: the transcription stays on
+the CPU, and the setup ends with that warning), or when the proof of step 6 found that MLX does not run on
+this Mac (the detail says why and ends with `(--install-transcription tries it again)`: the setup ends
+with that warning too).
 
 **The installed agents and workflow never come out `[MISSING]`, only `[WARN]`.** Without the copies in
 `~/.claude/agents/`, or with copies different from the skill's, the analysis runs in `inline` mode,
@@ -122,7 +124,9 @@ terms of `winget`, the Windows elevation prompt (UAC) and every `sudo` are the p
    dependencies: each step only needs what the previous ones left ready. Steps 4 and 5 apply even
    when the rest is `[OK]`. A `transcription` `[WARN]` whose detail ends with
    `(--install-transcription installs it)` (a Mac with Apple silicon, transcribing on the CPU) is resolved
-   by step 6 too. Steps 7 and 8 are optional: offer each one once, at the end, when `speakers` or
+   by step 6 too. One whose detail ends with `(--install-transcription tries it again)` came from step 6's
+   own proof: tell the person why, and run step 6 again only if they ask (after a macOS update, for
+   example). Steps 7 and 8 are optional: offer each one once, at the end, when `speakers` or
    `deepface` comes out `[WARN]`; step 7 only once the transcription works (`[OK]`, or the `[WARN]` of a Mac
    with Apple silicon that transcribes on its CPU).
 4. **Each action carries one of two marks:**
@@ -384,8 +388,10 @@ python "<skill folder>/check_environment.py" --install-transcription
 - Then the **proof**: `scripts/transcribe.py --check` loads the default Whisper model and the Portuguese
   alignment model and, with the token of step 7, pyannote, downloading them on the way. A proof that cannot
   import whisperx reinstalls it once. On Apple silicon, Whisper also decodes a second of audio on the GPU;
-  if MLX does not run there, the proof loads the CPU's model instead and the result says so (the videos are
-  then transcribed on the CPU).
+  if MLX does not run there, the proof loads the CPU's model instead, the result says so and the environment
+  keeps it (`va-mlx-refused.json`): the `transcription` item comes out `[WARN]` with the reason, and the videos
+  are transcribed on the CPU until a new run of this step finds MLX working. An MLX model that does not
+  download fails the proof like any other download.
 - A part already in place is skipped, and a download that failed resumes when it runs again: running it
   again repairs the environment. Other languages download their alignment model at first use.
 - **Mac**: Apple silicon only. Whisper runs on the GPU with MLX Whisper; the times of the words and the
