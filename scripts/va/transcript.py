@@ -41,6 +41,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -319,7 +320,7 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
     device = status.get("device") or "cpu"
     if device == "mlx" and model not in WHISPER_MLX_MODELS:
         device = "cpu"                           # a model without an MLX conversion: transcribe.py runs it there
-    out.update(model=model, language=language, device=device, akey=akey, sdir=sdir)
+    out.update(model=model, language=language, device=device, akey=akey, sdir=sdir, gpu_able=gpu_able(status))
     done = asr_done(sdir, akey)
     ran = (done or {}).get("device") or device   # transcribed: where Whisper ran, as make() reports it
     if given is None and speakers_kept is not None:
@@ -350,6 +351,17 @@ def plan(*, video: Any, video_dir: str | os.PathLike, video_key: str, vid: str, 
         out["detail"] = ("no Hugging Face token: the subtitles will not separate the speakers "
                          "(run /video-analysis setup, step 7)")
     return out
+
+
+MAC = sys.platform == "darwin"     # Apple silicon: the setup refuses an Intel Mac (tests set it)
+
+
+def gpu_able(status: dict) -> bool:
+    """Whether a part of transcribe.py can run on a GPU on this machine, the rule of the setup's proof
+    (environment.py): a Mac (MLX; MPS, also where MLX does not run) or a CUDA build of PyTorch (the status' device
+    ``cuda`` comes only with one, and PyTorch may find the GPU without nvidia-smi). Only there can
+    VA_TRANSCRIBE_DEVICE=cpu take a crash away."""
+    return MAC or str(status.get("backend") or "").startswith("cu")
 
 
 def _from_note(canon, value: Any) -> str | None:
@@ -929,8 +941,8 @@ def make(*, p: dict, python: str | os.PathLike, script: str | os.PathLike, video
                 warnings.append(_crash_warning(crash))
             if code != 0:
                 forced = os.environ.get(TRANSCRIBE_DEVICE_ENV, "").strip().lower() == "cpu"
-                hint = (f" ({TRANSCRIBE_DEVICE_ENV}=cpu runs every part on the CPU)"
-                        if crash_name(code) and "whisper" not in crashed and not forced else "")
+                hint = (f" ({TRANSCRIBE_DEVICE_ENV}=cpu runs every part on the CPU)" if crash_name(code)
+                        and "whisper" not in crashed and not forced and p.get("gpu_able", True) else "")
                 before = "".join(f"{_crash_warning(c)}, where " for c in crashed.values())
                 raise TranscriptError(f"{before}{_exit_reason(code)}{hint}: "
                                       f"{_tail(log_path, crashed=crash_name(code) is not None)}")

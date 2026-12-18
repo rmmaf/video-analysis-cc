@@ -912,8 +912,10 @@ MPS_CRASH = ("transcribe.py crashed (SIGABRT) with the alignment or the speakers
 
 @pytest.fixture
 def posix(monkeypatch):
-    """The POSIX rules of a child's end (a signal: a negative code), on any system; no VA_TRANSCRIBE_DEVICE."""
+    """The POSIX rules of a child's end (a signal: a negative code), on any system, on a Mac (MAC: a part can run
+    on its GPU, so a crash's error names VA_TRANSCRIBE_DEVICE); no VA_TRANSCRIBE_DEVICE."""
     monkeypatch.setattr(common, "WINDOWS", False)
+    monkeypatch.setattr(T, "MAC", True)
     monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
 
 
@@ -990,6 +992,26 @@ def test_make_names_no_variable_already_set(tmp_path, video, monkeypatch, posix)
     assert "transcribe.py crashed (SIGABRT): block 1/1" in said and "VA_TRANSCRIBE_DEVICE" not in said
 
 
+@pytest.mark.parametrize("mac, status, hint", [
+    (False, STATUS, False),                                          # Linux or Windows on the CPU: nothing to move
+    (False, {**STATUS, "backend": "cu128"}, True),                   # a CUDA build, the GPU unseen by nvidia-smi
+    (False, {**STATUS, "device": "cuda", "backend": "cu128"}, True),
+    (True, STATUS, True),                                            # a Mac whose MLX does not run: MPS still can
+    (True, {**STATUS, "device": "mlx"}, True),
+], ids=["cpu-only", "cuda-build", "cuda", "mac-cpu", "mac-mlx"])
+def test_make_names_the_variable_only_where_a_gpu_can_take_part(tmp_path, video, monkeypatch, posix, mac, status,
+                                                                hint):
+    """A crash outside the GPU's parts ends the video; the error names VA_TRANSCRIBE_DEVICE=cpu only where a part
+    could have run on a GPU (the setup's rule for its proof): elsewhere the variable changes nothing."""
+    monkeypatch.setattr(T, "MAC", mac)
+    p = plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")}, status=status)
+    assert p["gpu_able"] is hint
+    with pytest.raises(T.TranscriptError) as exc:
+        make(tmp_path, video, monkeypatch, CrashingDriver([(ILL, None)]), p=p)
+    assert str(exc.value).startswith("transcribe.py crashed (SIGILL)" + (
+        " (VA_TRANSCRIBE_DEVICE=cpu runs every part on the CPU): " if hint else ": "))
+
+
 WIN_AV = 0xC0000005
 
 
@@ -1020,10 +1042,13 @@ def test_make_after_a_crash_on_windows(tmp_path, video, monkeypatch, crashes, ru
 ])
 def test_make_after_a_crash_on_windows_that_ends_the_video(tmp_path, video, monkeypatch, crashes, calls, needle):
     monkeypatch.setattr(common, "WINDOWS", True)
+    monkeypatch.setattr(T, "MAC", False)
     monkeypatch.delenv("VA_TRANSCRIBE_DEVICE", raising=False)
     drv = CrashingDriver(crashes * 2, dump="Windows fatal exception: access violation")
+    cuda = {**STATUS, "device": "cuda", "backend": "cu128"}                      # an NVIDIA GPU
     with pytest.raises(T.TranscriptError) as exc:
-        make(tmp_path, video, monkeypatch, drv)
+        make(tmp_path, video, monkeypatch, drv, p=plan(tmp_path, {"num_speakers": T.parse_num_speakers("2")},
+                                                       status=cuda))
     assert len(drv.calls) == calls and needle in str(exc.value) and "x.py" not in str(exc.value)
 
 

@@ -537,11 +537,11 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **What to do:** `transcribe.log` in `transcript-<a8>/` has the crash's own message and, after it, the
   stack of every thread at the crash (`Fatal Python error: …`; on Windows `Windows fatal exception: …`); the
   error ends with the lines before them. If the GPU crashes on video after video, `VA_TRANSCRIBE_DEVICE=cpu`
-  in the environment of Claude Code keeps every part on the CPU (the error suggests it, unless the variable
-  is set already or a crash of Whisper had put every part there). `the proof of the environment crashed (…)`
-  in step 6 is the same crash in the setup's proof: where a GPU can take part in it (Apple silicon, a CUDA
-  build of PyTorch), the error suggests that variable, with which the proof, and the transcriptions, run on
-  the CPU; elsewhere the crash is in native code on the CPU, and the end of the output says where.
+  in the environment of Claude Code keeps every part on the CPU. The error suggests it where a GPU can take
+  part (a Mac with Apple silicon, a CUDA build of PyTorch), unless the variable is set already or a crash of
+  Whisper had put every part there; elsewhere the crash is in native code on the CPU, and the end of the log
+  says where. `the proof of the environment crashed (…)` in step 6 is the same crash in the setup's proof,
+  with the same rule: with that variable the proof, and the transcriptions, run on the CPU.
 - **Killed or stopped, not crashed:** `was killed (SIGKILL: …)` is usually the system, short of memory (see
   "Out of memory"); `was stopped from outside (SIGTERM)`, something else ended the process. Neither moves a
   part to the CPU: run it again.
