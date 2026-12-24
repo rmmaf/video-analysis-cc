@@ -122,9 +122,9 @@ the list of the unknown keys and of the expected ids. `tests/data/baseline/qa_14
 | component | version | constant in `scripts/va/__init__.py` |
 |---|---|---|
 | skill | `2.0.0` | `VERSION` |
-| frame extraction and deduplication | `dedup-1.2` | `ALGO_VERSION` |
+| frame extraction and deduplication | `dedup-1.3` | `ALGO_VERSION` |
 | subtitle parser | `vtt-1.1` | `PARSER_VERSION` |
-| alignment, batches and rendering | `render-1.3` | `RENDER_VERSION` |
+| alignment, batches and rendering | `render-1.4` | `RENDER_VERSION` |
 | webcam timeline | `webcam-1.1` | `WEBCAM_VERSION` |
 | local transcription (WhisperX 3.8.6) | `transcript-1.0` | `TRANSCRIBE_VERSION` |
 | screenshots for the speaker count (`--speaker-shots`) | `shots-1.1` | `SHOTS_VERSION` |

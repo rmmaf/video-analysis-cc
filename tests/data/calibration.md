@@ -3,7 +3,8 @@
 Measured on this machine (8 CPUs, Windows 11, Python 3.14.5, numpy 2.4.6, Pillow 12.2, ffmpeg 8.1.2) on
 2026-10-06. Other agents were running at the same time, so wall times vary by up to ~2x between runs;
 the ranges below are the observed spread. Frozen result: `ALGO_VERSION = "dedup-1.1"`, defaults in
-`scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`). Tools: `scripts/calibrate.py` (sweeps
+`scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`); the masked text of `dedup-1.3` is in section 10
+and was measured on synthetic scenes only. Tools: `scripts/calibrate.py` (sweeps
 on a cached gray stream), `scripts/explain.py` (why a frame was kept / a sample ignored).
 
 ## 1. Decoding strategy (spec 0 and 3.1)
@@ -31,7 +32,8 @@ then pass B through `image2pipe`. Both give byte-identical output (section 6).
 
 All rows of the spec 9 table pass, plus CRF 32 variants (zero false changes on static content). Measured with
 `SCENARIO_VERSION` 6, whose drawn text was Portuguese; version 8 (skill 2.0.0) draws English text of the same
-size, and on Linux it keeps the frames of version 6 (capture times, kinds, revisits).
+size, and on Linux it keeps the frames of version 6 (capture times, kinds, revisits). Version 9 adds
+`text_selection`, measured on Linux with `dedup-1.3`; the other videos are those of version 8, with the same frames.
 
 | scenario | expected | result (captured_at, kind) |
 |---|---|---|
@@ -44,6 +46,7 @@ size, and on Linux it keeps the frames of version 6 (capture times, kinds, revis
 | small_changes 20 s (1 digit at 5 s, 2 words at 12 s) | 12 only | 13.0s |
 | camera 60 s (textured scene, pan, jitter, flicker, noise) | <= 4, heartbeat, warning | 1.0f 31.0h + camera warning |
 | static_text 30 s (IDE-like, caret, pointer) CRF 28 / 32 | 1 frame | 1 / 1 |
+| text_selection 60 s (code selected every 3 s, edited at 30 s, another file at 48 s; cam, speaker ring) CRF 28 / 32 | {0,30,48}, no extra; only the code in `masked_blocks` | starts 0 30 48, no extra; F0001 and F0002, `highlight`. `block_compare` false: 0 48, the edit is lost |
 | slides_cam VFR (`select` drop pattern, `-fps_mode vfr`) | same times, n_samples = 180 +-1 | same, 180 |
 | meeting_layouts `-bf 2` | same | same 7 frames |
 | CRF 32: slides_cam, transient, cursor_only, meeting_layouts, small_changes, typing | same as CRF 28 | same |
@@ -203,3 +206,71 @@ agent of `reference/speaker-count.md`, reading only those, answered the same `SP
 blocked in `os.read(0)` on prepare.py's pipe, which on Windows holds the C runtime's lock on fd 0, and
 `import numpy` waited on it forever (`test_transcribe_script.py` reproduces it). The watcher now polls the
 pipe with `PeekNamedPipe` on Windows.
+
+## 10. Masked text (`dedup-1.3`, 2026-12-24)
+
+**No real recording was measured.** The `block_*` thresholds come from drawn screens: still pairs, sequences in
+numpy, and sequences through x264. What to check on a real one is at the end.
+
+**Nothing else moved.** With `block_compare` false, the decisions, the rows of `samples.csv` and the hot segments
+are those of `dedup-1.2` on 60 random sequences and on the 13 earlier videos of section 2. With the default on, the
+decisions are the same there too, and `masked_blocks` is empty: none of them has such a block.
+
+**Ten scenes** of 140 s at 2 fps, with JPEG noise. New images and their times in seconds; `=Fn` is a revisit:
+
+| scene | `dedup-1.2` | mask off | `dedup-1.3` |
+|---|---|---|---|
+| a text selected and unselected every 3 s; the same with one line, with a light theme, with letters that the selection inverts | 1 in each | 2 in each | 1 in each |
+| six versions of a text, 6 s each, over and over | 1 | 6 | 6: 1, 7, 13, 19, 25, 31 |
+| selection, edit at 60 s | 2: 1, 139.5 | 4 | 2: 1, 61 |
+| the same, and another page at 90 s | 2: 1, 91 (the edit is lost) | 5 | 3: 1, 61, 91 |
+| speaker rings of two people | 1 | 4 | 1 |
+| rings, selection, edit at 60 s | 2: 1, 139.5 | 15 | 2: 1, 61 |
+| edit at 60 s, another page from 90 to 110 s, back | 4 | 5 | 4: 1, 61, 91, 111 = F2, 115, 121 = F2 |
+
+**Still pairs** (before and after, 7 color themes, 6 font sizes from 11 to 44 px at 1080p). Edits recognized (a word,
+a number, a line in or out, an indent, a whole block, with and without a selection), and what was taken for an edit:
+
+| JPEG quality | edits | selections | rings, borders, icons | webcam poses |
+|---|---|---|---|---|
+| 60 | 653 of 672 | 0 of 588 | 0 of 80 | 1 of 192 |
+| 30 | 327 of 336 | 2 of 294 | 0 of 30 | 0 of 72 |
+
+18 of the 19 edits missed at quality 60 are below the cursor tolerance of the ordinary comparison too.
+
+**One threshold at a time**, on a third of the text pairs and half of the others (defaults: 218 of 224 edits, no
+selection, ring or webcam pose taken for an edit). Every default sits on a plateau:
+
+| parameter | lower | higher |
+|---|---|---|
+| `block_fit_px` 11 | 7: the same | 15: 217 edits, 4 of 40 rings |
+| `block_fit_gain` 2.5 | 1.5: the same | 4: the same |
+| `block_fit_min` 0.25 | 0.1: 1 of 196 selections | 0.5: 213 edits |
+| `block_step` 10 | 5: the same | 20: the same |
+| `block_strokes` 4 | 2: 4 of 40 rings, 1 of 96 webcam poses | 7: the same |
+| `block_stroke_density` 0.2 | 0.1: 1 of 96 webcam poses | 0.35: the same |
+| `block_flat_min` 0.5 | 0.3: the same | 0.7: 203 edits |
+
+**Through x264** (CRF 23, 32 and 36; and 45 to 117 kbit/s shared with a webcam that never stops), the edit at 60 s
+gives a frame at 61 s, and a selection, rings, tile borders or a quiet webcam alone give 1 image.
+
+**What costs frames:**
+- A log that adds a line every 2 or 3 s, for 10 min, gives 11 to 22 frames more. The state machine takes 4.7 s
+  instead of 1.1 s for those 10 min, the worst case found.
+- A clock in the middle of a selected text, or right next to it: none of 36 clocks that change every second, but 1 to
+  3 frames more in 15 of 36 that change every 2 s. The ticker criterion does not see these, and its duty for a clock
+  (0.04 to 0.51) overlaps that of a moving pointer (0.05 to 0.37), so no threshold tells them apart.
+- The initials in an avatar count as text: another pair of them is an edit in 16 of 32 still pairs. A pair that comes
+  back is known.
+- Typing inside such a text gives no more frames than the same typing with the mask off.
+
+**To check on a real recording** in which someone selects text:
+
+```bash
+python3 scripts/calibrate.py VIDEO --grid "block_compare=false,true" --json-out compare.json   # frames before and after
+python3 scripts/prepare.py VIDEO                         # frames and batches with the comparison
+python3 scripts/explain.py --frames-json <frames.json> --frame F0042   # why a frame was kept, with the masked blocks
+```
+
+Each frame that only the second line of the grid has should show a text that no other frame shows. A `Masked:` line
+of the batches should be over text, never over a webcam, a ring, an icon or a clock.

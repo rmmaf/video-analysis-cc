@@ -1,9 +1,10 @@
 # Parameters: what each one does and when to change it
 
 The values below are the ones calibrated on the real fixtures and on the synthetic videos (`ALGO_VERSION`
-`dedup-1.1`; `dedup-1.2` changed none of them), frozen in `scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`,
-`BATCH_DEFAULTS`); the measurements and the reason for each adjustment to the design are in
-`tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted
+`dedup-1.1`; `dedup-1.2` and `dedup-1.3` changed none of them), frozen in `scripts/va/__init__.py`
+(`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`, `BATCH_DEFAULTS`). The exception is the masked text of `dedup-1.3` (the
+`block_*` ones), set on synthetic scenes only. The measurements and the reason for each adjustment to the
+design are in `tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted
 again.
 
 ## Through the skill: the options of the call
@@ -212,14 +213,20 @@ figures of MLX Whisper and of pyannote on MPS. The `NOTE` of subtitles transcrib
    same state and does not count. The mask is computed over a ±30 s window, cut at layout changes (a large
    change followed by calm within 2 s, which also catches a screen that loads little by little), so as not
    to hide content of the shared screen.
-6. **Settling.** A change only becomes a frame after 1 s of stability, and the image is that of the last
+6. **Masked text.** A text that someone selects and unselects again and again recurs like the ring around a
+   speaker, so it leaves the comparison too, but its letters are still compared with the ones already saved,
+   leaving out an even change of the background. Only the background changed: a selection, nothing is kept.
+   Other letters, still for the settling time: an edit, a frame of its own. Letters already seen: nothing. A
+   block with a webcam, a clock or a spinner in it is not compared. `frames.json` lists what was seen
+   (`masked_blocks`), and the batch has a `Masked:` line ([`contracts.md`](contracts.md), section 4).
+7. **Settling.** A change only becomes a frame after 1 s of stability, and the image is that of the last
    sample of that second: the most complete state, with the last character typed. A flicker of up to 2% of
    the pending change does not restart the wait. During continuous scrolling or typing, a "motion" frame
    comes out every 4 s, with the interval doubling up to 30 s. A tooltip that appears and disappears does
    not become a frame.
-7. **Revisit.** A screen the same as one of the last 16, within 10 min, reuses the earlier image. The test
+8. **Revisit.** A screen the same as one of the last 16, within 10 min, reuses the earlier image. The test
    only runs with at least 25% of the frame outside the mask.
-8. **Camera.** In camera footage, everything moves: the extraction drops to ~2 frames/min ("heartbeat")
+9. **Camera.** In camera footage, everything moves: the extraction drops to ~2 frames/min ("heartbeat")
    and warns.
 
 Each frame stores `start` (when the change began), `captured_at` (the instant of the image) and `end` (the
@@ -252,6 +259,12 @@ accumulate against the last kept frame and end up showing, and `high` reduces th
 difference does not see a color swap with the same brightness (red ↔ green); an icon that also changes
 shape is detected.
 
+In a masked text (item 6 above), these edits are missed as well: one that only shows under the selection, in
+text of low contrast, until the selection goes away; one in text over a photo or a gradient, in an image or in
+a chart; and any edit in a block that also holds a webcam, a clock or a spinner. They show when the mask goes
+away, if the text is still there. The other way round, a text that never stops (a log, live captions) and
+initials that alternate in an avatar count as edits; the limit of frames per block, below, contains them.
+
 ## Hot regions, settling, revisit and camera
 
 | parameter | value | what it is | on the command line |
@@ -263,6 +276,7 @@ shape is detected.
 | hot mask | ±30 s window | `off` turns it off; use it when a panel that updates by itself drops out of the comparison | `--hot-mode windowed\|off` |
 | turns the mask on | local activity ≥ 50% · total ≥ 85% · recurrence ≥ 8/min | what counts as "changes by itself"; in the recurrence, always-active cells (webcam) and thin outlines (the ring around whoever is speaking) do not count | — |
 | keeps it on | 30% · 60% · 4/min | hysteresis, reset at each layout change | — |
+| masked text | on; 8 frames in a row per block, then one every 4 → 300 s | a block that only the recurrence masks: a selection gives nothing, an edit gives a frame. The interval doubles with each frame, and the count starts over after 30 s without a new text | `--no-block-compare` turns it off |
 | stopwatch ("ticker") | turns on with ≥ 30% of the pairs, stays on with 15% | cursor-sized new content, different from 2 samples before (clock, stopwatch, spinner) | — |
 | layout change | change ≥ 50% followed, within 2 s (4 pairs), by a pair with < 20% | cuts the mask window | — |
 | flicker during the wait | up to 2% of the pending change | does not restart the settling | — |

@@ -700,6 +700,15 @@ def test_missing_jpeg_rebuilds_frames_and_batches(sb, capsys):
     assert code == 0 and calls(sb) == ["frames", "batches"]
 
 
+@pytest.mark.parametrize("argv, expected", [
+    ([], {}), (["--no-block-compare"], {"block_compare": False}),
+    (["--hot-mode", "off", "--no-revisit"], {"hot_mode": "off", "revisit": False})])
+def test_manual_flags_of_the_dedup_reach_its_parameters(argv, expected):
+    from va.frame_params import effective_frame_params as real       # not the fake stage of this file
+    fr = prepare.stage_overrides(prepare.build_parser().parse_args([*argv, "lesson.mp4"]), {})["frames"]
+    assert fr == expected and real(fr) == {**real({}), **expected}
+
+
 def test_batch_params_change_does_not_reextract(sb, capsys):
     run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     reset_calls(sb)
@@ -746,8 +755,8 @@ SKILL_REFUSED = {
     "--webcam-timeline", "--num-speakers", "--whisper-model", "--audio-language",
     # manual use
     "--start", "--end", "--vtt-offset", "--sample-fps", "--settle", "--max-settle-wait", "--motion-interval",
-    "--motion-max-interval", "--cursor-size", "--hot-mode", "--no-revisit", "--max-edge", "--jpeg-q", "--sequential",
-    "--batch-frames", "--batch-text", "--batch-span", "--no-soft-cuts"}
+    "--motion-max-interval", "--cursor-size", "--hot-mode", "--no-block-compare", "--no-revisit", "--max-edge",
+    "--jpeg-q", "--sequential", "--batch-frames", "--batch-text", "--batch-span", "--no-soft-cuts"}
 RUN_ID = "20261006-153012-lesson"          # the shape of a run_id, for the refusals that come before any run is looked up
 
 

@@ -252,6 +252,49 @@ def test_title_with_line_breaks_does_not_forge_a_frame_header(tmp_path, source):
     assert (bdir / "transcript.md").read_bytes() == golden(transcript, fpos, bpos)
 
 
+# --- the masked regions -----------------------------------------------------------------------------------
+
+LEGEND = LABELS["reading_masked"]
+
+
+def _masked(frame, start, end, bbox=(0.2578, 0.5361, 0.15, 0.075), observed="highlight"):
+    return {"frame": frame, "start": start, "end": end, "bbox": list(bbox), "observed": observed}
+
+
+def _batch_texts(result, bdir):
+    return [(bdir / f"batch_{e['n']:03d}.md").read_text(encoding="utf-8") for e in result["batches"]["batches"]]
+
+
+def test_a_masked_region_is_one_line_under_the_image(tmp_path):
+    """Under the path line and before the speech; a frame without a path line has it under the header. The notation
+    is in "Reading:" only where there is such a line, and nothing else in the stage changes."""
+    blocks = [_masked("F0002", 12.0, 24.5), _masked("F0002", 13.0, 20.0, (0.0, 0.0, 1.0, 0.004), "content"),
+              _masked("F0004", 32.0, 40.0, observed="content")]
+    result, fpos, bpos, bdir = run(tmp_path / "a", frames_fn=lambda fr: fr.update(masked_blocks=blocks))
+    line = "Masked: x 25–41% · y 53–62% · {} · {}\n".format
+    gold = GOLDEN_B001.replace("began before the batch.", "began before the batch." + LEGEND)
+    gold = gold.replace("{F}/F0002_000011.jpg\n", "{F}/F0002_000011.jpg\n" + line("00:00:12.0–00:00:24.5", "highlight only")
+                        + "Masked: x 0–100% · y 0–1% · 00:00:13.0–00:00:20.0 · text changed\n")
+    gold = gold.replace("(same screen, above)\n", "(same screen, above)\n" + line("00:00:32.0–00:00:40.0", "text changed"))
+    assert (bdir / "batch_001.md").read_bytes() == golden(gold, fpos, bpos)
+    assert (bdir / "batch_002.md").read_bytes() == golden(GOLDEN_B002, fpos, bpos)
+    parsed = [check_run.parse_batch(t) for t in _batch_texts(result, bdir)]
+    assert [(p.images, p.masked, p.problems) for p in parsed] == [(3, 3, []), (4, 0, [])]
+    plain, *_rest, pdir = run(tmp_path / "b")
+    assert plain["batches"]["batches"][0]["n_images"] == 3
+    for name in ("batch_001.json", "transcript.md"):
+        assert (bdir / name).read_text(encoding="utf-8") == (pdir / name).read_text(encoding="utf-8").replace(
+            (tmp_path / "b").as_posix(), (tmp_path / "a").as_posix())
+
+
+def test_masked_regions_follow_the_range_of_the_batches(tmp_path):
+    blocks = [_masked("F0002", 12.0, 14.0), _masked("F0002", 16.0, 24.5), _masked("F0005", 41.0, 70.0)]
+    result, *_rest, bdir = run(tmp_path, {**PARAMS, "range": [15.0, 50.0]},
+                               frames_fn=lambda fr: fr.update(masked_blocks=blocks))
+    lines = [ln for t in _batch_texts(result, bdir) for ln in t.splitlines() if ln.startswith("Masked:")]
+    assert [ln.split(" · ")[2] for ln in lines] == ["00:00:16.0–00:00:24.5", "00:00:41.0–00:00:50.0"]
+
+
 # --- JSON documents ------------------------------------------------------------------------------------
 
 def _strings(obj):

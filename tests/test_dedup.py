@@ -1,15 +1,17 @@
 """Unit tests for va.dedup (pure numpy, no ffmpeg): classify paths, the cursor predicate,
 components, pair activity, hot mask windows/hysteresis/cuts, the state machine (settle, motion
-backoff, revert, revisit, heartbeat, final), params, density and suggestions."""
+backoff, revert, revisit, heartbeat, final), the masked blocks of text, params, density and suggestions."""
 import json
+from functools import lru_cache
 
 import numpy as np
 import pytest
 
+from synth import pixel_text
 from va import DEDUP_DEFAULTS, OUTPUT_DEFAULTS, SENSITIVITY_PRESETS
-from va.dedup import (CHANGE, CURSOR, SAME, Analyzer, Comparator, HotTracker, density_report,
-                      effective_frame_params, frame_params_for_output, label8, match_events, pack_cells,
-                      static_mask_from_regions, suggest_ignore, unpack_cells)
+from va.dedup import (CHANGE, CURSOR, HIGHLIGHT, LETTERS, OTHER, SAME, Analyzer, Block, BlockComparator, Comparator,
+                      HotTracker, density_report, effective_frame_params, frame_params_for_output, label8,
+                      match_events, pack_cells, static_mask_from_regions, suggest_ignore, unpack_cells)
 
 AW, AH = 640, 360
 P = effective_frame_params({})
@@ -577,6 +579,302 @@ def test_min_capture_sample_never_exceeds_future_captures():
         mins.append(an.min_capture_sample())
     for d in an.finish():
         assert d.sample >= mins[-1] - 1
+
+
+# --- masked blocks: a text that is selected and unselected ----------------------------------------------
+
+QUERY = ("SELECT REGION, SUM(TOTAL)", "FROM SALES AS S", "JOIN TARGET T ON T.ID = S.ID", "WHERE S.MONTH = 7",
+         "GROUP BY REGION")
+EDITED = QUERY[:2] + ("JOIN BUDGET B ON B.ID = S.ID", "WHERE S.MONTH BETWEEN 7 AND 9") + QUERY[4:]
+WORDS = ("LOADED", "SKIPPED", "WAITING", "RETRIED", "MERGED", "CLOSED", "OPENED", "SORTED", "COPIED", "MOVED", "CHECKED")
+LOG = tuple(f"{WORDS[n * n % 11]} {WORDS[(n // 11 + 3 * n) % 11]} {n * 37 % 997:03d}" for n in range(400))
+DARK, LIGHT = (30, 200, 75, 200), (250, 40, 190, 40)     # background, text, and both of them where it is selected
+INVERTED = (250, 40, 60, 250)
+OFF = effective_frame_params({"block_compare": False})
+NO_MASK = effective_frame_params({"hot_mode": "off"})
+TEXT_BOX = (196, 147, 326, 189)                           # where editor() puts the text and its selection
+
+
+@lru_cache(maxsize=None)
+def editor(text=QUERY, sel=0, theme=DARK, page=0, panel=False, ring=False, icon=False):
+    """A code editor, 640x360: a menu, ``text`` with its first ``sel`` lines selected, a list on the right that is
+    another one on each ``page``, a small panel that opens under it and a participant with a speaking ring."""
+    bg, fg, sel_bg, sel_fg = theme
+    g = np.full((AH, AW), bg, np.uint8)
+    for i in range(20):
+        pixel_text(g, 12, 24 + 16 * i, f"MENU ENTRY {i}", fg)
+        pixel_text(g, 420, 24 + 16 * i, LOG[(i + 41 * page) % 400], fg)
+    if sel:
+        g[TEXT_BOX[1]:TEXT_BOX[1] + 8 * sel, TEXT_BOX[0]:TEXT_BOX[2]] = sel_bg
+    for i, line in enumerate(text):
+        pixel_text(g, 200, 149 + 8 * i, line, sel_fg if i < sel else fg)
+    if panel:
+        g[250:310, 200:330] = 120
+        pixel_text(g, 210, 260, "FIND IN FILES", 255)
+    if ring:
+        g[40:43, 540:630] = g[107:110, 540:630] = g[40:110, 540:543] = g[40:110, 627:630] = 150
+    pixel_text(g, 570, 66, "AB", 255 - bg, 4)
+    if icon:
+        g[95:104, 548:551] = g[95:98, 545:554] = 160
+    g.flags.writeable = False
+    return g
+
+
+def blink(i, half=6):
+    """0 or 1, the other one every ``half`` samples (3 s)."""
+    return i // half % 2
+
+
+def selecting(n, text=lambda i: QUERY, lines=4, **kw):
+    """n samples of the editor while someone selects and unselects ``lines`` lines, 20 changes a minute."""
+    return [editor(text(i), lines * blink(i), **{k: v(i) if callable(v) else v for k, v in kw.items()})
+            for i in range(n)]
+
+
+def records(an):
+    return [(r["n"], r["k0"], r["k1"], r["cls"]) for r in an.masked_blocks]
+
+
+def inside(box, outer, slack=8):
+    return (box[0] >= outer[0] - slack and box[1] >= outer[1] - slack
+            and box[2] <= outer[2] + slack and box[3] <= outer[3] + slack)
+
+
+FIRST = (2, "first", None)
+
+
+@pytest.mark.parametrize("theme, lines", [(DARK, 4), (DARK, 1), (LIGHT, 4), (INVERTED, 4)],
+                         ids=["dark", "one line", "light", "inverted letters"])
+def test_a_text_selected_again_and_again_gives_no_frame(theme, lines):
+    frames = selecting(200, lines=lines, theme=theme)
+    an = run(frames)
+    assert kinds(an) == kinds(run(frames, OFF)) == [FIRST]
+    assert len(run(frames, NO_MASK).decisions) > 1             # it is the mask that hides the selection
+    [rec] = an.masked_blocks
+    assert (rec["n"], rec["cls"]) == (1, HIGHLIGHT) and rec["k0"] == 6 and rec["k1"] >= 190
+    assert inside(rec["box"], TEXT_BOX, slack=1) and rec["box"][3] - rec["box"][1] <= 8 * lines + 2
+
+
+def test_an_edit_of_a_masked_text_gets_its_own_frame():
+    frames = selecting(260, lambda i: EDITED if i >= 120 else QUERY)
+    an = run(frames)
+    assert kinds(an) == [FIRST, (122, "settled", None)] and an.decisions[1].start_sample == 120
+    x, y, w, h = an.decisions[1].bbox                          # the change is the edited words, not the block
+    assert inside((x * AW, y * AH, (x + w) * AW, (y + h) * AH), TEXT_BOX) and h * AH <= 16
+    assert [r[:1] + r[3:] for r in records(an)] == [(1, HIGHLIGHT), (2, HIGHLIGHT)]
+    assert kinds(run(frames, OFF)) == [FIRST]                  # masked to the end: the edit is in no image
+    events = {r[0]: r[18] for r in an.rows if r[18]}
+    assert events[120] == "block_new" and events[122] == "commit_block" and an.frame_tags[122] == "F0002"
+
+
+def test_the_edit_survives_when_the_page_changes_before_the_mask_goes_away():
+    frames = selecting(260, lambda i: EDITED if i >= 120 else QUERY, page=lambda i: int(i >= 170))
+    assert kinds(run(frames)) == [FIRST, (122, "settled", None), (172, "settled", None)]
+    assert kinds(run(frames, OFF)) == [FIRST, (172, "settled", None)]
+
+
+def test_each_version_of_a_text_gets_one_frame_and_a_known_one_none():
+    versions = [QUERY[:3] + LOG[2 * v:2 * v + 2] for v in range(4)]
+    frames = [editor(versions[i // 12 % 4]) for i in range(200)]              # another one every 6 s, in turns
+    an = run(frames)
+    assert kinds(an) == [FIRST] + [(12 * v + 2, "settled", None) for v in (1, 2, 3)]
+    assert kinds(run(frames, OFF)) == [FIRST]
+    # from 24 s on the screen often shows another version than the one of the last frame: the record says so
+    assert records(an) == [(4, 48, 200, LETTERS)]
+
+
+@pytest.mark.parametrize("what", ["ring", "icon"])
+def test_a_ring_or_an_icon_gives_no_frame_and_no_record(what):
+    frames = [editor(**{what: bool(blink(i, 5))}) for i in range(200)]
+    an = run(frames)
+    assert kinds(an) == [FIRST] and an.masked_blocks == []
+    if what == "ring":                                         # (the icon is as small as a cursor)
+        assert max(an.hot_fracs) > 0 and len(run(frames, NO_MASK).decisions) > 1
+
+
+def test_rings_do_not_hide_what_happens_in_the_text():
+    frames = selecting(200, lambda i: EDITED if i >= 120 else QUERY, ring=lambda i: bool(blink(i, 5)))
+    an = run(frames)
+    assert kinds(an) == [FIRST, (122, "settled", None)]
+    assert len(records(an)) == 2 and all(inside(r["box"], TEXT_BOX, slack=1) for r in an.masked_blocks)
+
+
+def test_a_screen_with_another_text_under_the_mask_is_not_a_revisit():
+    """The panel closes and the text is edited at the same moment. Outside the mask the screen is the first one
+    again, so without the comparison of the block the frame is "= F0001" and the edit is in no image."""
+    frames = selecting(260, lambda i: EDITED if i >= 160 else QUERY, panel=lambda i: 100 <= i < 160)
+    assert kinds(run(frames)) == [FIRST, (102, "settled", None), (162, "settled", None)]
+    assert kinds(run(frames, OFF)) == [FIRST, (102, "settled", None), (162, "settled", 1)]
+    same = selecting(260, panel=lambda i: 100 <= i < 160)      # the same text: the first screen is back
+    assert kinds(run(same)) == kinds(run(same, OFF)) == [FIRST, (102, "settled", None), (162, "settled", 1)]
+
+
+def test_an_edit_seen_before_makes_a_revisit_of_the_edited_screen():
+    frames = selecting(300, lambda i: EDITED if i >= 120 else QUERY, page=lambda i: int(180 <= i < 220))
+    assert kinds(run(frames)) == [FIRST, (122, "settled", None), (182, "settled", None), (222, "settled", 2)]
+
+
+def test_an_edit_next_to_a_change_around_it_makes_one_frame():
+    # the panel opens 0.5 s after the edit: the frame of the panel shows the edit too
+    frames = selecting(260, lambda i: EDITED if i >= 120 else QUERY, panel=lambda i: i >= 121)
+    assert kinds(run(frames)) == [FIRST, (123, "settled", None)]
+    # a list that scrolls next to it from 50 to 60 s, already in the backoff of motion: the edit waits 3 s at most
+    frames = selecting(260, lambda i: EDITED if i >= 110 else QUERY, page=lambda i: min(20, max(0, i - 99)))
+    an = run(frames)
+    assert kinds(an)[1:3] == [(106, "motion", None), (113, "settled", None)] and an.decisions[2].start_sample == 110
+
+
+def test_a_text_that_changes_for_less_than_the_settle_time_is_let_go():
+    frames = selecting(260, lambda i: EDITED if i == 120 else QUERY)
+    an = run(frames)
+    assert kinds(an) == [FIRST] and [r[3] for r in records(an)] == [HIGHLIGHT]
+
+
+def test_an_edit_in_the_last_sample_makes_the_final_frame():
+    an = run(selecting(200, lambda i: EDITED if i == 199 else QUERY))
+    assert kinds(an) == [FIRST, (199, "final", None)] and an.decisions[1].start_sample == 199
+    assert all(r[2] <= 199 for r in records(an))
+
+
+def test_a_text_that_never_stops_changing_has_a_backoff():
+    an = run([editor(LOG[i // 6:i // 6 + 5]) for i in range(800)])             # a new line every 3 s
+    k = [d.sample / 2 for d in an.decisions if d.kind == "settled"]
+    gaps = [b - a for a, b in zip(k, k[1:])]
+    assert gaps[:7] == [3.0] * 7                               # 8 in a row, then 4 s after the last one, 8, 16 ...
+    assert len(k) == 14 and all(4 * 2 ** i <= g < 4 * 2 ** i + 3 for i, g in enumerate(gaps[7:]))
+    assert all(r[3] == LETTERS for r in records(an)[-3:])      # and the batch says that there was more text
+
+
+def test_the_backoff_of_a_place_outlives_a_new_page():
+    # another screen every 20 s, with the panel always in the same place
+    an = run([editor(LOG[i // 6:i // 6 + 5], page=i // 40, theme=(DARK, LIGHT)[i // 40 % 2]) for i in range(480)])
+    assert len(an.hot.cuts) == 11
+    by_block = [r[0] / 2 for r in an.rows if "commit_block" in r[18]]
+    assert 8 <= len(by_block) <= 12 and by_block[-1] < 100     # not 6 or 7 more on each page
+
+
+@pytest.mark.parametrize("live", ["webcam", "clock"])
+def test_a_block_with_a_webcam_or_a_clock_is_not_compared(live):
+    rng = np.random.default_rng(5)
+    frames = []
+    for i in range(240):
+        g = editor(EDITED if i >= 120 else QUERY, 4 * blink(i)).copy()
+        if live == "webcam":
+            g[150:190, 250:330] = rng.integers(0, 255, (40, 80), dtype=np.uint8)
+        else:
+            for j, ch in enumerate(f"{(i + 1) // 2 % 60:02d}"):    # inside the selection, not in step with it
+                g[152:159, 312 + 7 * j:318 + 7 * j][_timer_glyph(ch)] = 250
+        frames.append(g)
+    an = run(frames)
+    assert kinds(an) == kinds(run(frames, OFF)) and an.masked_blocks == [] and an.blocks == []
+    assert max(an.hot_fracs) > 0
+
+
+def test_a_pointer_over_the_block_does_not_change_what_is_seen():
+    def moving(i, g):
+        return pointer(g, 205 + (i * 53) % 90, 150 + (i * 31) % 24)
+    an = run([moving(i, g) for i, g in enumerate(selecting(240))])
+    assert kinds(an) == [FIRST] and {r[3] for r in records(an)} == {HIGHLIGHT}
+    an = run([moving(i, g) for i, g in enumerate(selecting(240, lambda i: EDITED if i >= 120 else QUERY))])
+    assert kinds(an)[:2] == [FIRST, (122, "settled", None)] and len(an.decisions) == 2
+
+
+def test_an_ignored_region_takes_the_block_out():
+    p = effective_frame_params({"ignore_regions": [[0.3, 0.38, 0.22, 0.17]]})
+    an = run(selecting(240, lambda i: EDITED if i >= 120 else QUERY), p)
+    assert kinds(an) == [FIRST] and an.masked_blocks == []
+
+
+def test_masked_blocks_stay_inside_their_frames():
+    frames = selecting(300, lambda i: EDITED if i >= 120 else QUERY, page=lambda i: int(i >= 200))
+    an = run(frames)
+    out = an.masked_blocks_s(10_000, 160_000)
+    starts = [d.start_sample for d in an.decisions] + [300]
+    assert [b["n"] for b in out] == [1, 2, 3] and {b["observed"] for b in out} == {"highlight"}
+    for b, r in zip(out, an.masked_blocks):
+        assert starts[b["n"] - 1] <= r["k0"] < r["k1"] <= starts[b["n"]]
+        assert b["start"] == 10 + r["k0"] / 2 and b["end"] == 10 + r["k1"] / 2
+        x, y, w, h = b["bbox"]
+        assert inside((x * AW, y * AH, (x + w) * AW, (y + h) * AH), TEXT_BOX, slack=1)
+    assert run(frames, OFF).masked_blocks_s(0, 150_000) == []
+
+
+def test_masked_blocks_are_deterministic_and_keep_the_capture_bound():
+    frames = selecting(260, lambda i: EDITED if i >= 120 else QUERY, page=lambda i: int(i >= 200))
+    a, b = run(frames), run(frames)
+    assert a.decisions == b.decisions and a.rows == b.rows and a.masked_blocks == b.masked_blocks
+    an, low = Analyzer(P, (AW, AH)), 0
+    for f in frames:
+        assert all(d.sample >= low for d in an.push(f))        # the spool may have dropped what is older
+        low = an.min_capture_sample()
+    assert all(d.sample >= low for d in an.finish()) and an.decisions == a.decisions
+
+
+def test_without_the_comparison_there_are_no_blocks():
+    frames = selecting(260, lambda i: EDITED if i >= 120 else QUERY, panel=lambda i: i >= 200)
+    for p in (OFF, NO_MASK):
+        an = run(frames, p)
+        assert not an.blocks_on and an.blocks == [] and an.masked_blocks == []
+        assert not any("block" in r[18] for r in an.rows)
+
+
+# --- masked blocks: the comparison ------------------------------------------------------------------
+
+def _block(box=(192, 144, 336, 192)):
+    x0, y0, x1, y1 = box
+    return Block(cells=np.zeros((45, 80), bool), box=box, active=np.ones((y1 - y0, x1 - x0), bool))
+
+
+def compare(cur, ref, box=(192, 144, 336, 192)):
+    return BlockComparator(P, Comparator(P, AW, AH)).classify(cur, ref, _block(box))
+
+
+@pytest.mark.parametrize("theme", [DARK, LIGHT, INVERTED], ids=["dark", "light", "inverted letters"])
+def test_block_comparison_tells_a_highlight_from_other_letters(theme):
+    plain, selected = editor(theme=theme), editor(sel=4, theme=theme)
+    assert compare(plain, plain).cls == SAME
+    for a, b in ((plain, selected), (selected, plain), (selected, editor(sel=1, theme=theme))):
+        assert compare(a, b).cls == HIGHLIGHT
+    for sel_a, sel_b in ((0, 0), (4, 0), (0, 4), (4, 4), (2, 3)):
+        v = compare(editor(EDITED, sel_a, theme), editor(QUERY, sel_b, theme))
+        assert v.cls == LETTERS and inside(v.bbox, (200, 160, 326, 184), slack=2)
+
+
+def test_block_comparison_leaves_the_pointer_and_a_few_characters_alone():
+    g = editor()
+    assert compare(pointer(g, 240, 160), g).cls == SAME
+    one = editor(QUERY[:3] + ("WHERE S.MONTH = 9",) + QUERY[4:])      # up to ~4 characters pass for a cursor
+    assert compare(one, g).cls == SAME
+
+
+def test_block_comparison_leaves_what_is_not_text_alone():
+    g = editor()
+    ring_box = (536, 32, 640, 120)
+    assert compare(editor(ring=True), g, ring_box).cls == OTHER
+    low = (192, 240, 336, 288)                                       # a progress bar, in an empty place
+    assert compare(block(g, 200, 260, 90, 6, 120), block(g, 200, 260, 40, 6, 120), low).cls == OTHER
+    rng = np.random.default_rng(8)                                   # a photo, darker or moved, has no flat background
+    photo = np.kron(rng.integers(40, 200, (20, 40)), np.ones((6, 6))).astype(np.uint8)
+    a, b, c = (g.copy() for _ in range(3))
+    a[144:192, 192:336], b[144:192, 192:336] = photo[:48, :144], photo[30:78, 40:184]
+    c[144:192, 192:336] = photo[:48, :144] // 2
+    assert compare(a, b).cls == compare(a, c).cls == OTHER
+
+
+def test_hot_tracker_tells_what_keeps_a_cell_hot():
+    t, c = _tracker()
+    z = np.zeros((45, 80), bool)
+    recur, duty, tick, both = (z.copy() for _ in range(4))
+    recur[20, 40] = duty[5, 5] = tick[40, 70] = both[30, 10] = True
+    for p in range(1, 121):
+        now = p % 6 == 0
+        cells = duty | (recur | both if now else z)
+        t.add_pair(p, cells, 0.001, duty, recur | both if now else z, tick | both if p % 10 < 2 else tick)
+        if p == 100:
+            m = t.mask_for(p - t.H - t.m).copy()
+            busy = t.busy.reshape(45, 80)
+    assert m[20, 40] and m[5, 5] and m[40, 70] and m[30, 10]
+    assert busy[5, 5] and busy[40, 70] and not busy[20, 40] and not busy[30, 10]   # a pointer passes by: no ticker
 
 
 # --- params -----------------------------------------------------------------------------------

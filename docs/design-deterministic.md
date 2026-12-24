@@ -5,6 +5,7 @@
 > - Revisit marker: always ` (revisit of Fxxxx)`.
 > - Synchronized extraction (lockstep): ONE ffmpeg decode with `split` after `fps` (branch A gray to stdout, branch B JPEG into the spool), not two decoders at the same time; measurements in `tests/data/calibration.md`.
 > - Defaults: the calibrated ones of `ALGO_VERSION = "dedup-1.1"` (`DEDUP_DEFAULTS` and `OUTPUT_DEFAULTS` in `scripts/va/__init__.py`), which replace those of §3.6 and the `dedup-1.0` in the examples.
+> - Masked blocks (`dedup-1.3`, `render-1.4`; not in the original spec): a block that only the recurrence criterion masks is compared apart. The text is in §3.3 ("Masked blocks"), §3.4, §3.6, §6 (`masked_blocks`, the `Masked:` line) and §9 (`text_selection`).
 
 I have what I need. My recommendations rest on measurements I took on this machine. I timed decode and pipe throughput, JPEG sizes and color accuracy, the `fps`-filter timestamp grid, and keyframe intervals. I also checked a survey of all 64 `.vtt` files on disk and a frame-by-frame diff of the 128-frame baseline.
 
@@ -119,6 +120,7 @@ python prepare.py INPUT [INPUT ...] [options]      # INPUT = file | folder | glo
   --cursor-size 0.045             cursor box height as a fraction of frame height (width = 2/3 of it)
   --sensitivity low|normal|high   threshold presets (§3.6)
   --hot-mode windowed|off         (global exists only in calibrate.py)
+  --no-block-compare              do not compare the masked blocks (§3.3)
   --no-revisit
   --max-edge 1568 (≤2000)   --jpeg-q 3 (ffmpeg qscale 2..5)
   --batch-frames 20  --batch-text 8000  --batch-span 900  --no-soft-cuts
@@ -251,6 +253,14 @@ Used for previous-sample comparisons (P), last-kept comparisons (R) and the came
 - Cuts stop the gallery-layout mask from leaking into the next screen-share segment.
 - Global (baseline-style) mode is kept only in `calibrate.py`, for an A/B comparison on the fixtures.
 
+**Masked blocks.** A text that is selected and unselected again and again recurs like a speaker ring, so the recurrence criterion masks it. An edit made there used to wait for the mask to go away, and was lost when the page changed first. Position and size do not tell the two apart, so the mask stays and the content is compared:
+- **Which blocks.** A block is a component of the final mask (after dilation and fill) in which no cell is hot by another criterion (duty_local or duty_all at the keep level, ticker). A webcam, a clock or a spinner in it leaves the block as before. A block keeps its state while at least half of the smaller of the two masks stays the same.
+- **Even change of the background.** A selection changes the background and leaves the strokes where they were: along a row, the gray levels of one image are an affine function of those of the other, with a negative slope when the selection inverts the letters. The fit runs on every 11-px window of a row, and each px takes the best of the windows that hold it, because a window that crosses the end of a selection fits neither side. The residual (RMS × 2.5, zero below 25% of the window's variance) goes through the ordinary weak threshold, components and cursor rule.
+- **Only text counts.** A changed component is text when two rows in a row go up and down at least 4 times, and once every 5 px, over a background of one or two gray levels that fill at least half of the area. A ring, a border, an icon or a progress bar has no such rows, and a webcam has no such background.
+- **Verdict**, per block and sample, against the last kept frame: `same`; `highlight` (the text is the same on another background); `letters` (another text); `other` (a ring, an image). What each one does is in §3.4.
+
+Two simpler ways to discount the background fell short on the same scenes. A morphological filter (top-hat) that isolates the letters leaves the edge of the highlight, which then makes frames. Taking the running median of the signed difference along the row works while the letters keep their color, but not when the selection inverts them: the difference then has the shape of the letters.
+
 **Camera-like segments.** When the hot fraction ≥ 0.5, compare the full frame (static ignore mask only) against REF. Every ≥ 30 s, if frac ≥ 0.10, commit kind `heartbeat`. This is the graceful degradation for real camera footage, at about 2 frames/min.
 
 ### 3.4 State machine (processing sample k with mask_k = static_ignore | hot_k)
@@ -267,14 +277,26 @@ if pending is not None and k > pending:
     elif t[k]-t[pending] >= max_settle_wait (3 s) and t[k]-t[last_captured] >= min(4·2^level, 30):
         commit(c = k, start = pending, kind = "motion"); level += 1
 camera heartbeat check (§3.3)
-EOF: if pending is not None → commit(c = last, start = pending, kind = "final")
+masked blocks (§3.3), when nothing was committed at k: for each block b
+    verdict_b = blocks.classify(G[k], REF, b)
+    letters, and no other kept frame shows them → new_b = k, or the earlier k since when they have not changed; otherwise new_b = None
+    if k - new_b >= settle_pairs, and no change outside the mask is settling:  commit(c = k, start = new_b, kind = "settled")
+EOF: if pending is not None → commit(c = last, start = pending, kind = "final"); otherwise the same for a new_b
 commit(c, start, kind):
-    revisit check: classify(G[c], X, ~mask) for the last 16 kept frames within 600 s (excluding the previous one);
+    revisit check: classify(G[c], X, ~mask) for the last 16 kept frames within 600 s (excluding the previous one),
+    and no masked block with other letters than X;
     on match → same_as = X.id, file = X.file, no new JPEG
     REF = G[c]; record change = R at c (frac, bbox, blobs, cell map); pending = None
 ```
 
 **Frame 1:** `start` = range start; `captured_at` = first stable sample (skips fade-ins).
+
+**Masked blocks:**
+- A selection and a ring make no frame, nor does a text that some kept frame already shows. Without the memory of the kept screens, a text that goes back and forth between two versions makes one at every change.
+- The revisit check needs the blocks: under the mask, a screen with an edited text is equal to the one before the edit, and the edit would come out as `= F0001`, with no image. This also holds for a commit that another area of the screen causes.
+- An edit next to an ordinary change waits for that change to settle, and both are in one frame.
+- A text that never stops (a log, live captions) gives 8 frames in a row per block, then one when 4 s have passed since the last kept frame, then 8, 16… up to 300 s. The count starts over after 30 s without a new text. It survives a layout cut, by the place of the block; otherwise each new slide would give captions another 8.
+- What was seen in a block while a frame was on the screen goes to `masked_blocks` (§6): the period and the box in which it differed from that frame's image, and whether there was another text, for at least the settling time.
 
 **Intervals:**
 - `start` = first detection of the change (sample time);
@@ -297,12 +319,14 @@ commit(c, start, kind):
 | t_lo / t_hi | 16 / 40 | 20 / 50 | 12 / 32 |
 | cursor_h_frac / cursor_w_frac | 0.045 / 0.030 | 0.060 / 0.040 | 0.035 / 0.024 |
 
-Same for every preset: max_cursor_blobs 3, min_blob_px 3, min_strong_px 2, weak_only_min_frac 0.005, cell_px 8, cell_active_px 4, cut 0.5/0.2, the hot thresholds above, settle 1.0, max_settle_wait 3.0, motion 4→30, heartbeat 30 s / 0.10, revisit 16 frames / 600 s.
+Same for every preset: max_cursor_blobs 3, min_blob_px 3, min_strong_px 2, weak_only_min_frac 0.005, cell_px 8, cell_active_px 4, cut 0.5/0.2, the hot thresholds above, settle 1.0, max_settle_wait 3.0, motion 4→30, heartbeat 30 s / 0.10, revisit 16 frames / 600 s. Masked blocks (§3.3; `block_compare` false turns them off): block_fit_px 11, block_fit_gain 2.5, block_fit_min 0.25, block_step 10, block_strokes 4, block_stroke_density 0.2, block_flat_min 0.5, block_highlight_left 0.25, block_burst 8, block_max_interval_s 300.
 
 These are starting values. They get frozen after §9 calibration, and `ALGO_VERSION` is bumped.
 
 `samples.csv` (always written, ~2 MB/h) has one row per sample:
 `k,t,e,cut,local,small,hot_frac,act_frac,p_cls,p_px,p_blobs,r_cls,r_px,r_blobs,r_frac,r_bbox,state,stable,event,frame`
+
+`event` can hold more than one word, joined with `;`: `pending`, `revert`, `commit_<kind>` and, for a masked block, `block_new` (a text that no kept frame shows) and `commit_block`.
 
 ---
 
@@ -409,12 +433,14 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
  "n_unique":97,
  "hot_segments":[{"start":0.0,"end":544.5,"frac":0.034,"bbox":[0.83,0.11,0.17,0.17],"cells":"<base64 packbits 80x45>"}],
  "density":{"frames_per_min":11.1,"max_per_min":26,"max_window":[180.0,240.0]},
- "suggested_ignore":[{"region":[0.83,0.10,0.17,0.25],"explains":0.47}],"warnings":[]}
+ "suggested_ignore":[{"region":[0.83,0.10,0.17,0.25],"explains":0.47}],"warnings":[],
+ "masked_blocks":[{"frame":"F0001","start":0.5,"end":2.0,"bbox":[0.25,0.53,0.16,0.08],"observed":"highlight"}]}
 ```
 
 - `kind` ∈ first | settled | motion | heartbeat | final.
 - bbox values are fractions [x, y, w, h].
 - A new hot segment starts when the mask's Jaccard vs the current segment's mask drops below 0.8.
+- `masked_blocks` (since `dedup-1.3`; an older file does not have the key): the masked blocks (§3.3) that did not always look as in the image of the frame on the screen, one entry per frame and place. `start`–`end` go from the first to the last moment at which the block was different, inside that frame. `observed` ∈ highlight (the same text on another background) | content (there was another text too). `hot_segments` stays one mask for everything, webcams included, and does not reach the batches.
 
 ### cues.json
 
@@ -461,7 +487,7 @@ Video: QA review - QA’s lesson plan-20260303_140517-Meeting Recording · 00:09
 Speakers: S1 = SPEAKER_01 · S2 = SPEAKER_02 · S3 = SPEAKER_03 · S? = SPEAKER_?
 Contact sheet: C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d1/batches-1b2c3d4e/sheet_003.jpg
 Previous: B002 (00:01:12.5–00:02:54.0) · Next: B004 (00:05:17.5–00:06:40.0)
-Reading: a frame holds from start to end; img = image instant; a cue is printed in full the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch.
+Reading: a frame holds from start to end; img = image instant; a cue is printed in full the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch. Masked = a region (x, y in % of the image) that kept changing and was compared apart: highlight only = the same text on another background; text changed = there was other text too, perhaps in no image.
 
 ### F0041 · 00:02:54.0–00:02:58.5 · img 00:02:54.5
 C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d1/frames-8c41d2e0/F0041_000254.jpg
@@ -469,6 +495,7 @@ C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d
 
 ### F0042 · 00:02:58.5–00:03:20.5 · img 00:02:59.5
 C:/Users/joana/video-analysis/cache/qa-review-qas-lesson-20260303-140517-3fa9c2d1/frames-8c41d2e0/F0042_000259.jpg
+Masked: x 25–41% · y 53–62% · 00:03:01.0–00:03:18.5 · highlight only
 - ↳ C0061
 - C0062 00:02:59.3–00:03:03.8 S1: It is worth keeping a summary of this result in the spreadsheet.
 - C0063 00:03:04.8–00:03:07.3 S1: I'll write this result down here on the board, right?
@@ -490,6 +517,7 @@ C:/…/frames-8c41d2e0/F0045_000338.jpg
 
 - If a revisit's original is in an earlier batch, the frame gets a path line ending in `(revisit of F0012)`.
 - A frame with no cues gets the line `- (no speech)`.
+- A frame with an entry in `masked_blocks` gets one line per entry, under the path line (or under the header, without one) and before the cues: `Masked: x a–b% · y c–d% · start–end · highlight only`, or `text changed` for `content`. It starts with a word of its own, so it is neither an image line (an absolute path) nor a cue (`- `). Only in a batch with such a line, `Reading:` ends with one more sentence, which explains it.
 
 ### transcript.md (read once by the curator)
 
@@ -614,6 +642,7 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 | `transient` 20 s: tooltip 0.3 s; dropdown at 10–13 s; per-second clock | frames at 10 and 13 only; clock produces none |
 | `small_changes` 20 s | one-digit change NOT kept (documented); 2-word change (≥ 40 px) kept |
 | `camera` 60 s | ≤ 4 frames, `heartbeat` kind, camera-like warning |
+| `text_selection` 60 s: four lines of code selected and unselected every 3 s from 4 to 48 s, edited at 30 s, another file at 48 s; a webcam and a speaker ring | exactly {0, 30, 48}; `masked_blocks` only for the lines of code, in the first two frames |
 | VFR variant of `slides_cam` | same times; n_samples = floor(2·duration) ± 1 |
 
 ### Unit tests (no ffmpeg)
@@ -704,7 +733,7 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
 
 1. **Cursor tolerance hides tiny real changes.** A single digit or ≤ 4 glyphs is classified as cursor. It's by design and partly mitigated by accumulation against the last kept frame. `--sensitivity high` lowers it.
 2. **Gray-only diffs miss same-brightness color swaps.** A red↔green status with equal brightness is invisible; a status icon whose shape also changes is still caught. A chroma channel could be added later if needed.
-3. **Hot mask on long screen-content animations** (e.g., a dashboard auto-refreshing for minutes) can mask that area. That is visible in `hot_segments` and warnings, and `--hot-mode off` turns it off.
+3. **Hot mask on long screen-content animations** (e.g., a dashboard auto-refreshing for minutes) can mask that area. That is visible in `hot_segments` and warnings, and `--hot-mode off` turns it off. Since `dedup-1.3`, a text that only the recurrence criterion masks is still compared (§3.3); one that shares its block with a webcam or a clock, and images, are not.
 4. **Lockstep count mismatch** on unusual files (broken timestamps or edit lists) falls back to sequential B plus seek repair. It is covered by the determinism test (lockstep vs sequential).
 5. **Performance is decode-bound.** 4K/Retina 60 fps costs about 0.12–0.2× realtime, so background runs are required. There is no mid-stage checkpoint: a killed extraction restarts the frames stage.
 6. **Whisper timing heuristics** (split, extend) are approximate and flagged `≈`. Teams transcripts that start late are handled with `--vtt-offset`.

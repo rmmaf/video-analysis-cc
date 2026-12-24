@@ -39,17 +39,20 @@ def old_python(version=None, executable=None, label=True):
 
 
 # Bumped whenever the output of a stage changes for the same inputs (part of the cache keys).
-ALGO_VERSION = "dedup-1.2"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
+ALGO_VERSION = "dedup-1.3"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
                                 # 1.2 = captured_at at the middle of the sample, cut files and early ends,
                                 # the last frame up to the end of a longer audio
+                                # 1.3 = masked blocks: an edit of a text that the recurrence rule masks is a
+                                # frame, and frames.json says what was seen there (masked_blocks)
 PARSER_VERSION = "vtt-1.1"      # VTT parser and cue repairs (cues-<h8>)
                                 # 1.1 = [SPEAKER_00]: prefixes, repeats merged per speaker, blank-looking
                                 # lines, UTF-16 and line-by-line cp1252, cues past the end of the video
 VTT_VERSION = PARSER_VERSION    # alias: spec section 7 calls it VTT_VERSION
-RENDER_VERSION = "render-1.3"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
+RENDER_VERSION = "render-1.4"   # alignment, batching, batch_NNN.md/json, transcript, sheets (batches-<h8>)
                                 # 1.1 = the revisit path marker is the same in every language
                                 # 1.2 = the video title on one line; the sheets' font on every system
                                 # 1.3 = English labels only; the path marker is " (revisit of Fxxxx)"
+                                # 1.4 = the "Masked:" line of a frame
 WEBCAM_VERSION = "webcam-1.1"   # webcam timeline of scripts/webcam_mask.py with DeepFace (webcam-<h8>)
 TRANSCRIBE_VERSION = "transcript-1.0"   # local transcription of scripts/transcribe.py with WhisperX (transcript-<h8>)
 SHOTS_VERSION = "shots-1.1"     # screenshots for the speaker-count agent of the form's "Not sure" (shots-<h8>)
@@ -125,6 +128,19 @@ DEDUP_DEFAULTS = {
     "hot_fill_ratio": 0.4,         # fill the bbox of compact hot components ...
     "hot_fill_max_area": 0.25,     # ... whose bbox is <= 25% of the frame
     "hot_segment_jaccard": 0.8,    # new hot segment when mask Jaccard drops below this
+    # masked blocks: what is hot only by the recurrence rule (a text selected and unselected, a speaking ring)
+    # stays masked, and its letters are still compared with the ones already saved there
+    "block_compare": True,         # False: whatever changes in such a block waits for the mask to go away
+    "block_fit_px": 11,            # row window of the fit that takes an even background change out of the comparison
+    "block_fit_gain": 2.5,         # what the fit leaves (RMS) x this gain is held against t_lo ...
+    "block_fit_min": 0.25,         # ... when it is at least this share of the window's variance
+    "block_step": 10,              # a stroke = the gray level goes up and down along the row by at least this per px
+    "block_strokes": 4,            # letters: two rows running with >= 4 ups and downs (a ring has 3), twice that for a highlight ...
+    "block_stroke_density": 0.2,   # ... and one every 5 px at least (half of that for a highlight)
+    "block_flat_min": 0.5,         # text sits on one or two gray levels that fill >= 50% of the area (a webcam does not)
+    "block_highlight_left": 0.25,  # highlight: the fit leaves at most 25% of the changed px
+    "block_burst": 8,              # frames that a block may give in a row (no calm of hot_window_s in between); then
+    "block_max_interval_s": 300.0,  # it waits motion_interval_s, twice that ... up to this (a log, captions)
     # camera-like segments: heartbeat
     "camera_hot_frac": 0.5,
     "heartbeat_s": 30.0,

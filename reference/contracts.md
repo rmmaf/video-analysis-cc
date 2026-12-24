@@ -390,6 +390,7 @@ Reading: a frame holds from start to end; img = image instant; …
 
 ### F0055 · 00:08:55.0–00:08:59.0 · img 00:08:55.5
 C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0055_000855.jpg
+Masked: x 25–41% · y 53–62% · 00:08:56.0–00:08:59.0 · highlight only
 - C0141 00:08:55.2–00:08:58.9 S1: <the full cue, the 1st time in the batch>
 
 ### F0056 · 00:08:59.0–00:09:05.5 · img 00:08:59.0 · = F0054
@@ -404,6 +405,17 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   batch (header ending in `· = Fxxxx`), followed by exactly ` (revisit of Fxxxx)`, which is not part of the
   path. A revisit of a frame of the same batch (`· = Fxxxx (same screen, above)`) has no image line.
   The same path never appears twice in a batch. `batch_images[n-1]` = number of image lines.
+- **`Masked:`** (only where there is one; one line per region) comes after the image line, or after the header
+  of a revisit without one, and before the speech. It is a region that kept changing and was left out of the
+  comparison between frames, usually a text that someone was selecting: `x` and `y` in % of the image, from the
+  left and from the top, then the first and the last moment, within the frame, at which it did not look as in
+  the image. `highlight only`: the same text on another background. `text changed`: other letters were there
+  too, for the settling time at least, an earlier version or one that may be in no image. A webcam, a speaking
+  ring, an icon or a clock gets no line. It is not an image line and does not count in `batch_images`; the
+  `Reading:` line explains it only in a batch that has one. It comes from `masked_blocks`, the last key of
+  `frames.json`: `[{frame, start, end, bbox, observed}]`, in seconds of the video, `bbox` `[x, y, w, h]` as
+  fractions of the frame, `observed` `highlight` or `content`. A `frames.json` from before `dedup-1.3` does not
+  have the key.
 - **`Speakers:`** lists only who speaks in the batch. **`Contact sheet:`** is the curator's contact
   sheet; the analyst does not open it and it never counts as an image.
 - **`Video:`** starts with the title: the video's file name without the extension,

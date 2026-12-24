@@ -38,6 +38,9 @@ def frames_doc():
         "hot_segments": [{"start": 0.0, "end": 30.0, "frac": 0.034, "bbox": [0.83, 0.11, 0.17, 0.17], "cells": ""}],
         "density": {"frames_per_min": 8.0, "max_per_min": 4, "max_window": [0.0, 60.0]},
         "suggested_ignore": [], "warnings": [],
+        "masked_blocks": [
+            {"frame": "F0001", "start": 2.5, "end": 10.0, "bbox": [0.25, 0.53, 0.16, 0.08], "observed": "highlight"},
+            {"frame": "F0002", "start": 10.0, "end": 12.5, "bbox": [0.25, 0.53, 0.16, 0.08], "observed": "content"}],
     }
 
 
@@ -113,6 +116,11 @@ def test_valid_frames_doc():
     assert K.check_frames(frames_doc()) == []
 
 
+def test_frames_doc_of_an_older_version_has_no_masked_blocks():
+    assert K.check_frames(mutated(frames_doc(), lambda d: d.pop("masked_blocks"))) == []
+    assert K.check_frames(mutated(frames_doc(), lambda d: d.update(masked_blocks=[]))) == []
+
+
 def test_frames_without_revisit_and_last_captured_at_end():
     doc = frames_doc()
     doc["frames"] = doc["frames"][:3]
@@ -129,6 +137,8 @@ def test_frames_more_than_9999_use_five_digits():
                       "start": float(i - 1), "end": float(i), "captured_at": i - 0.75, "sample": 2 * (i - 1),
                       "same_as": None} for i in range(1, n + 1)]
     doc["n_unique"] = n
+    doc["masked_blocks"][0]["frame"], doc["masked_blocks"][1]["frame"] = "F00003", "F00011"      # 2-3 s and 10-11 s
+    doc["masked_blocks"][0]["end"], doc["masked_blocks"][1]["end"] = 3.0, 11.0
     assert K.check_frames(doc) == []
 
 
@@ -161,6 +171,14 @@ def test_frames_more_than_9999_use_five_digits():
     (lambda d: d.update(analysis_size=[641, 360]), ["analysis_size"]),
     (lambda d: d.update(range=[0.0, 31.0]), ["past the video duration"]),
     (lambda d: d.update(frames=[]), ["non-empty list"]),
+    (lambda d: d.update(masked_blocks={}), ["masked_blocks: expected a list"]),
+    (lambda d: d.update(masked_blocks=["F0001"]), ["masked_blocks[0]: expected an object"]),
+    (lambda d: d["masked_blocks"][0].pop("observed"), ["masked_blocks[0]: missing key 'observed'"]),
+    (lambda d: d["masked_blocks"][0].update(observed="letters"), ["observed 'letters' not in"]),
+    (lambda d: d["masked_blocks"][1].update(bbox=[0.9, 0.5, 1.2, 0.1]), ["masked_blocks[1]: bbox"]),
+    (lambda d: d["masked_blocks"][1].update(start=12.5), ["masked_blocks[1]: expected start < end"]),
+    (lambda d: d["masked_blocks"][1].update(frame="F0009"), ["frame 'F0009' is not in frames"]),
+    (lambda d: d["masked_blocks"][1].update(end=16.0), ["masked_blocks[1]: 10.0–16.0 is outside F0002"]),
 ])
 def test_broken_frames_doc(fn, needles):
     assert_rejected(K.check_frames(mutated(frames_doc(), fn)), *needles)

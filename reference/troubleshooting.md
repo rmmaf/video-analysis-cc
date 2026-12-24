@@ -363,6 +363,23 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   They accumulate against the last kept frame, so a sequence of them ends up showing.
 - **What to do:** `--sensitivity high` (more frames, more cost).
 
+### An edit did not become a frame, and the batch has a `Masked:` line there
+
+- **Cause:** the text kept changing, usually because someone selected and unselected it with the mouse, so
+  its region left the comparison, as the ring around a speaker does. Its letters are still compared: a
+  selection gives nothing, and an edit that stays for 1 s gives a frame. What can be missed is in the "Known
+  limits" of [`parameters.md`](parameters.md): up to ~4 characters, an edit seen only under the selection, text
+  over a photo, a block with a webcam or a clock in it. The `Masked:` line says where and when.
+- **What to do:** `--sensitivity high`. If it is not enough, manual only: `--hot-mode off` on the prepare
+  command line, with `--ignore-region` for each webcam and clock (many more frames).
+
+### Many frames of a log, a console or live captions
+
+- **Cause:** a small text that never stops changing is masked, and each of its versions that stays for 1 s is
+  an edit: up to 8 frames in a row, then one every 4 s, 8 s… up to 5 min.
+- **What to do:** `--ignore-region x,y,w,h` on it. Manual only: `--no-block-compare` on the prepare command
+  line stops comparing every masked text, as before `dedup-1.3`; a real edit there is then missed.
+
 ### A color-only change does not show
 
 - **Cause:** the comparison is in grayscale: red ↔ green with the same brightness changes nothing. An icon

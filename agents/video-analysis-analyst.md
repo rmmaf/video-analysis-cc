@@ -27,7 +27,8 @@ You analyse a batch of frames against the speech of the segment and write a repo
 
 ## How to read batch_NNN.md
 - Header: batch, F{a}–F{b}, time range; `Speakers: S1 = …` (only who speaks in this batch; labels from the subtitles, sometimes generic; `S?` = unknown); `Reading:` sums up the notation. The `Contact sheet: …` line is the curator's: do not open it or count it.
-- Frame: `### F0041 · start–end · img hh:mm:ss[ · motion]`. The screen holds from start to end; `img` is the instant of the image; `motion` = screen scrolling or being typed into (a snapshot of a transition). On the next line, the path line: only the absolute path of the image.
+- Frame: `### F0041 · start–end · img hh:mm:ss[ · motion]`. The screen holds from start to end, except in a `Masked:` region (below); `img` is the instant of the image; `motion` = screen scrolling or being typed into (a snapshot of a transition). On the next line, the path line: only the absolute path of the image.
+- Masked region: `Masked: x 25–41% · y 53–62% · start–end · highlight only`, under the path line (or under the header, without one). A region of the image (x from the left edge, y from the top) that kept changing during that time, so it was left out of the comparison that makes the frames and compared apart. `highlight only` = the same text as in the image, on another background: someone was selecting it. `text changed` = there was also other text, and some of it may be in no image. The line is neither an image nor speech: nothing to open or to count.
 - Speech: `- C0061 start–end S1: text`; `- ↳ C0061` = a cue already printed above that continues in this frame; `≈` = approximate time; `(cont.)` = began before the batch; `- (no speech)`.
 - Revisit within the batch: header ending in `· = F0042 (same screen, above)` and **no** path line (nothing to open). Revisit from an earlier batch: header ending in `· = F0012` and a path line with the suffix ` (revisit of F0012)`; open the path without the suffix: it is an image of the batch, with the id of the header.
 - **Images to open = the path lines.** They must add up to the number of images in the call; if they do not, open all the path lines and warn in `warnings`.
@@ -36,6 +37,9 @@ You analyse a batch of frames against the speech of the segment and write a repo
 1. In the same response, read the curator's prompt and the timeline. Without a curator prompt (contingency): read the objective and the ledger (if it exists), use only its sections 4 and 5 and follow the default contract aimed at the objective (section 2 answers what the batch shows about the objective).
 2. Open ALL the images, in order, in blocks of 8 to 10 parallel Reads per response. Do not skip or reopen. An image that does not open goes into `frames_missing`, by the id of the header. Reference frames from the prompt are extra: open them, but they do not count in `frames_seen`.
 3. Each frame is a distinct screen (a change of the cursor alone has already been removed); the time range is how long it stayed. Per frame: what on the screen matters for the focus and how it relates to the speech of the time range.
+   - The same text on another background, between two images or in a `highlight only` region, is a selection, not a change of content. Say which line is highlighted: it is often what the speech means by "this one here".
+   - Different text is an edit: give the old value → the new one.
+   - In a `Masked:` region, never say that the screen stayed the same from start to end, and never make up what no image shows. With `text changed`, record in section 5 that there may be text that no image shows, if it affects the focus.
 4. Answer the questions, write the report, ending with its coverage line, and return the status.
 
 ## Second attempt

@@ -37,7 +37,7 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 
-SCENARIO_VERSION = 8
+SCENARIO_VERSION = 9
 W, H, FPS = 1280, 720, 30
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -111,6 +111,25 @@ def text_lines(img: Image.Image, xy, lines, size=18, fill=(30, 30, 30), gap=8, m
 
 def arr(img: Image.Image) -> np.ndarray:
     return np.asarray(img, dtype=np.uint8).copy()
+
+
+# A font of 3x5 px drawn here: the rows of each character, an octal digit each (4 = left px, 2 = middle, 1 = right).
+_GLYPHS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=(),._ ", (
+    "25755 65656 34443 65556 74647 74644 34553 55755 72227 11152 55655 44447 57755 "       # A to M
+    "65555 25552 65644 25563 65655 34216 72222 55557 55552 55775 55255 55222 71247 "       # N to Z
+    "75557 26227 61247 61216 55711 74616 34757 71222 75757 75716 "                         # 0 to 9
+    "07070 12221 42224 00024 00002 00007 00000").split()))
+
+
+def pixel_text(buf: np.ndarray, x: int, y: int, text: str, color, scale: int = 1) -> None:
+    """Write ``text`` (capitals) on ``buf``, gray or RGB, 4 x 5 px per character times ``scale``. The same px on
+    every system: ``font()`` gives whatever font it finds, and what is compared here is the shape of the letters."""
+    for i, ch in enumerate(text):
+        for r, bits in enumerate(_GLYPHS[ch]):
+            for c in range(3):
+                if int(bits) & (4 >> c):
+                    x0, y0 = x + (4 * i + c) * scale, y + r * scale
+                    buf[y0:y0 + scale, x0:x0 + scale] = color
 
 
 LOREM = ("sales by region and period with the monthly target and the actual up to yesterday including returns "
@@ -556,6 +575,51 @@ def sc_static_text():
     return dur, render, {"kind": "exact", "frames": 1, "events": [0.0], "tol": 1.0, "extra": 0}
 
 
+def sc_text_selection():
+    """A code editor in a call. The presenter selects and unselects the same four lines every 3 s, so the hot mask
+    hides them; they are edited at 30 s, and another file opens at 48 s. A webcam and a speaking ring change too."""
+    dur = 60.0
+    bg, fg, selected = (30, 30, 30), (212, 212, 212), (38, 79, 120)
+    query = ["SELECT REGION, SUM(TOTAL) AS TOTAL", "FROM SALES AS S", "JOIN TARGET T ON T.ID = S.ID",
+             "WHERE S.MONTH = 7", "AND S.YEAR = 2031", "GROUP BY REGION", "ORDER BY TOTAL"]
+    edited = query[:2] + ["JOIN BUDGET B ON B.ID = S.ID", "WHERE S.MONTH BETWEEN 7 AND 9"] + query[4:]
+    other = [f"DEF LOAD_{i:02d}(PATH, SHEET = {i * 7 % 10}, HEADER = {i * 3 % 10})" for i in range(30)]
+    x0, y0, pitch = 240, 264, 18
+
+    def page(lines: list[str], y: int, sel: bool) -> np.ndarray:
+        b = np.full((H, W, 3), bg, np.uint8)
+        rect(b, 0, 0, W, 36, (60, 60, 60))
+        pixel_text(b, 16, 13, "EDITOR", fg, 2)
+        for i in range(24):
+            pixel_text(b, 16, 56 + 27 * i, f"TABLE_{i:02d}", (150, 150, 150), 2)
+        if sel:
+            rect(b, x0 - 4, y + pitch - 4, x0 + 8 * 34, y + 5 * pitch - 4, selected)
+        for i, ln in enumerate(lines):
+            pixel_text(b, x0, y + i * pitch, ln, fg, 2)
+        rect(b, 1040, 200, 1264, 340, (52, 52, 60))
+        disk(b, 1152, 262, 40, (120, 90, 160))
+        pixel_text(b, 1130, 247, "AB", (255, 255, 255), 6)
+        return b
+
+    first, second = ([page(q, y0, sel) for sel in (False, True)] for q in (query, edited))
+    third = page(other, 60, False)
+    cam = Webcam(224, 126, seed=11)
+    ptr = pointer_sprite()
+
+    def render(i):
+        t = i / FPS
+        sel = 4.0 <= t < 48.0 and int((t - 4.0) // 3) % 2 == 0
+        b = (first[sel] if t < 30.0 else second[sel] if t < 48.0 else third).copy()
+        b[56:182, 1040:1264] = cam.frame(i)
+        if int(t // 4) % 2:
+            ring(b, (1040, 200, 1264, 340))
+        blit(b, ptr, 560, 330)
+        return b
+
+    block = [(x0 - 4) / W, (y0 + pitch - 4) / H, (8 * 34 + 4) / W, 4 * pitch / H]
+    return dur, render, {"kind": "events", "events": [0.0, 30.0, 48.0], "tol": 1.0, "extra": 0, "block": block}
+
+
 SCENARIOS = {
     "cursor_only": sc_cursor_only,
     "typing": sc_typing,
@@ -566,6 +630,7 @@ SCENARIOS = {
     "small_changes": sc_small_changes,
     "camera": sc_camera,
     "static_text": sc_static_text,
+    "text_selection": sc_text_selection,
 }
 
 

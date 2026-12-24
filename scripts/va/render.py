@@ -12,12 +12,15 @@ Contract kept by batch_NNN.md (the analyst opens exactly the image path lines):
 - a revisit whose image is already shown in the batch has no path line: its header ends with
   " · = Fxxxx (same screen, above)"; the same path never appears twice in one batch;
 - the contact sheet line is "Contact sheet: <path>", never a bare path;
+- a region of frames.json "masked_blocks" is one line "Masked: x a–b% · y c–d% · start–end · highlight only"
+  (or "text changed") under the frame, before the cues; only a batch with one has its notation in "Reading:";
 - n_images (batches.json, batch_NNN.json, summary.json) = number of image path lines.
 The labels (LABELS) are English whatever the language of the subtitles: the roles and
 tests/check_run.py match them literally. Output is deterministic.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -43,6 +46,10 @@ LABELS = {
     "prev": "Previous", "next": "Next", "none": "—",
     "reading": ("Reading: a frame holds from start to end; img = image instant; a cue is printed in full "
                 "the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch."),
+    "reading_masked": (" Masked = a region (x, y in % of the image) that kept changing and was compared apart: highlight "
+                       "only = the same text on another background; text changed = there was other text too, perhaps in "
+                       "no image."),
+    "masked": "Masked", "highlight": "highlight only", "content": "text changed",
     "motion": "motion", "same_above": "same screen, above",
     "no_speech": "(no speech)", "no_labels": "(subtitles without speaker labels)",
     "no_speech_batch": "(no speech in this batch)", "range": "range", "cont": "(cont.)",
@@ -64,6 +71,7 @@ class _Frame:
     same_as: str | None
     frac: float
     tokens: int
+    masked: list[str]  # the "Masked:" lines
 
 
 @dataclass
@@ -94,6 +102,22 @@ def _range_text(a: int, b: int) -> str:
     return f"{_hms(a)}–{_hms(b)}"
 
 
+def _masked_lines(frames: dict, t0: int, t1: int) -> dict[str, list[str]]:
+    """frame id -> its "Masked:" lines inside [t0, t1) ms (frames.json "masked_blocks", which an older frames
+    stage did not write)."""
+    out: dict[str, list[str]] = {}
+    for b in frames.get("masked_blocks") or []:
+        s, e = max(t0, s_to_ms(b["start"])), min(t1, s_to_ms(b["end"]))
+        if s >= e:
+            continue
+        x, y, w, h = b["bbox"]
+        pct = [f"{axis} {math.floor(100 * a + 1e-6)}–{min(100, math.ceil(100 * (a + d) - 1e-6))}%"
+               for axis, a, d in (("x", x, w), ("y", y, h))]
+        out.setdefault(b["frame"], []).append(" · ".join(
+            [f"{LABELS['masked']}: {pct[0]}", pct[1], _range_text(s, e), LABELS[b["observed"]]]))
+    return out
+
+
 def _load_frames(frames: dict, frames_dir: str, p: dict) -> tuple[list[_Frame], list[float], list[int]]:
     """-> (selected frames, effective range [s, s], selected indexes in frames.json)."""
     items = frames.get("frames") or []
@@ -112,6 +136,7 @@ def _load_frames(frames: dict, frames_dir: str, p: dict) -> tuple[list[_Frame], 
         if not selected:
             raise ValueError(f"range {p['range']} has no frames (video range {rng})")
         eff = [ms_to_s(max(t0, s_to_ms(rng[0]))), ms_to_s(min(t1, s_to_ms(rng[1])))]
+    masked = _masked_lines(frames, s_to_ms(eff[0]), s_to_ms(eff[1]))
     out: list[_Frame] = []
     for i in selected:
         f = items[i]
@@ -121,7 +146,8 @@ def _load_frames(frames: dict, frames_dir: str, p: dict) -> tuple[list[_Frame], 
             id=f["id"], path=f"{frames_dir}/{f['file']}", start=bounds[i][0], end=bounds[i][1],
             cap=s_to_ms(f.get("captured_at", f["start"])), kind=f.get("kind") or "",
             same_as=f.get("same_as"), frac=float(change.get("frac") or 0.0),
-            tokens=int(tokens) if isinstance(tokens, int) and not isinstance(tokens, bool) else default_tokens))
+            tokens=int(tokens) if isinstance(tokens, int) and not isinstance(tokens, bool) else default_tokens,
+            masked=masked.get(f["id"], [])))
     return out, eff, selected
 
 
@@ -212,7 +238,7 @@ def _render_batch(ctx: _Ctx, k: int, sheet: dict) -> tuple[str, dict, dict]:
         f"{L['speakers']}: {legend}",
         f"{L['sheet']}: {sheet['path']}",
         f"{L['prev']}: {prev_txt} · {L['next']}: {next_txt}",
-        L["reading"],
+        L["reading"] + (L["reading_masked"] if any(f.masked for f in ctx.F[i0:i1]) else ""),
     ]
     shown: dict[str, str] = {}
     printed: set[int] = set()
@@ -239,6 +265,7 @@ def _render_batch(ctx: _Ctx, k: int, sheet: dict) -> tuple[str, dict, dict]:
             lines.append(path_line)
             n_images += 1
             img_tokens += f.tokens
+        lines += f.masked
         new_cues = []
         if not ctx.frame_cues[i]:
             lines.append(f"- {L['no_speech']}")

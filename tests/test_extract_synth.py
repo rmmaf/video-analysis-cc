@@ -1,9 +1,9 @@
 """Frame engine on synthetic videos with ground truth (design-deterministic.md section 9).
 
 Every acceptance row of the section 9 table, the CRF 32 / -bf 2 / VFR variants, the
-frames.json contract, files and revisits, range, the re-encode safety net, static ignore
-regions, progress, errors, and determinism (two runs and lockstep vs sequential must be
-byte-identical). Videos are rendered once by tests/synth.py and cached in %TEMP%.
+frames.json contract, files and revisits, the masked blocks up to the batch, range, the re-encode
+safety net, static ignore regions, progress, errors, and determinism (two runs and lockstep vs
+sequential must be byte-identical). Videos are rendered once by tests/synth.py and cached in %TEMP%.
 """
 import hashlib
 import math
@@ -18,6 +18,7 @@ from va.contracts import check_frames
 from va.dedup import effective_frame_params, frame_params_for_output
 from va.extract import analysis_size, output_size, run_frames_stage
 from va.probe import ProbeError, probe_video
+from va.render import run_batches_stage
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
@@ -28,6 +29,7 @@ pytestmark = [
 VARIANTS = [(name, 28, 0, False) for name in synth.SCENARIOS] + [
     ("static_text", 32, 0, False),     # zero false changes on static content at CRF 32
     ("typing", 32, 0, False),
+    ("text_selection", 32, 0, False),  # nor is codec noise under a selection another text
     ("slides_cam", 28, 0, True),       # VFR variant: same times
     ("meeting_layouts", 28, 2, False), # -bf 2: exercises -skip_frame:v noref
 ]
@@ -111,6 +113,37 @@ def test_camera_heartbeat_and_warning(extracted):
     assert [f["kind"] for f in doc["frames"]][1:] == ["heartbeat"] * (len(doc["frames"]) - 1)
     assert any(w.startswith("camera-like segment") for w in doc["warnings"])
     assert doc["hot_segments"] and doc["hot_segments"][0]["frac"] >= 0.5
+
+
+# --- a text that is selected again and again -----------------------------------------------------
+
+@pytest.mark.parametrize("crf", [28, 32])
+def test_only_the_selected_text_is_a_masked_block(crf, extracted, tmp_path):
+    """The webcam and the speaking ring are masked too, and nobody needs to know: the records, and the lines of the
+    batch, are of the text alone."""
+    doc, truth, info, out = extracted("text_selection", crf)
+    assert [(b["frame"], b["observed"]) for b in doc["masked_blocks"]] == [("F0001", "highlight"), ("F0002", "highlight")]
+    x, y, w, h = truth["block"]
+    for b, (start, end) in zip(doc["masked_blocks"], ((4.0, 30.0), (30.0, 48.0))):
+        bx, by, bw, bh = b["bbox"]
+        assert abs(bx - x) < 0.02 and abs(bx + bw - x - w) < 0.02 and y - 0.04 < by and by + bh < y + h + 0.04
+        assert start <= b["start"] < start + 6 and end - 6 < b["end"] <= end
+    assert max(s["frac"] for s in doc["hot_segments"]) > 0.08                 # the webcam and the ring as well
+    batches = run_batches_stage(doc, None, {}, tmp_path / "batches", {
+        "title": "synth", "video_path": info.path, "vtt_path": None, "video_key": "synth-0000", "frames_dir": out,
+        "frames_json": out / "frames.json", "cues_json": None})
+    text = (tmp_path / "batches" / "batch_001.md").read_text(encoding="utf-8").splitlines()
+    lines = [i for i, line in enumerate(text) if line.startswith("Masked: ")]
+    assert [text[i - 2][:9] for i in lines] == ["### F0001", "### F0002"]      # header, path line, this line
+    assert all(text[i - 1].endswith(".jpg") and text[i].endswith(" · highlight only") for i in lines)
+    assert batches["summary"]["n_unique"] == 3
+
+
+def test_without_the_comparison_the_edit_under_the_mask_is_lost(rendered, tmp_path):
+    mp4, truth = rendered("text_selection")
+    doc = run_frames_stage(mp4, probe_video(mp4), {"block_compare": False}, tmp_path / "frames-off")
+    assert [round(f["start"]) for f in doc["frames"]] == [0, 48] and doc["masked_blocks"] == []
+    assert check_frames(doc) == []
 
 
 # --- frames.json, files, geometry ---------------------------------------------------------------

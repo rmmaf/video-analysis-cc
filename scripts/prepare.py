@@ -224,6 +224,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--motion-max-interval", type=float)
     d.add_argument("--cursor-size", type=float)
     d.add_argument("--hot-mode", choices=["windowed", "off"])
+    d.add_argument("--no-block-compare", action="store_true",
+                   help="a text that is masked because it is selected again and again is not compared either")
     d.add_argument("--no-revisit", action="store_true")
     d.add_argument("--max-edge", type=int)
     d.add_argument("--jpeg-q", type=int)
@@ -495,6 +497,8 @@ def stage_overrides(args, opts: dict) -> dict:
         fr["cursor_size"] = cs  # the frames module derives cursor_h_frac/cursor_w_frac (width = 2/3)
     if args.hot_mode:
         fr["hot_mode"] = args.hot_mode
+    if args.no_block_compare:
+        fr["block_compare"] = False
     if args.no_revisit:
         fr["revisit"] = False
     me = _num(args, "max_edge", 64, va.OUTPUT_DEFAULTS["max_edge_cap"], "--max-edge")

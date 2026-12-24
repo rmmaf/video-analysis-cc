@@ -8,9 +8,10 @@ cached in <workspace>/debug/calib/), with the params stored in frames.json, and 
 panel per item to <workspace>/debug/ (or --out):
 
     [current sample + hot/ignored mask] [reference = last kept frame] [diff: weak yellow, strong red]
-    [components: counted red, cursor-like blue, noise gray]
+    [components: counted red, cursor-like blue, noise gray; masked blocks (hot only because the same
+     change comes back) green, with what their own comparison saw: letters, highlight, other or same]
 
-plus a text explanation on stdout (classification, counts, cursor box, components). For a kept
+plus a text explanation on stdout (classification, counts, cursor box, components, masked blocks). For a kept
 frame the comparison shown is R at its captured sample (vs the previous kept frame); for an
 ignored sample it is R at that sample. --top-ignored N picks the largest diffs classified as
 cursor/same (likely false negatives); --smallest N the kept frames with the smallest change
@@ -103,6 +104,14 @@ def _panel(item: dict, an: Analyzer, out_path: Path, title: str) -> list[str]:
                              f"px={int(comps['px'][i])} strong={int(comps['strong'][i])}")
         if comps["n"] > 14:
             lines.append(f"  ... {comps['n'] - 14} more components")
+    for (x0, y0, x1, y1), v in ins["blocks"]:
+        dr4.rectangle([x0 * sc, y0 * sc, x1 * sc - 1, y1 * sc - 1], outline=(60, 200, 90))
+        where = ""
+        if v.bbox:
+            dr4.rectangle([v.bbox[0] * sc, v.bbox[1] * sc, v.bbox[2] * sc - 1, v.bbox[3] * sc - 1],
+                          outline=(60, 200, 90), width=2)
+            where = f" at x={v.bbox[0]}..{v.bbox[2]} y={v.bbox[1]}..{v.bbox[3]} px={v.px}"
+        lines.append(f"  masked block x={x0}..{x1} y={y0}..{y1}: {v.cls}{where}")
     try:
         font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 14)
     except OSError:

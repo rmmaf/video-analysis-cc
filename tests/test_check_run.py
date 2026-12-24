@@ -163,6 +163,27 @@ def test_parse_batch_reads_frames_images_and_cues(tmp_path):
     assert b2.cues["C0005"] == b1.cues["C0005"]  # "(cont.)" and "S1:" are removed from the text
 
 
+MASKED = "Masked: x 25–41% · y 53–62% · 00:00:12.0–00:00:18.5 · highlight only"
+
+
+def test_parse_batch_knows_the_masked_line():
+    """The line of a region that was masked is neither an image nor speech, and has one place in the frame."""
+    plain = batch_text(1)
+    image, above = "/F0002_000010.jpg\n", "(same screen, above)\n"
+    text = plain.replace(image, image + MASKED + "\n").replace(above, above + MASKED.replace("highlight only", "text changed") + "\n")
+    b, was = check_run.parse_batch(text), check_run.parse_batch(plain)
+    assert (b.masked, was.masked) == (2, 0) and b.problems == []
+    assert (b.frames, b.images, b.cues) == (was.frames, was.images, was.cues)
+    for wrong in (plain.replace(image, image + MASKED.replace("25–41%", "25.4%") + "\n"),
+                  plain.replace(image, image + MASKED.replace("highlight only", "edited") + "\n"),
+                  plain.replace(image, image + MASKED.replace(" · 00:00:12.0–00:00:18.5", "") + "\n"),
+                  plain.replace(image, image + "- ↳ C0002\n" + MASKED + "\n"),            # after the speech
+                  plain.replace("· motion\n", "· motion\n" + MASKED + "\n")):            # before the image
+        assert wrong != plain
+        [problem] = check_run.parse_batch(wrong).problems
+        assert problem.startswith("F0002: malformed or misplaced Masked line")
+
+
 def test_parse_batch_reads_the_labels_and_flags_format_deviations():
     for text in (batch_text(1), batch_text(2)):
         b = check_run.parse_batch(text)
