@@ -220,7 +220,7 @@ decisions are the same there too, and `masked_blocks` is empty: none of them has
 
 | scene | `dedup-1.2` | mask off | `dedup-1.3` |
 |---|---|---|---|
-| a text selected and unselected every 3 s; the same with one line, with a light theme, with letters that the selection inverts | 1 in each | 2 in each | 1 in each |
+| a text selected for 6 s, unselected for 6 s, over and over; the same with one line, with a light theme, with letters that the selection inverts | 1 in each | 2 in each | 1 in each |
 | six versions of a text, 6 s each, over and over | 1 | 6 | 6: 1, 7, 13, 19, 25, 31 |
 | selection, edit at 60 s | 2: 1, 139.5 | 4 | 2: 1, 61 |
 | the same, and another page at 90 s | 2: 1, 91 (the edit is lost) | 5 | 3: 1, 61, 91 |
@@ -239,7 +239,8 @@ a number, a line in or out, an indent, a whole block, with and without a selecti
 18 of the 19 edits missed at quality 60 are below the cursor tolerance of the ordinary comparison too.
 
 **One threshold at a time**, on a third of the text pairs and half of the others (defaults: 218 of 224 edits, no
-selection, ring or webcam pose taken for an edit). Every default sits on a plateau:
+selection, ring or webcam pose taken for an edit). For every parameter but `block_fit_min`, one of the two other
+values gives the same result as the default:
 
 | parameter | lower | higher |
 |---|---|---|
@@ -251,18 +252,21 @@ selection, ring or webcam pose taken for an edit). Every default sits on a plate
 | `block_stroke_density` 0.2 | 0.1: 1 of 96 webcam poses | 0.35: the same |
 | `block_flat_min` 0.5 | 0.3: the same | 0.7: 203 edits |
 
-**Through x264** (CRF 23, 32 and 36; and 45 to 117 kbit/s shared with a webcam that never stops), the edit at 60 s
-gives a frame at 61 s, and a selection, rings, tile borders or a quiet webcam alone give 1 image.
+**Through x264** (CRF 23, 32 and 36; and 43 to 117 kbit/s shared with a webcam that never stops), the edit at 60 s
+gives a frame at 61 s. A selection, rings, tile borders or a quiet webcam alone give 1 image; at 43 kbit/s, one of the
+selections gives 2, as in `dedup-1.2`.
 
 **What costs frames:**
-- A log that adds a line every 2 or 3 s, for 10 min, gives 11 to 22 frames more. The state machine takes 4.7 s
+- A log that adds a line every 2 or 3 s, for 10 min, gives 12 to 23 frames more. The state machine takes about 5 s
   instead of 1.1 s for those 10 min, the worst case found.
-- A clock in the middle of a selected text, or right next to it: none of 36 clocks that change every second, but 1 to
-  3 frames more in 15 of 36 that change every 2 s. The ticker criterion does not see these, and its duty for a clock
-  (0.04 to 0.51) overlaps that of a moving pointer (0.05 to 0.37), so no threshold tells them apart.
+- A clock in the middle of a selected text, or right next to it: none of 24 clocks that change every second, but 1 to
+  3 frames more in 15 of 24 that change every 2 s; away from the text, none of 24. The ticker criterion does not see
+  the slow ones, and its duty for a clock (0.04 to 0.51) overlaps that of a moving pointer (0.05 to 0.37), so no
+  threshold tells them apart.
 - The initials in an avatar count as text: another pair of them is an edit in 16 of 32 still pairs. A pair that comes
   back is known.
-- Typing inside such a text gives no more frames than the same typing with the mask off.
+- Typing in the middle of such a text: in 16 sequences, never more frames than with the mask off, and up to 3 more
+  than the same typing with no selection at all.
 
 **To check on a real recording** in which someone selects text:
 
