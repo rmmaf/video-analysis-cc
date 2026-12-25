@@ -363,15 +363,31 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   They accumulate against the last kept frame, so a sequence of them ends up showing.
 - **What to do:** `--sensitivity high` (more frames, more cost).
 
-### An edit did not become a frame, and the batch has a `Masked:` line there
+### An edit in a text that someone was selecting did not become a frame
 
 - **Cause:** the text kept changing, usually because someone selected and unselected it with the mouse, so
   its region left the comparison, as the ring around a speaker does. Its letters are still compared: a
   selection gives nothing, and an edit that stays for 1 s gives a frame. What can be missed is in the "Known
   limits" of [`parameters.md`](parameters.md): up to ~4 characters, an edit seen only under the selection, text
-  over a photo, a block with a webcam or a clock in it. The `Masked:` line says where and when.
-- **What to do:** `--sensitivity high`. If it is not enough, manual only: `--hot-mode off` on the prepare
-  command line, with `--ignore-region` for each webcam and clock (many more frames).
+  over a photo, a block with a video in it or with a webcam that the webcam timeline does not have, a
+  selection that changes every 1.5 s or faster, an edit under a clock or under a pointer that trembles, a text
+  with a blinking caret, a clock or such a pointer in it while a video or such a webcam elsewhere moves a lot,
+  an edit made and undone while something next to the text kept changing (a list that scrolls, a video).
+  The `Masked:` line of the batch says where and when; with `text changed`, the region showed text that neither
+  that image nor the next one shows. With a video or such a webcam in the block, a selection that fast, or a
+  caret, a clock or a trembling pointer in the text while a video or such a webcam elsewhere moves a lot, the
+  region is not compared at all and there is no line either. A text that went back to a version that an
+  earlier image shows has neither a frame nor a line until the mask goes away, up to 25 s after the last
+  selection.
+- **What to do:** a webcam next to the text: make sure the webcam timeline ran (the DeepFace environment of
+  the setup; `webcam_timeline` of the video in the JSON that `prepare.py` prints has `state` `made` or `cached`
+  and `spans` over 0), or give its region (`--ignore-region`, or
+  `--ignore-timeline` with the file of `scripts/webcam_mask.py --timeline`): a webcam of the timeline is taken
+  out first, and the text next to it is compared. When the region of the timeline is much smaller than the
+  picture (a camera in full screen: the region is around the person), write the whole picture in that file.
+  Then `--sensitivity high`. If it is not enough, manual
+  only: `--hot-mode off` on the prepare command line, with `--ignore-region` for each webcam and clock (many
+  more frames).
 
 ### Many frames of a log, a console or live captions
 
@@ -379,6 +395,15 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   an edit: up to 8 frames in a row, then one every 4 s, 8 s… up to 5 min.
 - **What to do:** `--ignore-region x,y,w,h` on it. Manual only: `--no-block-compare` on the prepare command
   line stops comparing every masked text, as before `dedup-1.3`; a real edit there is then missed.
+
+### Several images of one text that someone selects, in a small recording
+
+- **Cause:** in a recording that is itself about 640×360 and compressed, the compression noise around the
+  letters changes with the background under them, so a selection alone can count as an edit: an image of its
+  own, sometimes more than one, or a `Masked:` line with `text changed`. It is rare at 852×480 and was not
+  seen from 1280×720 up.
+- **What to do:** nothing when the images are few. Manual only: `--no-block-compare` on the prepare command
+  line; a real edit in a masked text is then missed.
 
 ### A color-only change does not show
 

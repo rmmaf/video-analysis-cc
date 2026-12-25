@@ -8,8 +8,9 @@ cached in <workspace>/debug/calib/), with the params stored in frames.json, and 
 panel per item to <workspace>/debug/ (or --out):
 
     [current sample + hot/ignored mask] [reference = last kept frame] [diff: weak yellow, strong red]
-    [components: counted red, cursor-like blue, noise gray; masked blocks (hot only because the same
-     change comes back) green, with what their own comparison saw: letters, highlight, other or same]
+    [components: counted red, cursor-like blue, noise gray; masked blocks (hot because the same change
+     comes back) green, with what their own comparison saw: letters, highlight, other or same; their
+     cells at a clock or at a pointer that trembles, which that comparison leaves out, gray]
 
 plus a text explanation on stdout (classification, counts, cursor box, components, masked blocks). For a kept
 frame the comparison shown is R at its captured sample (vs the previous kept frame); for an
@@ -27,7 +28,7 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 
 from va.common import read_json, setup_console, workspace_home  # noqa: E402
-from va.dedup import CHANGE, Analyzer, effective_frame_params  # noqa: E402
+from va.dedup import CHANGE, Analyzer, effective_frame_params, label8  # noqa: E402
 from va.extract import gray_stream_cache  # noqa: E402
 from va.probe import VideoInfo, probe_video  # noqa: E402
 
@@ -112,6 +113,18 @@ def _panel(item: dict, an: Analyzer, out_path: Path, title: str) -> list[str]:
                           outline=(60, 200, 90), width=2)
             where = f" at x={v.bbox[0]}..{v.bbox[2]} y={v.bbox[1]}..{v.bbox[3]} px={v.px}"
         lines.append(f"  masked block x={x0}..{x1} y={y0}..{y1}: {v.cls}{where}")
+    left = ins.get("left_out")
+    if left is not None:
+        g = cmp.cell
+        lab, n = label8(left)
+        for i in range(1, n + 1):
+            ys, xs = np.nonzero(lab == i)
+            for y, x in zip(ys.tolist(), xs.tolist()):
+                dr4.rectangle([x * g * sc, y * g * sc, (x + 1) * g * sc - 1, (y + 1) * g * sc - 1],
+                              outline=(120, 120, 120))
+            lines.append(f"  left out of its masked block (a clock or a pointer that trembles, and the cells around):"
+                         f" x={int(xs.min()) * g}..{(int(xs.max()) + 1) * g}"
+                         f" y={int(ys.min()) * g}..{(int(ys.max()) + 1) * g}")
     try:
         font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 14)
     except OSError:

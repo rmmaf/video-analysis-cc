@@ -28,7 +28,7 @@ __all__ = [
 ]
 
 FRAME_KINDS = ("first", "settled", "motion", "heartbeat", "final")
-MASKED_OBSERVED = ("highlight", "content")     # same text on another background | another text
+MASKED_OBSERVED = ("highlight", "content")     # same text on another background | text in no image so far, nor the next
 CUE_STYLES = ("whisperx", "teams", "plain", "mixed")
 
 
@@ -81,13 +81,16 @@ class HotSegment(TypedDict):
 
 
 class MaskedBlock(TypedDict):
-    """A region that the hot mask left out of the comparison and that did not always look as in the image of the
-    frame on the screen. Only text that comes and goes gets one: no webcam, speaking ring, icon or clock."""
-    frame: str             # the frame on the screen; a block that lasts longer has an entry in each one
-    start: float           # from the first to the last moment at which the region was different, inside the frame
+    """A region that the hot mask left out of the comparison, and what was noted in it while a frame was on the
+    screen: the text of the image on another background, or a text that neither an image kept so far nor the next
+    one shows. No webcam, speaking ring, icon or clock gets one, nor does a text that is back at a version that an
+    earlier image shows."""
+    frame: str             # the frame on the screen; a block that lasts longer can have an entry in each one
+    start: float           # from the first to the last moment noted, inside the frame
     end: float
     bbox: list[float]      # [x, y, w, h] fractions
-    observed: str          # MASKED_OBSERVED; "content" when there was another text at least for the settle time
+    observed: str          # MASKED_OBSERVED; "content" when, at least for the settle time, the region showed text
+                           # that neither a frame kept so far nor the image of the next frame shows
 
 
 class Density(TypedDict):

@@ -13,7 +13,8 @@ Contract kept by batch_NNN.md (the analyst opens exactly the image path lines):
   " · = Fxxxx (same screen, above)"; the same path never appears twice in one batch;
 - the contact sheet line is "Contact sheet: <path>", never a bare path;
 - a region of frames.json "masked_blocks" is one line "Masked: x a–b% · y c–d% · start–end · highlight only"
-  (or "text changed") under the frame, before the cues; only a batch with one has its notation in "Reading:";
+  (or "text changed": the region also showed text that neither this image nor the next one shows) under the
+  frame, before the cues; only a batch with one has its notation in "Reading:";
 - n_images (batches.json, batch_NNN.json, summary.json) = number of image path lines.
 The labels (LABELS) are English whatever the language of the subtitles: the roles and
 tests/check_run.py match them literally. Output is deterministic.
@@ -47,8 +48,8 @@ LABELS = {
     "reading": ("Reading: a frame holds from start to end; img = image instant; a cue is printed in full "
                 "the 1st time in the batch, then ↳ id; ≈ approximate time; (cont.) began before the batch."),
     "reading_masked": (" Masked = a region (x, y in % of the image) that kept changing and was compared apart: highlight "
-                       "only = the same text on another background; text changed = there was other text too, perhaps in "
-                       "no image."),
+                       "only = the same text on another background; text changed = there was other text too, in "
+                       "neither this image nor the next one."),
     "masked": "Masked", "highlight": "highlight only", "content": "text changed",
     "motion": "motion", "same_above": "same screen, above",
     "no_speech": "(no speech)", "no_labels": "(subtitles without speaker labels)",

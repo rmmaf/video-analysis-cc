@@ -3,9 +3,9 @@
 The values below are the ones calibrated on the real fixtures and on the synthetic videos (`ALGO_VERSION`
 `dedup-1.1`; `dedup-1.2` and `dedup-1.3` changed none of them), frozen in `scripts/va/__init__.py`
 (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`, `BATCH_DEFAULTS`). The exception is the masked text of `dedup-1.3` (the
-`block_*` ones), set on synthetic scenes only. The measurements and the reason for each adjustment to the
-design are in `tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted
-again.
+`block_*` ones), set on synthetic scenes and then checked on four public recordings, none of them a fixture of
+the tests. The measurements and the reason for each adjustment to the design are in
+`tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted again.
 
 ## Through the skill: the options of the call
 
@@ -40,11 +40,34 @@ measured.
 
 **Region over time.** A fixed region holds for the whole video: when the call starts with the camera alone
 and a screen share comes in later, it also hides the shared content that falls where the webcam was.
-`ignore_timeline` masks each region only during its span, on top of the automatic mask, which stays as it
-is (it also covers what blinks around a webcam: name labels, speaking rings). What it removes is the webcam
+`ignore_timeline` masks each region only during its span, on top of the automatic mask, which still sees
+the webcam and covers what blinks around it (name labels, speaking rings); what the timeline changes in that
+mask is in the next paragraph. What it removes is the webcam
 frames the automatic mask lets through: on a 28-min Teams call (screen share, then gallery), 204 frames
 became 182, two thirds of the frames whose change was inside a webcam went away (28 to 9), and no screen
 content was lost.
+
+The webcam of the timeline comes first (since `dedup-1.3`, with the comparison of masked text on, which is the
+default; item 6 of "How a frame becomes unique", below). The automatic mask still sees it, but reads the rest
+of the screen as if it were not there: whether a change is large or small, and whether a pointer or a caret
+counts as motion, no longer depends on how much the person on camera moves. A text that someone types or
+selects next to a webcam then behaves as it does on a screen without one: the mask may take it, and the
+comparison of masked text gives its edits their frames. One thing is still read on the whole screen, webcam
+included: the layout changes, at which the automatic mask starts over. A webcam of half of the screen or more
+whose picture changes at once and then holds still (a camera in full screen that switches views) counts as one
+each time. The webcam itself is no part of a masked text: while
+it is on the screen, the masked texts are those that the rest of the screen keeps in the mask by itself. A
+text right under the webcam is compared on its own, what only the webcam keeps masked around itself is not
+compared as a text, and no `Masked:` line and no frame of a masked block comes from the region of the webcam.
+With `--no-block-compare` the webcam is read with the rest of the screen, as before `dedup-1.3`.
+
+The region may be some px short of the picture (8 to 15 px on each side at 640×360, depending on where its
+side falls on the 8 px grid): what changes all the time right next to it counts as its edge. Beyond that, the
+part of a webcam picture that the region leaves out is screen like any other (a face in full screen, where the
+region comes from the proportions of the face and covers the person, not the room behind): see "Known
+limits". So is a webcam without the timeline (no DeepFace environment, `--webcam-timeline off`, or a face that
+the detector missed), and one that has just left the screen: for about 13 s after its span ends the automatic
+mask still holds its cells (up to about 21 s when the video ends or the layout changes soon after).
 
 **The timeline the skill makes** (`webcam_timeline`, default `auto`). When the DeepFace environment of
 the setup exists (step 8 of [`setup.md`](../setup.md)), `prepare.py` makes the timeline of each video
@@ -216,9 +239,21 @@ figures of MLX Whisper and of pyannote on MPS. The `NOTE` of subtitles transcrib
 6. **Masked text.** A text that someone selects and unselects again and again recurs like the ring around a
    speaker, so it leaves the comparison too, but its letters are still compared with the ones already saved,
    leaving out an even change of the background. Only the background changed: a selection, nothing is kept.
-   Other letters, still for the settling time: an edit, a frame of its own. Letters already seen: nothing. A
-   block with a webcam, a clock or a spinner in it is not compared. `frames.json` lists what was seen
-   (`masked_blocks`), and the batch has a `Masked:` line ([`contracts.md`](contracts.md), section 4).
+   Other letters, still for the settling time: an edit, a frame of its own. Letters already seen: nothing
+   (a kept image shows them when the block does not differ from it by letters; a highlight of low contrast
+   in one of the two, which item 3 takes for too faint, does not hide other letters there, nor does a pointer
+   that lies over the block as well).
+   Only text counts: a ring, of one line or of two, a border, an icon or a photo gives nothing. A text that
+   comes where the last kept frame has a photo is an edit. A photo that takes the place of a text is not: it
+   waits for the mask to go away, as before. A block in which something changes in 30% or more of the sample
+   pairs is not compared: a webcam, a video, or a selection that changes every 1.5 s or faster. A webcam that
+   the timeline has ("Region over time", above) is taken out first and is no part of a block. One with
+   a clock in the text, or with a pointer that trembles next to it, is: those cells and one cell around them
+   (`block_tick_margin`) are left out, and the rest is compared, unless something large keeps changing elsewhere
+   at the same time (Known limits, below). A clock alone leaves nothing to compare.
+   While a change on the rest of the screen is pending, the block makes no frame: the frame of that change
+   shows the block too. `frames.json` lists what was seen (`masked_blocks`), and the batch has a `Masked:`
+   line ([`contracts.md`](contracts.md), section 4).
 7. **Settling.** A change only becomes a frame after 1 s of stability, and the image is that of the last
    sample of that second: the most complete state, with the last character typed. A flicker of up to 2% of
    the pending change does not restart the wait. During continuous scrolling or typing, a "motion" frame
@@ -255,15 +290,66 @@ than 25% strong px (`min_strong_px`, `min_strong_ratio` 0.25), is noise; an 8 px
 from 4 changed px up (`cell_px`, `cell_active_px`).
 
 **Known limits.** The cursor tolerance hides a change of one digit or up to ~4 characters; such changes
-accumulate against the last kept frame and end up showing, and `high` reduces the effect. The grayscale
-difference does not see a color swap with the same brightness (red ↔ green); an icon that also changes
-shape is detected.
+accumulate against the last kept frame and end up showing, and `high` reduces the effect. When a screen
+comes back with such an edit already in it, that frame is a revisit, and the edit waits for the next image
+of that screen. A pointer that touches the changed characters can hide a somewhat longer edit while it
+stays there, in a masked text or not (8 characters of one line, in two words, in a drawn case): the pointer
+and the word it touches make one piece that passes for a cursor, where the word alone does not. The
+grayscale difference does not see a color swap with the same brightness (red ↔ green); an icon that also
+changes shape is detected.
 
-In a masked text (item 6 above), these edits are missed as well: one that only shows under the selection, in
-text of low contrast, until the selection goes away; one in text over a photo or a gradient, in an image or in
-a chart; and any edit in a block that also holds a webcam, a clock or a spinner. They show when the mask goes
-away, if the text is still there. The other way round, a text that never stops (a log, live captions) and
-initials that alternate in an avatar count as edits; the limit of frames per block, below, contains them.
+In a masked text (item 6 above), the cursor tolerance is the same, also against the images already kept (a
+text that differs by up to ~4 characters from what one of the last 16 shows there counts as shown), and
+these edits are missed as well: one
+that only shows under the selection, in text of low contrast, until the selection goes away; one in text over
+a photo or a gradient, in an image or in a chart; a narrow text that takes the place of a wide picture with
+hard edges (the text a third of its width or less); any edit in a block that also holds a video, a webcam
+that the timeline does not have, the part of a webcam picture that the region of the timeline leaves out by
+more than its edge while it moves most of the time (when it changes only now and then, the block is compared:
+see below), or a webcam of the timeline in the 13 s or so after it left the screen (up to about 21 s when the
+video ends or the layout changes soon after); any edit in a
+block whose selection changes every 1.5 s or faster and keeps doing so (its cells then change in 30% or more
+of the sample pairs, as those of a video do); and one under a clock or under a pointer that trembles, or
+within one cell of them. A pointer that trembles, a caret that blinks in the text or a clock in it also takes the
+whole block out of the comparison when it changes, in 30% or more of the sample pairs, while something large
+changes on the screen (strong changes in over 0.3% of the px or weak ones in over 5%: a video, the selection
+of several lines itself, a webcam elsewhere in which someone moves a lot and that the timeline does not have).
+An editor with a blinking caret in the selected text, next to such a webcam, is not compared: its edit waits
+for the mask to go away, as before `dedup-1.3`. With the webcam in the timeline, it is compared. All of these
+edits show when the mask goes away, or some time after the pointer stops, if the
+text is still there and no frame was kept meanwhile: such a frame has the edit in its image, or in none when
+it is a revisit of an earlier screen.
+A text that goes back to a version that an earlier image shows gets neither a frame nor a `Masked:` line, so
+the batch does not show that it went back until the mask goes away, up to 25 s after the last selection:
+the frame that comes then is a revisit when the whole screen is one that an earlier image shows.
+
+While something around the block keeps changing (a list that scrolls next to it, a video that is not masked
+yet), the block is treated as the rest of the screen: the frames are those of that change, at its pace, and a
+text that comes and goes between two of them is in no image and has no `Masked:` line, as it would outside the
+mask. And a text counts as shown only by the last 16 screens kept (`revisit_frames`): when a block shows more
+texts in turns than that (a tile with the names of 20 people), a text that comes back is new again and gets
+one more frame.
+
+The other way round, a text that never stops (a log, live captions) counts as edits; the limit of frames per
+block, below, contains it. A pause of 1 s in the typing gives the state in between a frame, as it does outside
+the mask. Initials in an avatar count as text the first time they are seen. A browser status bar or a tooltip
+is text: it can give a `Masked:` line, sometimes a frame. In a recording that is itself about 640×360 and
+compressed, the compression noise of a text can count as other letters: a selection alone, of any contrast,
+can then get an image of its own, sometimes more than one, or a `Masked:` line that says the text changed. It
+is rare at 852×480 and was not seen from 1280×720 up; `--no-block-compare` gives such a recording the frames of
+before. Under a highlight of low contrast, a pointer that lies over the same text at two places close to each
+other, or a difference of a few characters, can count as other letters too: one more image of that text. A
+clock that changes every second, inside a compared
+text, gives one frame more when several digits roll over together. A ring of three lines, two small rings 3 px
+apart (at 640×360) and a level meter of 6 bars or more can still count as letters. So can a speaking ring of two
+lines in some colours and sizes (lines dimmer than the avatar, an avatar under 6 px in radius at 640×360, a ring
+that the edge of its block cuts): it gives one frame and no `Masked:` line, and a screen that comes back with
+the ring in its other state is kept again. A picture on one colour (a portrait in front of a plain wall) that
+takes the place of a text gets a frame, as an edit would, and so does a box whose outline appears together
+with a level meter of 3 to 5 bars or a cross in its corner. The part of a webcam picture that the region of
+the timeline leaves out is compared like any masked place when it changes now and then: where it looks like
+text (a striped shirt, a poster with letters behind the person) it can get frames, up to the limit of frames
+per block.
 
 ## Hot regions, settling, revisit and camera
 
@@ -276,8 +362,9 @@ initials that alternate in an avatar count as edits; the limit of frames per blo
 | hot mask | ±30 s window | `off` turns it off; use it when a panel that updates by itself drops out of the comparison | `--hot-mode windowed\|off` |
 | turns the mask on | local activity ≥ 50% · total ≥ 85% · recurrence ≥ 8/min | what counts as "changes by itself"; in the recurrence, always-active cells (webcam) and thin outlines (the ring around whoever is speaking) do not count | — |
 | keeps it on | 30% · 60% · 4/min | hysteresis, reset at each layout change | — |
-| masked text | on; 8 frames in a row per block, then one every 4 → 300 s | a block that only the recurrence masks: a selection gives nothing, an edit gives a frame. The interval doubles with each frame, and the count starts over after 30 s without a new text | `--no-block-compare` turns it off |
+| masked text | on; 8 frames in a row per block, then one every 4 → 300 s | a block that the recurrence masks and in which nothing changes in 30% or more of the sample pairs (a webcam and a video do; so does a selection that changes every 1.5 s or faster; a webcam of the timeline is taken out first): a selection gives nothing, an edit gives a frame. The interval doubles with each frame, and the count starts over when the block has shown nothing new for 30 s (a text that still waits for its frame is new) | `--no-block-compare` turns it off |
 | stopwatch ("ticker") | turns on with ≥ 30% of the pairs, stays on with 15% | cursor-sized new content, different from 2 samples before (clock, stopwatch, spinner) | — |
+| ticker in a masked text | left out, with 1 cell around it (`block_tick_margin`) | a clock in the text, a pointer that trembles next to it: the rest of the block is still compared, while nothing large keeps changing elsewhere (Known limits) | — |
 | layout change | change ≥ 50% followed, within 2 s (4 pairs), by a pair with < 20% | cuts the mask window | — |
 | flicker during the wait | up to 2% of the pending change | does not restart the settling | — |
 | camera | every ≥ 30 s, if it changed ≥ 10% | the "heartbeat" | — |

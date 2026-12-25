@@ -179,6 +179,9 @@ def test_frames_more_than_9999_use_five_digits():
     (lambda d: d["masked_blocks"][1].update(start=12.5), ["masked_blocks[1]: expected start < end"]),
     (lambda d: d["masked_blocks"][1].update(frame="F0009"), ["frame 'F0009' is not in frames"]),
     (lambda d: d["masked_blocks"][1].update(end=16.0), ["masked_blocks[1]: 10.0–16.0 is outside F0002"]),
+    (lambda d: d["masked_blocks"][1].update(end=15.501), ["masked_blocks[1]: 10.0–15.501 is outside F0002"]),
+    (lambda d: d["masked_blocks"][0].update(start=10.0, end=10.5), ["masked_blocks[0]: 10.0–10.5 is outside F0001"]),
+    (lambda d: d["masked_blocks"][1].update(start=9.999), ["masked_blocks[1]: 9.999–12.5 is outside F0002"]),
 ])
 def test_broken_frames_doc(fn, needles):
     assert_rejected(K.check_frames(mutated(frames_doc(), fn)), *needles)

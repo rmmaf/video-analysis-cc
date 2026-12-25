@@ -128,15 +128,21 @@ DEDUP_DEFAULTS = {
     "hot_fill_ratio": 0.4,         # fill the bbox of compact hot components ...
     "hot_fill_max_area": 0.25,     # ... whose bbox is <= 25% of the frame
     "hot_segment_jaccard": 0.8,    # new hot segment when mask Jaccard drops below this
-    # masked blocks: what is hot only by the recurrence rule (a text selected and unselected, a speaking ring)
-    # stays masked, and its letters are still compared with the ones already saved there
+    # masked blocks: what the recurrence rule keeps hot (a text selected and unselected, a speaking ring), with no
+    # cell of high duty in it (a webcam), stays masked, and its letters are still compared with the ones already
+    # saved there. The cells of a ticker in it (a clock, a pointer that trembles) are left out, the rest is compared
     "block_compare": True,         # False: whatever changes in such a block waits for the mask to go away
+    "block_tick_margin": 1,        # cells left out around those of the ticker too (0: the digits next to a clock count)
     "block_fit_px": 11,            # row window of the fit that takes an even background change out of the comparison
     "block_fit_gain": 2.5,         # what the fit leaves (RMS) x this gain is held against t_lo ...
     "block_fit_min": 0.25,         # ... when it is at least this share of the window's variance
     "block_step": 10,              # a stroke = the gray level goes up and down along the row by at least this per px
     "block_strokes": 4,            # letters: two rows running with >= 4 ups and downs (a ring has 3), twice that for a highlight ...
     "block_stroke_density": 0.2,   # ... and one every 5 px at least (half of that for a highlight)
+    # the top of a ring of two lines has 7. So, for letters in a component that leaves the middle of its box alone (a
+    # ring, a border), in two rows running of a stretch of changed px: each image must also go up and down over px that
+    # changed, block_strokes times in the two rows together (a text in the place of another), or their difference must
+    # do it twice block_strokes times in each row (a text in an empty place)
     "block_flat_min": 0.5,         # text sits on one or two gray levels that fill >= 50% of the area (a webcam does not)
     "block_highlight_left": 0.25,  # highlight: the fit leaves at most 25% of the changed px
     "block_burst": 8,              # frames that a block may give in a row (no calm of hot_window_s in between); then
