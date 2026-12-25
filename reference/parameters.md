@@ -3,7 +3,7 @@
 The values below are the ones calibrated on the real fixtures and on the synthetic videos (`ALGO_VERSION`
 `dedup-1.1`; `dedup-1.2` and `dedup-1.3` changed none of them), frozen in `scripts/va/__init__.py`
 (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`, `BATCH_DEFAULTS`). The exception is the masked text of `dedup-1.3` (the
-`block_*` ones), set on synthetic scenes and then checked on four public recordings, none of them a fixture of
+`block_*` ones), set on synthetic scenes and then checked on 33 public recordings, none of them a fixture of
 the tests. The measurements and the reason for each adjustment to the design are in
 `tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted again.
 
@@ -243,14 +243,15 @@ figures of MLX Whisper and of pyannote on MPS. The `NOTE` of subtitles transcrib
    (a kept image shows them when the block does not differ from it by letters; a highlight of low contrast
    in one of the two, which item 3 takes for too faint, does not hide other letters there, nor does a pointer
    that lies over the block as well).
-   Only text counts: a ring, of one line or of two, a border, an icon or a photo gives nothing. A text that
-   comes where the last kept frame has a photo is an edit. A photo that takes the place of a text is not: it
-   waits for the mask to go away, as before. A block in which something changes in 30% or more of the sample
-   pairs is not compared: a webcam, a video, or a selection that changes every 1.5 s or faster. A webcam that
-   the timeline has ("Region over time", above) is taken out first and is no part of a block. One with
-   a clock in the text, or with a pointer that trembles next to it, is: those cells and one cell around them
-   (`block_tick_margin`) are left out, and the rest is compared, unless something large keeps changing elsewhere
-   at the same time (Known limits, below). A clock alone leaves nothing to compare.
+   Only text counts: a ring, of one line or of two, a border, an icon or a photo gives nothing (what the test
+   still takes for text is under "Known limits"). A text that comes where the last kept frame has a photo is an
+   edit. A photo that takes the place of a text is not: it waits for the mask to go away, as before. A block in
+   which something changes in 30% or more of the sample pairs is not compared: a webcam, a video, or a selection
+   that changes every 1.5 s or faster. A webcam that the timeline has ("Region over time", above) is taken out
+   first and is no part of a block. A block with a clock in the text, or with a pointer that trembles next to
+   it, is compared without those cells and one cell around them (`block_tick_margin`), unless something large
+   keeps changing elsewhere at the same time (Known limits, below). A clock alone that the ticker rule sees
+   leaves nothing to compare (one that it does not see is under Known limits).
    While a change on the rest of the screen is pending, the block makes no frame: the frame of that change
    shows the block too. `frames.json` lists what was seen (`masked_blocks`), and the batch has a `Masked:`
    line ([`contracts.md`](contracts.md), section 4).
@@ -330,17 +331,37 @@ mask. And a text counts as shown only by the last 16 screens kept (`revisit_fram
 texts in turns than that (a tile with the names of 20 people), a text that comes back is new again and gets
 one more frame.
 
+With a webcam of the timeline on the screen, the pairs are read without it, so a part of the screen that someone
+operates quickly (a phone emulator beside the window of the call, in one recording) can get hot by recurrence,
+where the webcam used to make those pairs large. It is then compared as a block, but only while none of its
+cells has a high duty: a state of it that stands for less than the settling time, or that comes while it is not
+compared, has no frame, where the engine without the comparison kept motion frames of it. More of a video that
+plays beside the webcam is in the mask too (a video inside a slide, in another recording), and a video is not
+compared: a card that it showed for 4.5 s had no frame. And a state of 1.5 to 2.5 s next to a block (a menu, a
+status message) can miss its frame when a block made a frame shortly before, or when the screen without the
+masked part had just looked like the last kept frame again: the pending change is then smaller, and less flicker
+is enough to restart the settling (`settle_noise_rel`). So can a text of a compared block that stands for less
+than the settling time (a link address in a status bar, twice in two samples), which the engine without the
+comparison can catch in a motion frame; that address also counted as shown, being a few characters from the one
+of an earlier image.
+
 The other way round, a text that never stops (a log, live captions) counts as edits; the limit of frames per
 block, below, contains it. A pause of 1 s in the typing gives the state in between a frame, as it does outside
 the mask. Initials in an avatar count as text the first time they are seen. A browser status bar or a tooltip
-is text: it can give a `Masked:` line, sometimes a frame. In a recording that is itself about 640×360 and
-compressed, the compression noise of a text can count as other letters: a selection alone, of any contrast,
-can then get an image of its own, sometimes more than one, or a `Masked:` line that says the text changed. It
-is rare at 852×480 and was not seen from 1280×720 up; `--no-block-compare` gives such a recording the frames of
-before. Under a highlight of low contrast, a pointer that lies over the same text at two places close to each
-other, or a difference of a few characters, can count as other letters too: one more image of that text. A
-clock that changes every second, inside a compared
-text, gives one frame more when several digits roll over together. A ring of three lines, two small rings 3 px
+is text: it can give a `Masked:` line, sometimes a frame. A clock or a timer whose tick changes a piece wider
+than a pointer is not what the ticker rule looks for and is compared as a text: in one recording a timer with
+digits about 5 px tall at 640×360 and a small icon that changes with them (one piece 24 to 30 px wide) got 3
+frames and a `highlight only` line. Icons or small pictures of a page whose look changes evenly under the
+pointer (rating stars that fill, a picture that fades), and a control bar that fades in and out, can get a
+`highlight only` line, and a row of icons whose shapes change can get a frame. A `highlight only` line can also
+stand for a pointer or a hover effect over the text, mostly for 1 s or less (2.5 s in one case). In a recording
+that is itself about 640×360 and compressed, the compression noise of a text can count as other letters: a
+selection alone, of any contrast, can then get an image of its own, sometimes more than one, or a `Masked:` line
+that says the text changed. It is rare at 852×480 and was not seen from 1280×720 up; `--no-block-compare` gives
+such a recording the frames of before. Under a highlight of low contrast, a pointer that lies over the same text
+at two places close to each other, or a difference of a few characters, can count as other letters too: one more
+image of that text. A clock that changes every second, inside a compared text, gives one frame more when several
+digits roll over together. A ring of three lines, two small rings 3 px
 apart (at 640×360) and a level meter of 6 bars or more can still count as letters. So can a speaking ring of two
 lines in some colours and sizes (lines dimmer than the avatar, an avatar under 6 px in radius at 640×360, a ring
 that the edge of its block cuts): it gives one frame and no `Masked:` line, and a screen that comes back with

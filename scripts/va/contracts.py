@@ -83,8 +83,8 @@ class HotSegment(TypedDict):
 class MaskedBlock(TypedDict):
     """A region that the hot mask left out of the comparison, and what was noted in it while a frame was on the
     screen: the text of the image on another background, or a text that neither an image kept so far nor the next
-    one shows. No webcam, speaking ring, icon or clock gets one, nor does a text that is back at a version that an
-    earlier image shows."""
+    one shows. No webcam or speaking ring gets one, nor, as a rule, an icon or a clock (reference/parameters.md,
+    "Known limits"), nor does a text that is back at a version that an earlier image shows."""
     frame: str             # the frame on the screen; a block that lasts longer can have an entry in each one
     start: float           # from the first to the last moment noted, inside the frame
     end: float

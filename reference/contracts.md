@@ -417,8 +417,11 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   noted: that change gets a frame of its own, which shows the region too, or goes back, and the line then runs
   on across it. A text that is back at a version that an earlier image shows is not noted either (the name
   under a tile, an edit undone): it gives no line, and a line can run on across it. A line never reaches beyond
-  its frame: it stops where the next frame starts. There is no line for a webcam, a speaking ring (of one or
-  two lines), an icon, a clock or a photo that takes the place of a text. It is not an image line and does not
+  its frame: it stops where the next frame starts. There is no line for a webcam, a speaking ring (of one or two
+  lines) or a photo that takes the place of a text, and as a rule none for an icon or a clock (a timer whose
+  tick changes more than a pointer-sized piece, and icons or pictures that change evenly under the pointer, can
+  get a `highlight only` line: [`parameters.md`](parameters.md), "Known limits"). It is not an image line and
+  does not
   count in `batch_images`; the `Reading:` line explains it only in a batch that has one. It comes from
   `masked_blocks`, the last key of `frames.json`: `[{frame, start, end, bbox, observed}]`, in seconds of the
   video, `bbox` `[x, y, w, h]` as fractions of the frame, `observed` `highlight` or `content`. A `frames.json`

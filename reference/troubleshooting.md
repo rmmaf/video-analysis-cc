@@ -405,6 +405,16 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **What to do:** nothing when the images are few. Manual only: `--no-block-compare` on the prepare command
   line; a real edit in a masked text is then missed.
 
+### A `Masked:` line over a small clock, or over icons or pictures
+
+- **Cause:** a clock or a timer whose tick changes a piece wider than a pointer (very small digits, about 5 px
+  tall at 640×360, with an icon beside them that changes too) is not what the ticker rule looks for, so it is
+  compared as a text: a `highlight only` line, sometimes a frame in which only its digits differ. Icons or small
+  pictures whose look changes evenly under the pointer (rating stars that fill, a picture that fades), and a
+  control bar that fades in and out, can get a `highlight only` line too.
+- **What to do:** nothing: no content is missed. When a clock keeps giving frames, `--ignore-region x,y,w,h`
+  on it.
+
 ### A color-only change does not show
 
 - **Cause:** the comparison is in grayscale: red ↔ green with the same brightness changes nothing. An icon

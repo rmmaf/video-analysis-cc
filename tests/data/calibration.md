@@ -4,7 +4,7 @@ Measured on this machine (8 CPUs, Windows 11, Python 3.14.5, numpy 2.4.6, Pillow
 2026-10-06. Other agents were running at the same time, so wall times vary by up to ~2x between runs;
 the ranges below are the observed spread. Frozen result: `ALGO_VERSION = "dedup-1.1"`, defaults in
 `scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`); the masked text of `dedup-1.3` is in section 10:
-set on drawn scenes, then measured on four public recordings. Tools: `scripts/calibrate.py` (sweeps
+set on drawn scenes, then measured on 33 public recordings. Tools: `scripts/calibrate.py` (sweeps
 on a cached gray stream), `scripts/explain.py` (why a frame was kept / a sample ignored).
 
 ## 1. Decoding strategy (spec 0 and 3.1)
@@ -212,7 +212,9 @@ pipe with `PeekNamedPipe` on Windows.
 The `block_*` thresholds come from drawn screens: still pairs, sequences in numpy, and sequences through x264. Four
 public recordings were measured afterwards (the second half of this section), without the webcam timeline and
 with it. They changed five rules and no threshold: three are in "What the recordings changed", and two came with
-the timeline (the webcam first, and a text under a faint highlight).
+the timeline (the webcam first, and a text under a faint highlight). Twenty-nine more recordings of other kinds
+of call were then measured with the engine as it is, and changed nothing in it: their numbers, and what they
+show that the four do not, close the section.
 
 **Nothing else moved.** With `block_compare` false, the decisions, the rows of `samples.csv` and the hot segments
 are those of `dedup-1.2` on 60 random sequences and on the 13 earlier videos of section 2. With the default on, the
@@ -328,13 +330,14 @@ gives the same line.
   only the pointer, the caret or a hover effect in 5; the text in 3, all three `text changed`; the whole view, which
   scrolled, in 1. The label fits in 18, partly in 5 (a hover effect under `highlight only`, a tooltip that moved
   under `text changed`), and not in 1 (the scroll).
-- **Text in no image.** A masked block showed letters that no image shows, for longer than the settling time, in
-  45 stretches (A 4, B 4, C 36, D 1; 117 s; two of them in a block that is not compared). The readers judged the
-  44 of A, B and C (113 s); the one of D, 4 s where its webcam is, was not judged. In 30 of the 44 (72 s; 26 of
-  them 3 s or shorter) they found text that is in no frame: 23 shown too briefly (a status bubble of the browser,
-  a page between two others), 4 while the page scrolled, 1 during typing, 1 while the whole view changed, and 1
-  with the pointer moving over it. In 9 the text is in a kept frame, 4 are states in between and 1 is the webcam
-  of the first seconds.
+- **Text in no image.** By the engine's own comparison, a masked block showed letters that no image shows, for longer
+  than the settling time, in 45 stretches (A 4, B 4, C 36, D 1; 117 s; two of them in a block that is not compared).
+  The readers judged the 44 of A, B and C (113 s); the one of D, 4 s where its webcam is, was not judged. In 30 of the
+  44 (72 s; 26 of them 3 s or shorter) they found text that is in none of the kept frames of the sheet (these had no
+  second look at the whole recording): 23 shown too briefly (a status bubble of the browser, a page between two
+  others), 4 while the page scrolled, 1 during typing, 1 while the whole view changed, and 1 with the pointer moving
+  over it. In 9 the text is in a kept frame of the sheet, 4 are states in between and 1 is the webcam of the first
+  seconds.
 - **The pointer.** The ticker criterion, which a pointer that trembles sets off, kept no text out of the
   comparison: it was on in one place, for 8 s, over the sound-level dots of a tile label (A). A pointer was moving
   over the text in 8 of the 30 stretches above, and the readers named it as the likely cause in 1 (2 s, in C).
@@ -519,15 +522,16 @@ the same one.
   15; only the pointer or a hover effect in 2; the text in 4, all `text changed`; a popup that faded in and a
   toolbar that came over a title in 2; the whole view, which scrolled, in 1. The label fits in 17, partly in 6, and
   not in 1 (the scroll).
-- **Text in no image.** A masked block showed letters that no image shows, for longer than the settling time, in
-  50 stretches (A 5, B 4, C 41; 125 s), all in places that were being compared. In 34 of them (82.5 s; 29 of them
-  3 s or shorter, the longest 8.5 s) the readers found text that is in no frame: 29 shown too briefly (a status
-  bubble, a suggestion list, a page between two others), 4 while the page scrolled and 1 during typing. In 11 the
-  text is in a kept frame, 4 are states in between and 1 is no text. What the engine was doing in those 34: in 27 a
-  change of the screen around the block was pending for as long as the text had settled (the third rule of "What
-  the recordings changed"), and in 7 it never had the same new letters for the settling time (they went on
-  changing, or it took them for new only later in the stretch). In none was a frame due, and in none did a block
-  have to wait for its turn.
+- **Text in no image.** By the engine's own comparison, a masked block showed letters that no image shows, for longer
+  than the settling time, in 50 stretches (A 5, B 4, C 41; 125 s), all in places that were being compared. In 34 of
+  them (82.5 s; 29 of them 3 s or shorter, the longest 8.5 s) the readers found text that is in none of the kept
+  frames of the sheet (these had no second look at the whole recording): 29 shown too briefly (a status bubble, a
+  suggestion list, a page between two others), 4 while the page scrolled and 1 during typing. In 11 the text is in a
+  kept frame of the sheet, 4 are states in between and 1 is no text. What the engine was doing in those 34: in 27 a
+  change of the screen around the block was pending for as long as the text had settled (the third rule of "What the
+  recordings changed"), and in 7 it never had the same new letters for the settling time (they went on changing, or it
+  took them for new only later in the stretch). In none was a frame due, and in none did a block have to wait for its
+  turn.
 - **The pointer.** The ticker criterion kept no text out of the comparison: it was on in one place, for 8 s, on a
   participant tile (A). A pointer was moving near the text in 6 of the 34 stretches and stood there in 2, and the
   readers named it as the cause in none.
@@ -651,6 +655,243 @@ leaves the screen a block next to it is not compared (up to about 21 s when the 
 soon after; an edit made then has its frame when the block is compared again, and none when the page changes
 first).
 
+**Twenty-nine more recordings** (2026-12-25; the engine and the timeline as above, and nothing was changed for them).
+The four recordings above are workshops with code or a query editor on the screen. To see the comparison on other
+kinds of call, the pages of 111 files on Wikimedia Commons were read and 43 of them were chosen (community and staff
+calls, webinars, tech talks and some tutorials); the license was read on the page of each file before its download. 6
+were left out as tutorials, training sessions or a conference talk, and 6 were not needed. Of the 31 that were
+downloaded, 2 were left out on a sample of their pictures, without being measured, for having no shared screen (studio
+cameras; a conversation filmed in a room). The other 29 were measured as the four were, and every one of them is in
+the table: 28 with slides or a shared screen, and a gallery of webcams in which a browser page is shared for 27 s only
+(M29), kept as a hard case for the timeline. `prepare.py` made the timeline as it does by default: a full scan on 24
+recordings, and none on the 5 in which its probe found no face in the same place in two samples (no face at all in 3
+of them).
+
+| recording | kind of screen | min | spans of the webcam timeline (min on the screen) | frames, comparison off → on | made by a block | `Masked:` lines | frames of one run only, on / off |
+|---|---|---|---|---|---|---|---|
+| M01 | slides presented in a video call, with a column of participant tiles on the right | 37.2 | 72 (37.2) | 74 → 72 (66 → 64) | 1 | 0 | 4 / 6 |
+| M02 | slides presented in a call; at times a speaker's camera in full screen | 26.9 | 33 (2.7) | 63 → 62 (52 → 51) | 0 | 0 | 0 / 1 |
+| M03 | a call with cameras off: the speaker's still picture most of the time, and a shared browser (a chat web app and other web pages) for 13 min | 41.9 | none | 165 → 165 (161 → 161) | 0 | 0 | 0 / 0 |
+| M04 | slides with a small webcam tile in the corner | 32.9 | 3 (32.9) | 28 → 28 (25 → 25) | 0 | 0 | 0 / 0 |
+| M05 | shared wiki pages in a browser, and the speakers' cameras in full screen in between | 48.5 | 120 (23.7) | 203 → 187 (164 → 145) | 0 | 1 | 39 / 55 |
+| M06 | slides of a webinar (tables, a sample spreadsheet), no camera | 22.3 | none | 46 → 46 (46 → 46) | 0 | 0 | 0 / 0 |
+| M07 | slides of a webinar inside a presentation window, no camera | 11.4 | none | 14 → 14 (14 → 14) | 0 | 0 | 0 / 0 |
+| M08 | slides, then a shared desktop: terminal, code editor, pages of a code hosting site | 56.4 | none | 592 → 601 (571 → 580) | 9 | 6 | 9 / 0 |
+| M09 | webinar in a video call: a shared browser with many tabs (wiki pages, an upload form being filled in, tables) | 45.8 | none | 306 → 315 (277 → 287) | 10 | 3 | 10 / 1 |
+| M10 | workshop in a video call: a shared web form builder with a column of webcam tiles beside it, and the gallery of webcams in between | 53.2 | 142 (48.9) | 298 → 300 (282 → 283) | 4 | 4 | 6 / 4 |
+| M11 | live-streamed training on a patterned background: two webcams side by side, then slides and a shared wiki editor with a webcam beside them | 53.3 | 21 (53.3) | 214 → 214 (188 → 188) | 0 | 0 | 3 / 3 |
+| M12 | workshop in a video call: a shared desktop with a photo editing application (grids of pictures, panels, dialogs), and the speakers' cameras in full screen in between | 16.6 | 33 (7.3) | 130 → 127 (115 → 112) | 0 | 0 | 5 / 8 |
+| M13 | team showcase in a web conference: a shared desktop (spreadsheet, documents, web app, wiki, slides) beside the conference panel with the attendee list, a running timer and a webcam tile | 31.5 | 4 (31.2) | 292 → 294 (271 → 274) | 3 | 1 | 4 / 2 |
+| M14 | slides presented in a call with one webcam tile beside them | 41.6 | 22 (39.7) | 43 → 46 (32 → 35) | 0 | 0 | 10 / 7 |
+| M15 | kick-off call: slides and a shared document (text selected with the mouse at times), with a small participant tile beside them | 59.7 | 2 (2.1) | 90 → 90 (61 → 61) | 0 | 0 | 0 / 0 |
+| M16 | webinar recorded with the whole window of the video call: slides, a grid of webcam tiles on the right, the call's toolbar with its clock at the bottom, the chat panel at the end | 30.1 | 127 (30.1) | 145 → 145 (133 → 133) | 0 | 0 | 0 / 0 |
+| M17 | workshop in a video call: slides with a column of webcam tiles on the right | 40.6 | 52 (40.5) | 56 → 56 (54 → 54) | 0 | 0 | 0 / 0 |
+| M18 | community call of an organisation's staff: a shared browser with web pages, a document and a code notebook, a spreadsheet, and slides; a name tile when the camera is off | 57.2 | 50 (15.8) | 196 → 187 (171 → 165) | 1 | 3 | 2 / 11 |
+| M19 | webinar of a public agency: slides with the speaker's webcam inset, and speakers in full screen in between | 64.8 | 122 (49.8) | 179 → 176 (139 → 133) | 1 | 0 | 7 / 10 |
+| M20 | webinar: a shared browser with a course dashboard, wiki pages, a page history and the visual editor with a form being filled in | 52.3 | 1 (0.5) | 309 → 316 (278 → 286) | 8 | 1 | 7 / 0 |
+| M21 | staff showcase in a video call: shared desktops (browser, code editor, terminal, a phone screen), a filmstrip of participant tiles at the bottom | 45.8 | 42 (4.1) | 472 → 480 (439 → 450) | 8 | 9 | 8 / 0 |
+| M22 | tech talk in a video call: slides in a browser, dashboards of a log search tool | 34.6 | 14 (1.6) | 115 → 117 (109 → 111) | 2 | 0 | 2 / 0 |
+| M23 | tech talk in a video call: a shared browser with a task tracker and its boards, a filmstrip of participant tiles at the bottom, and the speakers' cameras in full screen in between | 45.4 | 112 (45.4) | 297 → 293 (258 → 262) | 11 | 3 | 39 / 43 |
+| M24 | staff showcase in a video call: shared desktops with a rich-text editor being typed in live, a wiki editor, a code editor and a terminal with query results | 31.9 | 34 (7.6) | 239 → 245 (216 → 222) | 7 | 7 | 7 / 1 |
+| M25 | tech talk in a video call: slides with code and diagrams | 42.9 | 29 (4.2) | 123 → 123 (93 → 91) | 0 | 0 | 3 / 3 |
+| M26 | staff showcase in a video call: shared browsers (wiki pages, an editor, a quiz page), a desktop with a code editor and a phone emulator, a phone screen; the call's status bar under the picture | 29.8 | 44 (14.3) | 234 → 228 (213 → 207) | 3 | 1 | 9 / 15 |
+| M27 | tech talk in a video call: slides in a browser, then a task board, with a filmstrip of participant tiles at the bottom | 47.6 | 94 (16.2) | 168 → 167 (144 → 143) | 0 | 4 | 4 / 5 |
+| M28 | tech talk in a video call: slides with large print, diagrams and a web table; the speaker filmed in a room at the end | 36.4 | 10 (4.3) | 128 → 114 (116 → 103) | 0 | 0 | 4 / 18 |
+| M29 | gallery of webcams, with a shared browser page for 27 s (kept as a hard case for the webcam timeline) | 34.0 | 96 (34.0) | 48 → 39 (38 → 31) | 0 | 0 | 4 / 13 |
+
+The spans are those of the webcam timeline, with the minutes for which one of its regions is on the screen. The frames
+are as in the table of the four: in brackets those with an image of their own, and frames of the two runs at most 1 s
+apart count as the same frame. In all, 1172.6 min (19.5 h): 5267 → 5247 frames (4726 → 4717 with an image of their
+own), 68 of them made by a block (in 13 recordings), and 43 `Masked:` lines (in 12; 32 `highlight only`, 11 `text
+changed`). On each of the 29 the replay gives the frames of `calibrate.py`; the whole `prepare.py`, which makes the
+timeline itself, gives the frames, the images and the entries of the replay; `contracts.check_frames` has nothing to
+say; and `tests/check_run.py` passes what `prepare.py` writes (908 checks in all, no warning). With the comparison
+off, no frame is made by a block and `masked_blocks` is empty. No entry of `masked_blocks` touches a region of the
+timeline while its span lasts.
+
+What the table shows:
+
+- **Seven recordings are the same in both runs** (239 min): the same frames and images, no frame made by a block and
+  no line. They are slides with no camera (M06, M07), slides beside webcam tiles that stay for the whole call (M04,
+  M16, M17), a call with the cameras off (M03), and slides and a shared document in which text is selected now and
+  then (M15: the mask was empty for 98% of the time, and no block was compared).
+- **Where a camera is on the screen, the comparison mostly keeps fewer frames of it.** With the comparison on, a pair
+  is read without the webcam of the timeline. M05 has 16 frames fewer, M28 14, M18 and M29 9, M26 6, M23 4, M12 and
+  M19 3, M02 and M27 1; M14 has 3 more. (M01 has 2 fewer as well, but not of a camera: they are of a video that plays
+  inside a slide.) Of the 392 frames that only one of the two runs has, the readers put 285 down to a camera picture
+  or a participant tile (109 with the comparison, 176 without; 283 for the second reader).
+- **A shared desktop or browser gets a few frames more, made by a block:** M08 has 9 more (9 made by a block), M09 9
+  (10), M21 8 (8), M20 7 (8), M24 6 (7), M10 2 (4), M13 2 (3) and M22 2 (2). M23 has 11 frames made by a block and 4
+  frames fewer in all, M26 3 and 6 fewer, and M01, M18 and M19 have 1 each.
+
+Two readers judged 774 items on contact sheets, each on their own: every frame and every image that only one of the
+two runs has (425), every `Masked:` line (43), every stretch of letters under the mask that, by the engine's own
+comparison, no image shows (152), and places of the mask that were not compared (154: for each recording the longest
+of each cause, up to 20). A third reader settled the 52 on which the two differed in the main answer. On 32 more they
+agreed on it and differed in a detail that is counted below (what made a frame in 11, why a text is in no image or
+what the pointer did in 16, whether a label fits in 5): there the answer of the first reader is counted, and the count
+with the answers of the second is given where it differs. The sheet of a frame had the frame, the kept frame before
+it, what the other run shows at that time, the kept frame with the most alike letters at the same place and the one
+most alike as a whole; "a text that no other frame shows" was at first judged against those. A second look, by two
+more readers who agreed on every item, then took the 34 frames made by a block and the 4 images that had got that
+answer, each with the two kept frames before and after it, the kept frame of the whole recording with the most alike
+letters at the same place (when it is not one of those) and up to five in which the same letter shapes are found
+anywhere on the screen (a search at the size of the analysis: it does not find the same text at another size or broken
+into other lines). It moved 8 of the 34 frames and 1 of the 4 images; 2 more frames were moved afterwards on the whole
+pictures, where a page had cut off the link or the heading that has the text. The numbers below are after that. The
+four recordings above had no second look, as their pictures were no longer at hand: there the answer is against the
+panels of a sheet (5 of the 29 frames and 5 of the 14 images, with the timeline), and the readers' notes say of 2 of
+those 10, a frame made by a block and an image, both of B, that the finished text is in a frame of a neighbouring
+sheet.
+
+- **Frames that only the comparison gives** (186, in 21 recordings; 65 of them made by a block). Of the 65, 24 show a
+  text that was found in no other kept frame of the recording, 29 a text that another frame shows too, 9 a state in
+  between, and 3 no text: a row of rating icons in a web form, whose shapes changed (2, M10), and a logo on clothing
+  under the region of the timeline (M19: the first of the two limits above). The 24 are a link address in the status
+  bar of the browser (9), a tooltip or a popup (3), typed text (2), the caption of an animated picture in a page,
+  which changes with its steps (4, M20), the digits of a timer in a menu bar (3, M21: below), a loading message in the
+  status bar (2) and the sum in the status bar of a spreadsheet (1). Of the 29, the first sheets showed the other
+  frame for 19, the second look found it for 8 and the whole pictures for 2: a tooltip or a popup that another frame
+  has a little away from that place (3), two that repeat the text of the link under them (M21; M09, with a prefix
+  added: on the whole pictures) and one whose name is the heading of the page that the next two frames show (M21: on
+  the whole pictures); a link address that the same place shows again 139 s and 150 s later (2, M23); and typed text
+  that later frames show at another height of the screen (2, M24). What made the 65: a link address that a hover puts
+  in the status bar in 20 (in 1 of them the address goes away; 16 for the second reader, who called the other 4 a
+  popup), typing in 16, a tooltip or a popup in 11 (15 for the second reader), a page that loads in 5, a setting that
+  changed the shape of the rating icons in 2, a selection in 1, a camera picture or a tile in 2, and something else in
+  8 (the 4 captions, the 3 frames of the timer, a folder that opened in a file tree). Of the other 121, which the
+  state machine made, 98 show no text (96 of them a camera picture or a participant tile; 95 for the second reader),
+  19 a text that another frame shows too, 3 a text that no other frame of their sheet shows (a window and two scroll
+  positions; they had no second look) and 1 a state in between; the readers put 107 of the 121 down to a camera
+  picture or a tile.
+- **Frames that get an image of their own** (16, in 9 recordings: both runs have the frame, and it is a revisit
+  without the comparison): 3 show a text that was found in no other kept frame (a link address in 2, a popup of a map
+  in 1), 1 a line that is still being typed and that the next two frames show continued, 7 a text that another frame
+  shows too, 5 no text.
+- **Only without the comparison** (206 frames and the image of 17, in 18 recordings): 165 show no text (161 of them a
+  camera picture or a tile; 159 for the second reader), 43 a text that another frame shows too, 1 a state in between,
+  and 14 a text that the readers found in no other frame of their sheet. Of these 14, 2 are in a frame of the run with
+  the comparison 1.5 s and 2.5 s later (a dialog, a form field); 1 is the elapsed time of a video player; 3 are a page
+  that was searched, opened and scrolled within 12 s, which the two runs cut at other samples (M11: the run with the
+  comparison has 2 frames of its own there, 1 of them with a text that no other frame of its sheet shows); 2 are lines
+  of a chat projected on a wall behind a speaker who is being filmed (M28); and 6 are states that only this run keeps:
+  a menu that was open for 2.5 s and a link address that was in the status bar twice for 1 s (M23), a card that a
+  video shows while it plays inside a slide (M14), and in M26 a build message that was on for 1.5 s and two positions
+  of a list that is scrolled in a phone emulator. All six are below.
+- **`Masked:` lines** (43). None is on a webcam, a participant tile or a speaking ring. One is on a clock: a timer in
+  the menu bar of a shared desktop (M21, below). 4 are on icons or pictures of a page that change under the pointer:
+  rows of rating icons in a web form (3, M10) and two small pictures in a web table (M08). 31 are on text of the
+  screen; 5 on text with something else in the rectangle (the list of a phone emulator with its pictures, in M26; 4
+  times the control bar of a slide show, icons and the number of the slide, in M27); 1 on the caption inside that
+  animated picture (M20); and 1 on a blank page bottom in which a link address came up (M23). What changed there: a
+  highlight or a selection in 22 (16 a selection or another highlight of text, 3 the fill of the rating icons, 3 the
+  control bar while it fades); the text in 13 (the 11 `text changed` lines, and with `highlight only` the digits of
+  the timer and a status bar that came up over a page); only the pointer or a hover effect in 6; something else in 2
+  (a folder that opened in a file tree; the control bar that went away). The label fits in 33, partly in 7 and not in
+  3 (the timer, the status bar, the control bar that went away); for the second reader, in 28, partly in 12 and not
+  in 3. 15 lines, all `highlight only`, stand for 1 s or less.
+- **Text in no image.** By the engine's own comparison, the mask covered letters that neither the image in force, nor
+  a screen already kept, nor a frame kept up to 4.5 s after the end of the stretch shows, for longer than the settling
+  time, in 152 stretches of 18 recordings (362 s): 82 in places that were being compared, 70 under cells of high duty,
+  which are not compared. In 83 of them (184 s; 74 of them 3 s or shorter, the longest 14.5 s) the readers found text
+  that is in none of the kept frames of the sheet (the one before, the next one, and at times one kept during the
+  stretch). These had no second look at the whole recording: a search for the letter shapes found the text of at least
+  8 of them (19 s: 2 in M09, 4 in M13, 2 in M21) in a kept frame further away. Of the 83, by the readers: 61 shown too
+  briefly (mostly a link address in the status bar, a caption card, a page or a menu that was open for a moment, a
+  notification), 10 while the page scrolled, 7 while a page loaded, 1 during typing and 4 for another reason (one of
+  them the digits of the timer); the second reader has 60, 10, 7, 2 and 4. In 51 of the 152 the text is in a kept
+  frame of the sheet, 10 are states in between and 8 are no text. Of the 83, 48 are in compared places and 35 under
+  cells of high duty. M09 has 23 of them (13 are the caption card of a slide show of photos, each readable for 1.5 s),
+  M26 14, M21 13 and M13 12.
+- **The pointer.** The readers could name a pointer moving over the text as the cause of a text in no image, and
+  neither did so in any of the 83. A pointer was moving in the text or right beside it in 10 of them and stood there
+  in 6 (in 1 it could not be told; in 2 for the second reader); a sheet shows two moments of a stretch, its middle and
+  its end. A text whose letters did not stay the same for longer than the settling time is not among these stretches,
+  whatever interrupted it. 10 of these 17 are in M26: 8 in pages shown in a phone-size view (6 of them while the page
+  was being scrolled), 1 in a dialog of the phone emulator and 1 in a menu of the call. The ticker criterion kept text
+  out of the comparison in one recording: a caret that blinks at the end of a line of notes (M10, 68.5 s and 3 s),
+  where the letters stay the same. Its other places are what it is for (a time stamp burned into the picture of M04,
+  for 32.7 min; the clock of a page header in M26, for 64.5 s), camera pictures, the corner of a call tile in which a
+  tiny level meter shows at first (M24, 172 s) and, for 1.5 s, the icons of a dock (M13).
+- **Places of the mask that were not compared** (154 items): 122 show a camera picture, 6 a participant tile, 6 a
+  video or an animation, 2 a clock, 2 something else, and 16 text of the screen. Of these 16, 13 are under cells of
+  high duty: pages and lists that are being scrolled (M13, M26, M28), code that is being typed and a status bar (M08),
+  the output of a terminal (M21), an answer that a chat application writes line by line (M03) and the caption card of
+  the slide show (M09). 2 are the blinking caret of M10, and 1 is the chat projected behind the speaker of M28. A
+  speaking indicator is on the screen in three recordings: on webcam tiles (M16; three places, for 85 s, 303 s and
+  870.5 s), as a ring that pulses around a large avatar (M26, 12 min) and as that level meter (M24). The first two
+  stayed under cells of high duty (two of the places of M16 under the ticker criterion as well) and the third under
+  the ticker criterion: none was compared, and none got a frame made by a block or a line.
+
+**What these recordings show that the four do not.**
+
+- **A clock that the ticker rule does not see** (M21). A timer in the menu bar of a shared desktop, with digits about
+  5 px tall at 640x360, got 3 frames made by a block and a `highlight only` line of 6 s. Its cells were in the mask by
+  recurrence alone: while the line lasts, 11 to 15 small changes in a window of 63 to 74 pairs (19.7 to 24.7 a minute;
+  the rule asks for 8), a tick share of at most 0.05 where the ticker criterion asks for 0.30, and a duty of at most
+  0.23. The ticker criterion counts changes the size of a pointer, and most changes of this timer are not: from 373.5
+  to 410.0 s of the recording, 16 pairs of samples change 70 to 92 px of it, each as one piece 24 to 30 px wide and 6
+  to 8 px tall (the digits with the small icon beside them), and a piece that low counts as a pointer only up to 12 px
+  of width; 4 more pairs change a piece of the size of a pointer (one of them while about half of the screen changes,
+  and there the ticker rule does not count it). So most are small changes, which the recurrence rule counts. For 17.5
+  s of those 36.5 no change of the timer reached the threshold, which keeps its duty low. As a block, of the 320 px
+  around the timer (the block that is compared has 768), 70 to 92 differ from the frame in force when the digits do,
+  about as many brighter as darker, and the answer goes between `highlight`, `letters`, `other` and "the same" from
+  one sample to the next. A `highlight` answer is noted from its first sample: three runs of 2, 1 and 1 samples made
+  the line. Nothing is missed there: the 3 frames and the line are noise for the analyst.
+- **Lines on pictures and icons that change under the pointer.** Small pictures in a web table that fade while the
+  pointer is over them (M08, 0.5 s) and rows of rating icons whose fill follows the pointer (M10: 0.5 s, 0.5 s and 9.5
+  s) are an even change of the same shapes, a `highlight` for the comparison. So is the control bar of a slide show
+  while it fades in or out (M27: 3 lines of 0.5 s, and one of 16 s for the time it was gone).
+- **`highlight only` for 1 s or less.** A `highlight` answer counts from its first sample, so that a selection made
+  and taken away within a second has its line. Of the 15 lines that stand for 1 s or less, 4 are such selections or
+  highlights of text; 5 are only a pointer or a hover effect (the pictures of M08 among them), 5 the rating icons (2)
+  and the control bar (3), and 1 the folder that opened.
+- **A rule that would take most of these lines out, measured and not adopted here.** If a run of `highlight` answers
+  counted only when it is longer than the settling time, as a run of letters does, 18 of the 43 lines would go and
+  every frame would stay (replayed on the 12 recordings that have lines; with the rule of the engine the same replay
+  gives the entries of the engine on each). Gone: the timer, 2 of the 3 lines on rating icons, the 4 on the control
+  bar, the 6 for a pointer or a hover effect, the folder, and 4 selections or highlights of text of 1 s or less. Kept:
+  the 11 `text changed` lines and 14 `highlight only` ones, 12 of them selections or highlights of text that stand for
+  1.5 s or more (the other 2: the status bar, and the third line on the rating icons, which the rule cuts from 9.5 s
+  to 1.5 s). It is not in the engine: it takes 4 true lines with it, it leaves the 3 frames of the timer as they are,
+  and every number of this section is of the engine as it is.
+- **A state of 1.5 to 2.5 s beside a block, kept only without the comparison** (the menu of M23, the build message of
+  M26). Both runs see the change start, and with the comparison on the pending change is smaller. In M23 the last kept
+  frame is another one, which a block made 9.5 s earlier: 1744 px against 2948. In M26 it is the same frame in both
+  runs, but the emulator beside the message is under the mask: 0.5 s after the change began the rest of the screen
+  counted as the kept frame again, and the pending change started over, with 491 px against 18645. A change within 2%
+  of the pending one does not restart the settling (`settle_noise_rel`), and 2% of less is less: what the pointer did
+  in the menu (41 px), and the 140 px of the progress bar that moves in the message itself, restarted the wait with
+  the comparison on and not without it, and the menu closed and the message went before the settling time was over.
+- **A link address that came twice for 1 s, kept only without the comparison** (M23). With the comparison on, the
+  status bar of the browser is a block that is compared, and the last kept frame is one that this block made 13.5 s
+  before the address came, with another address. The new one, which differs from it in a word, stood for 1 s, went,
+  and came back for 1 s: two samples each time, where the settling takes three. The block did not even start to wait
+  for it: two kept frames of about two minutes earlier show an address with the same word and another number at its
+  end, and the comparison took the new address for that one (a difference of a few characters counts as a cursor, also
+  against the screens already kept). Outside the mask a change of up to 73 px was pending at the same moments, at the
+  top of the page and not in the status bar (the title of the page is a link, which is underlined while the pointer is
+  over it), and it went back both times. With the comparison off, the last kept frame is 22.5 s older than the
+  address. A part of the status bar left the mask, in both runs, 1 s before the address came, and without the
+  comparison it differed from that frame by 483 px: the change was pending for 3 s, and the motion frame that the
+  engine then kept happens to show the new address.
+- **What changes beside a camera** (M26: a phone emulator on a shared desktop, beside the window of the call with its
+  camera; M14: a video that plays inside a slide, beside the webcam tile). With the comparison on, the pairs are read
+  without the camera, more changes beside it count as small or local ones, and more of that part of the screen is in
+  the mask. In M26 the recurrence rule takes the emulator: 33 to 42 of the 160 cells of its screen are hot for 44 s,
+  and with the dilation and the fill all 160 are in the mask (with the comparison off, where the camera makes a pair
+  large when it moves: at most 5 hot cells, 30 in the mask). Under the mask the screen of the emulator is compared as
+  a block, but for 14.5 s in between, while up to 12 of its cells have a high duty: it got one frame, when its letters
+  stood for the settling time, and one `text changed` line; two positions of a list that was scrolled there, each in
+  two samples, where the settling takes three, are in motion frames of the run without the comparison only. The first
+  came while the emulator was not compared. At the second, three earlier kept frames have an empty dark area where the
+  list is, a difference that the comparison does not take for letters, and so the list also counted as shown. In M14,
+  118 of the 304 cells around the video are in the mask with the comparison on and 72 with it off. A video is not
+  compared as a block, and what it changes outside the mask is then cursor-sized (190 to 314 px, where the run without
+  the comparison sees 1540 to 1690): the card that the video shows for 4.5 s has no frame. Without a camera in the
+  picture the two runs have the same mask.
+
 **To check on a recording of your own** in which someone selects text:
 
 ```bash
@@ -669,11 +910,46 @@ python3 scripts/calibrate.py VIDEO --set "ignore_timeline=$TL" --grid "block_com
 ```
 
 A frame that only the second line of the grid has should show a text that the frames around it do not show, or the
-same edit earlier. A `Masked:` line of the batches should be over text, never over a webcam, a ring, an icon or a
-clock.
+same edit earlier. Not every one does: of the 65 such frames that a block made on the 29 recordings, 24 show a text
+that was found in no other kept frame of the recording, 29 a text that another kept frame shows too (a tooltip a
+little away, a link address that comes back), 9 a state in between and 3 no text. A `Masked:` line of the batches
+should be over text, never over a webcam, a participant tile or a speaking ring: none of the 67 lines of the 33
+recordings is. One is over a small timer, and four are over icons or pictures of a page that change under the pointer
+(above).
 
 Sources of the four recordings (file pages on Wikimedia Commons, with the license of each):
 - A: <https://commons.wikimedia.org/wiki/File:Small_wiki_toolkits_2021_-_Debugging_templates_workshop.webm> (CC BY 3.0)
 - B: <https://commons.wikimedia.org/wiki/File:SWT_Indic_Workshops%E2%80%93Writing_user_scripts_and_gadgets_workshop_recording_(Part_1).webm> (CC BY-SA 4.0)
 - C: <https://commons.wikimedia.org/wiki/File:Writing_Wikidata_queries_workshop.webm> (CC BY-SA 4.0)
 - D: <https://commons.wikimedia.org/wiki/File:Wikidata_Lab_XXXII-_Consultando_o_Wikidata.webm> (CC BY 3.0)
+
+Sources of the 29 recordings (file pages on Wikimedia Commons, with the license of each):
+- M01: <https://commons.wikimedia.org/wiki/File:September_2023_Future_Audiences_office_hours_part_2.webm> (CC BY-SA 4.0)
+- M02: <https://commons.wikimedia.org/wiki/File:MCDC_Open_Community_Call_April_4_2024.webm> (CC BY-SA 4.0)
+- M03: <https://commons.wikimedia.org/wiki/File:Student-Ambassadors-Onboarding-Call_(African_Wikimedia_Technical_Community).webm> (CC BY-SA 4.0)
+- M04: <https://commons.wikimedia.org/wiki/File:GMT20260904-162424_Recording_1920x1080.webm> (CC BY-SA 4.0)
+- M05: <https://commons.wikimedia.org/wiki/File:Global_GLAM_-_First_call_-_2024-11-12.webm> (CC BY-SA 3.0)
+- M06: <https://commons.wikimedia.org/wiki/File:Data_Entry_Webinar-_Submit_for_Success!.webm> (public domain)
+- M07: <https://commons.wikimedia.org/wiki/File:Webinar-_Understanding_the_DPRP_Evaluation_Report.webm> (public domain)
+- M08: <https://commons.wikimedia.org/wiki/File:Webinar_%E2%80%A2_Numenta's_Open_Source_Development_Tooling_with_GitHub.webm> (CC BY 3.0)
+- M09: <https://commons.wikimedia.org/wiki/File:Webinaire_WLE_B%C3%A9nin_du_29_Juillet_2020.webm> (CC BY-SA 4.0)
+- M10: <https://commons.wikimedia.org/wiki/File:Atelier_outils_num%C3%A9riques_-_le_cas_Tripetto_(M%C3%A9diHAL_4046022).webm> (CC0)
+- M11: <https://commons.wikimedia.org/wiki/File:Como_editar_e_criar_artigos_na_Wikipedia.webm> (CC BY 3.0)
+- M12: <https://commons.wikimedia.org/wiki/File:Post_Photograph_Processing_Workshop-1_recording_02.webm> (CC BY-SA 4.0)
+- M13: <https://commons.wikimedia.org/wiki/File:Localisation-team-showcase-20111031.ogv> (CC BY-SA 3.0)
+- M14: <https://commons.wikimedia.org/wiki/File:Future_Audiences_October_call_-_2025_10_09_14_49_WAT_-_Recording.webm> (CC BY-SA 4.0)
+- M15: <https://commons.wikimedia.org/wiki/File:Movement_Charter_Ambassadors_kick-off_convo_(2022-11-17_14_07_GMT%2B1).webm> (CC BY-SA 4.0)
+- M16: <https://commons.wikimedia.org/wiki/File:Festa_da_Wikimedia_em_Portugu%C3%AAs_-_Webin%C3%A1rio_Dom%C3%ADnio_p%C3%BAblico_e_autores_locais.webm> (CC BY-SA 4.0)
+- M17: <https://commons.wikimedia.org/wiki/File:Recording_of_online_workshop_Wiki_for_Botanists_2025.webm> (CC BY 4.0)
+- M18: <https://commons.wikimedia.org/wiki/File:Recording_of_the_Wikimedia_AI_community_call_16_May.webm> (CC BY 4.0)
+- M19: <https://commons.wikimedia.org/wiki/File:CDC_Medetomidine_Webinar_for_Clinicians.webm> (public domain)
+- M20: <https://commons.wikimedia.org/wiki/File:1Lib1Ref_Webinar_for_Librarians_with_the_SLIC_Wikimedian_in_Residence.webm> (CC BY-SA 4.0)
+- M21: <https://commons.wikimedia.org/wiki/File:CREDIT_-_September_2016.webm> (CC BY 3.0)
+- M22: <https://commons.wikimedia.org/wiki/File:Tech_Talk-_Using_Kibana4_to_read_logs_at_Wikimedia.webm> (CC BY 3.0)
+- M23: <https://commons.wikimedia.org/wiki/File:Phabricator_for_Wikimedia_projects.webm> (CC BY 3.0)
+- M24: <https://commons.wikimedia.org/wiki/File:CREDIT_-_December_2016.webm> (CC BY-SA 3.0)
+- M25: <https://commons.wikimedia.org/wiki/File:A_preliminary_look_at_Parsoid_internals.webm> (CC BY 3.0)
+- M26: <https://commons.wikimedia.org/wiki/File:CREDIT_-_January_2017.webm> (CC BY-SA 3.0)
+- M27: <https://commons.wikimedia.org/wiki/File:Tech_Talk_-_Kanban_-_An_alternative_to_Scrum%3F.webm> (CC BY 3.0)
+- M28: <https://commons.wikimedia.org/wiki/File:Tech_Talk_-_Let's_talk_about_web_performance.webm> (CC BY 3.0)
+- M29: <https://commons.wikimedia.org/wiki/File:Zoom-%D0%B2%D1%81%D1%82%D1%80%D0%B5%D1%87%D0%B0_%D0%92%D0%B8%D0%BA%D0%B8-%D0%BA%D1%80%D0%B0%D0%B5%D0%B2%D0%B5%D0%B4%D0%BE%D0%B2_%D0%A1%D0%B5%D0%B2%D0%B5%D1%80%D0%BE-%D0%B7%D0%B0%D0%BF%D0%B0%D0%B4%D0%B0_%D0%A0%D0%BE%D1%81%D1%81%D0%B8%D0%B8_15_%D0%B0%D0%B2%D0%B3%D1%83%D1%81%D1%82%D0%B0_2021_%D0%B3%D0%BE%D0%B4%D0%B0_(1).ogg> (CC BY-SA 4.0)

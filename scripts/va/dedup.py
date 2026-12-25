@@ -68,18 +68,18 @@ Refinements over the spec text, all found on the synthetic scenarios or the real
   A block with a cell of high duty (a webcam in it) is not compared. A webcam of ``ignore_timeline`` comes
   first: the blocks are those of the mask that the rest of the screen would have without it
   (``Analyzer._rest_cells``). No block has a cell of it, what only the webcam keeps hot around itself is
-  none, and a text right next to it is a block of its own. A block with a ticker is compared: the cells
-  that the ticker criterion keeps hot (a clock in the text, a pointer that trembles next to it) and
+  none, and a text right next to it is a block of its own. A block with a ticker is compared: the cells that
+  the ticker criterion keeps hot (a clock in the text, a pointer that trembles next to it) and
   ``block_tick_margin`` cells around them are left out, and the rest is compared as before. A clock alone
-  leaves nothing to compare and is no block. When those cells change, the block is judged again at once,
-  and an edit that was waiting for its settle time goes on waiting. An edit inside them is seen when the
-  ticker ends (about 20 s after the pointer stops), if the block is still there and no frame was kept since
-  the edit: a frame kept meanwhile has the edit in its image, or in none when it is a revisit (the cells left
-  out are not asked), and the block is then compared with that screen. A pointer, a caret that blinks or a
-  clock still takes its whole block out of the comparison when, in 30% or more of the sample pairs of the
-  window, it changes in a pair that is on the fast path of the comparator (a webcam elsewhere that moves a
-  lot and is not in ``ignore_timeline``): every changed px counts as activity there, and its cells get a
-  high duty.
+  that the ticker criterion sees leaves nothing to compare and is no block. When those cells change, the
+  block is judged again at once, and an edit that was waiting for its settle time goes on waiting. An edit
+  inside them is seen when the ticker ends (about 20 s after the pointer stops), if the block is still there
+  and no frame was kept since the edit: a frame kept meanwhile has the edit in its image, or in none when it
+  is a revisit (the cells left out are not asked), and the block is then compared with that screen. A
+  pointer, a caret that blinks or a clock still takes its whole block out of the comparison when, in 30% or
+  more of the sample pairs of the window, it changes in a pair that is on the fast path of the comparator (a
+  webcam elsewhere that moves a lot and is not in ``ignore_timeline``): every changed px counts as activity
+  there, and its cells get a high duty.
   The backoff of the frames of a change around a block counts from the last frame that no block made.
 - ``ignore_timeline`` ([start, end, x, y, w, h], seconds of the video) adds a region to the
   comparison masks only for the samples in [start, end): a webcam window that exists only in one

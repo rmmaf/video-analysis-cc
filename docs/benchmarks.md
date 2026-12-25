@@ -8,8 +8,8 @@ every sample into a new frame. Two tests measured how many frames they remove, a
 content, on two real meeting recordings. Both ran with `ALGO_VERSION` `dedup-1.1` at 2 samples per
 second. The counts do not depend on how fast the machine is, so no times are given. The earlier
 calibration of the engine is in [`tests/data/calibration.md`](../tests/data/calibration.md). Its section 10
-has what `dedup-1.3` adds for a text that the hot mask holds, on four public recordings, with and without
-the webcam timeline.
+has what `dedup-1.3` adds for a text that the hot mask holds, on 33 public recordings: four with and without
+the webcam timeline, and 29 more with it.
 
 In the tables, the rows to look at are the unique images, "one unique image every" and the image tokens.
 The percentages stay above 99% in every run; [Reading these numbers](#reading-these-numbers) says why.
