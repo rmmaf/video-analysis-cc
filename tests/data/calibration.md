@@ -709,6 +709,16 @@ say; and `tests/check_run.py` passes what `prepare.py` writes (908 checks in all
 off, no frame is made by a block and `masked_blocks` is empty. No entry of `masked_blocks` touches a region of the
 timeline while its span lasts.
 
+**Against `main`.** `main` (`dedup-1.2`, `render-1.3`) was run on the 29 as well, with the same timelines (its
+`prepare.py` read them from the cache): `calibrate.py`, the replay and the whole `prepare.py`. On each of them its
+engine gives the decisions of the run with the comparison off, in every field that the replay records (sample, kind,
+revisit, times, the fraction and the box of the change, the hot fraction), and the same hot segments. So "comparison
+off → on" in this table also reads "`main` → this version". What `prepare.py` of `main` writes for the 29: no
+`masked_blocks` in `frames.json` and no `Masked:` line; 291 batches where this version has 293; for the 4478 frames
+that both keep at the same sample with an image of their own, the same image file byte for byte; on the seven
+recordings that are the same in both runs (below), the same `batch_NNN.md` but for the folder names in the paths; and
+its own `tests/check_run.py` passes what it writes (902 checks, no warning).
+
 What the table shows:
 
 - **Seven recordings are the same in both runs** (239 min): the same frames and images, no frame made by a block and
@@ -719,7 +729,13 @@ What the table shows:
   is read without the webcam of the timeline. M05 has 16 frames fewer, M28 14, M18 and M29 9, M26 6, M23 4, M12 and
   M19 3, M02 and M27 1; M14 has 3 more. (M01 has 2 fewer as well, but not of a camera: they are of a video that plays
   inside a slide.) Of the 392 frames that only one of the two runs has, the readers put 285 down to a camera picture
-  or a participant tile (109 with the comparison, 176 without; 283 for the second reader).
+  or a participant tile (109 with the comparison, 176 without; 283 for the second reader). Counting those alone, the
+  numbers above are the same but for M18 (10 fewer), M23 (9 fewer), M10 (1 fewer) and M14 (6 more, and 3 fewer of
+  other pictures); for the second reader they are 11 fewer in M28 and 7 fewer in M26. The hot segments of the two
+  runs differ in 21 of the 24 recordings that have a timeline (not in M04, M15 and M20; M16 and M17 are among the 21,
+  with the same frames) and in none of the 5 without one, where the only frames that the comparison alone has are
+  made by a block (M08, M09). M11 and M25 keep their number of frames, with 3 in each run that the other does not
+  have.
 - **A shared desktop or browser gets a few frames more, made by a block:** M08 has 9 more (9 made by a block), M09 9
   (10), M21 8 (8), M20 7 (8), M24 6 (7), M10 2 (4), M13 2 (3) and M22 2 (2). M23 has 11 frames made by a block and 4
   frames fewer in all, M26 3 and 6 fewer, and M01, M18 and M19 have 1 each.
