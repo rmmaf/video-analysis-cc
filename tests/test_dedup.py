@@ -671,6 +671,55 @@ def test_a_text_selected_again_and_again_gives_no_frame(theme, lines):
     assert inside(rec["box"], TEXT_BOX, slack=1) and rec["box"][3] - rec["box"][1] <= 8 * lines + 2
 
 
+def flashing(n, on, text=lambda i: QUERY, lines=4):
+    """n samples of the editor in which ``lines`` lines are selected for ``on`` samples every 6 s, from sample 6
+    on: 20 changes a minute, as in ``selecting``."""
+    return [editor(text(i), lines * int(i >= 6 and (i - 6) % 12 < on)) for i in range(n)]
+
+
+@pytest.mark.parametrize("on, record", [(1, None), (2, None), (3, (1, 6, 237, HIGHLIGHT))],
+                         ids=["0.5 s", "1 s", "1.5 s"])
+def test_a_highlight_is_noted_when_it_stays_for_the_settle_time(on, record):
+    """A selection that is gone within the settle time is as short as the states that the settle rule lets go:
+    with no mask at all it makes no frame either. Such a highlight is not noted (on 29 recordings 14 of the 18
+    entries that this took out were no selection of text: ``tests/data/calibration.md``, section 10). One that
+    stays for three samples is, as letters are."""
+    frames = flashing(240, on)
+    an = run(frames)
+    assert kinds(an) == kinds(run(frames, OFF)) == [FIRST]
+    assert [inside(b.box, TEXT_BOX, slack=16) for b in an._all_blocks] == [True]       # a block, and it is compared
+    assert records(an) == ([record] if record else [])
+    assert (len(run(frames, NO_MASK).decisions) > 1) == (on == 3)
+
+
+@pytest.mark.parametrize("settle_s, on, record", [(0.5, 1, None), (0.5, 2, (1, 6, 236, HIGHLIGHT)),
+                                                  (2.0, 4, None), (2.0, 5, (1, 6, 239, HIGHLIGHT))],
+                         ids=["0.5 s of 0.5", "1 s of 0.5", "2 s of 2", "2.5 s of 2"])
+def test_how_long_a_highlight_has_to_stay_follows_the_settle_time(settle_s, on, record):
+    """The limit is ``settle_s``, not three samples: a highlight counts when it stays for one sample more than the
+    settle time has pairs (two samples at 0.5 s, five at 2 s)."""
+    frames = flashing(240, on)
+    an = run(frames, effective_frame_params({"settle_s": settle_s}))
+    assert [k[1:] for k in kinds(an)] == [FIRST[1:]] and len(an._all_blocks) == 1
+    assert records(an) == ([record] if record else [])
+
+
+def test_an_entry_goes_from_the_first_to_the_last_highlight_that_stayed():
+    """Selections of 1 s every 6 s, and two of 3 s among them, at 129 and at 153: the entry is of those two, with
+    the short ones between them inside it and the ones before and after left out."""
+    frames = [editor(QUERY, 4 * int((i >= 6 and (i - 6) % 12 < 2) or 129 <= i < 135 or 153 <= i < 159))
+              for i in range(240)]
+    an = run(frames)
+    assert kinds(an) == [FIRST] and records(an) == [(1, 129, 159, HIGHLIGHT)] and outside(an) == []
+
+
+def test_highlights_that_do_not_stay_leave_the_edit_its_frame_and_no_entry():
+    frames = flashing(260, 2, lambda i: EDITED if i >= 120 else QUERY)
+    an = run(frames)
+    assert kinds(an) == [FIRST, (122, "settled", None)] and an.decisions[1].start_sample == 120
+    assert an.masked_blocks == [] and kinds(run(frames, OFF)) == [FIRST]
+
+
 def test_an_edit_of_a_masked_text_gets_its_own_frame():
     frames = selecting(260, lambda i: EDITED if i >= 120 else QUERY)
     an = run(frames)
@@ -876,7 +925,7 @@ def test_a_photo_that_takes_the_place_of_a_text_waits_for_the_mask_to_go():
     frames = [editor(())] * 20 + [editor()] * 100 + selecting(80) + [with_photo(editor())] * 120
     an = run(frames)
     assert kinds(an) == kinds(run(frames, OFF)) == [FIRST, (22, "settled", None), (243, "settled", None)]
-    assert records(an) == [(2, 126, 200, HIGHLIGHT)]
+    assert records(an) == [(2, 126, 192, HIGHLIGHT)]           # selected again at 198, for 1 s: not noted
     short = frames[:200] + [with_photo(editor())] * 20 + selecting(100)       # 10 s of it, and the text again
     an = run(short)
     assert kinds(an) == kinds(run(short, OFF)) == [FIRST, (22, "settled", None)]
@@ -1197,7 +1246,7 @@ def test_a_webcam_of_the_timeline_comes_first(box, kw):
     assert kinds(alone) == [FIRST] and alone.masked_blocks == []           # not compared: the edit waits
     an = run(frames, effective_frame_params({"ignore_timeline": span}))
     assert kinds(an) == [FIRST, (122, "settled", None)]
-    assert records(an) == [(1, 6, 120, HIGHLIGHT), (2, 126, 260, HIGHLIGHT)] and outside(an) == []
+    assert records(an) == [(1, 6, 120, HIGHLIGHT), (2, 126, 252, HIGHLIGHT)] and outside(an) == []
     assert all(inside(r["box"], TEXT_BOX) for r in an.masked_blocks)
     assert all(b.box[2] <= x0 or b.box[0] >= x1 or b.box[3] <= y0 or b.box[1] >= y1 for b in an._all_blocks)
     off = run(frames, effective_frame_params({"ignore_timeline": span, "block_compare": False}))
@@ -1264,7 +1313,7 @@ def test_a_text_right_next_to_a_webcam_of_the_timeline_is_a_block(dy, moving):
     span = [[0.0, 200.0, x0 / AW, y0 / AH, (x1 - x0) / AW, (y1 - y0) / AH]]
     an, alone = run(frames, effective_frame_params({"ignore_timeline": span})), run(bare)
     assert kinds(an) == kinds(alone) == [FIRST, (142, "settled", None)]
-    assert records(an) == records(alone) == [(1, 6, 140, HIGHLIGHT), (2, 144, 280, HIGHLIGHT)] and outside(an) == []
+    assert records(an) == records(alone) == [(1, 6, 132, HIGHLIGHT), (2, 144, 280, HIGHLIGHT)] and outside(an) == []
     assert [b.box for b in an._all_blocks] == [b.box for b in alone._all_blocks]
     assert all(inside(b.box, (336, y1 + dy, 440, y1 + dy + 8), slack=16) for b in an._all_blocks)
     assert not any((b.cells & an._span_cells((0,))[0]).any() for b in an._all_blocks)
@@ -1285,7 +1334,7 @@ def test_the_edge_of_a_webcam_that_its_region_leaves_out(short, compared):
         assert kinds(an) == [FIRST] and an.masked_blocks == []
         return
     assert kinds(an) == [FIRST, (122, "settled", None)]
-    assert records(an) == [(1, 6, 120, HIGHLIGHT), (2, 126, 260, HIGHLIGHT)]
+    assert records(an) == [(1, 6, 120, HIGHLIGHT), (2, 126, 252, HIGHLIGHT)]
     assert all(inside(r["box"], TEXT_BOX) for r in an.masked_blocks)
     assert all(b.box[2] <= pic[0] for b in an._all_blocks)                   # no block on the picture, edge included
 
@@ -1450,7 +1499,8 @@ def test_masked_blocks_stay_inside_their_frames():
 
 
 @pytest.mark.parametrize("scroll, file, kept, last", [
-    (152, 156, [(152, 158, "settled")], 152),                  # selected from 150 to 155: the frame ends inside it
+    (152, 156, [(152, 158, "settled")], 144),                  # selected from 150 on: 1 s of it before the frame ends
+    (153, 157, [(153, 159, "settled")], 153),                  # 1.5 s of it: the frame ends inside the selection
     (160, 164, [(160, 166, "settled")], 156),                  # selected again at 162, when the next frame has begun
     (160, 165, [(160, 166, "motion")], 156),
     (160, 172, [(160, 166, "motion"), (167, 174, "settled")], 156),    # nor is 168-171 of the frame of 160 to 167
@@ -1492,7 +1542,8 @@ def test_a_block_taken_between_the_edit_of_another_one_and_its_frame_stays_in_th
         frames.append(g)
     an = run(frames)
     assert kinds(an) == [FIRST, (163, "settled", None)] and an.decisions[1].start_sample == 161
-    assert records(an) == [(1, 3, 161, HIGHLIGHT), (1, 6, 156, HIGHLIGHT), (2, 168, 294, HIGHLIGHT)]
+    # the upper text is selected again at 159: 1 s of the first frame, which is not noted
+    assert records(an) == [(1, 3, 153, HIGHLIGHT), (1, 6, 156, HIGHLIGHT), (2, 168, 294, HIGHLIGHT)]
     assert outside(an) == []
 
 
@@ -1507,7 +1558,7 @@ def test_nothing_is_noted_while_a_change_around_the_block_is_pending():
     away = lambda i: 100 <= i < 105                                             # noqa: E731
     frames = selecting(200, lambda i: EDITED if away(i) else QUERY, page=lambda i: i - 98 if away(i) else 0)
     an = run(frames)
-    assert kinds(an) == [FIRST] and records(an) == [(1, 6, 200, HIGHLIGHT)]
+    assert kinds(an) == [FIRST] and records(an) == [(1, 6, 192, HIGHLIGHT)]
 
 
 def test_a_name_that_alternates_between_two_known_ones_gives_no_record():
@@ -1542,9 +1593,12 @@ def test_an_entry_that_the_rounding_to_ms_leaves_empty_is_left_out():
     p = effective_frame_params({"sample_fps": 3})
     an = run([editor(EDITED if i >= 119 else QUERY, 4 * blink(i + 1, 9)) for i in range(126)], p)
     assert kinds(an) == [(3, "first", None), (122, "settled", None)]
-    assert records(an) == [(1, 8, 119, HIGHLIGHT), (2, 125, 126, HIGHLIGHT)]
+    # selected again at 116 and unselected at 125: 3 samples and 1, where the settle time takes more than 3
+    assert records(an) == [(1, 8, 107, HIGHLIGHT)]
+    # the engine notes nothing of one sample: such an entry is put in by hand, to see that it is left out
+    an.masked_blocks.append({"n": 2, "k0": 125, "k1": 126, "box": an.masked_blocks[0]["box"], "cls": HIGHLIGHT})
     times = [[(b["n"], b["start"], b["end"]) for b in an.masked_blocks_s(0, end)] for end in (42_000, 41_667)]
-    assert times == [[(1, 2.667, 39.667), (2, 41.667, 42.0)], [(1, 2.667, 39.667)]]
+    assert times == [[(1, 2.667, 35.667), (2, 41.667, 42.0)], [(1, 2.667, 35.667)]]
 
 
 def test_masked_blocks_are_deterministic_and_keep_the_capture_bound():

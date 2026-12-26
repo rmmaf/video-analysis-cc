@@ -409,8 +409,10 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   of a revisit without one, and before the speech. It is a region that kept changing and was left out of the
   comparison between frames, usually a text that someone was selecting: `x` and `y` in % of the image, from the
   left and from the top, then the first and the last moment, within the frame, that were noted. `highlight
-  only`: what was noted is the text of the image on another background. `text changed`: for part of that time,
-  the settling time at least, the region also showed text that neither the image, nor an earlier one, nor the
+  only`: what was noted is the text of the image on another background, each time for the settling time at
+  least (a selection made and taken away within a second is not noted; a hover effect that rests on the text
+  for longer is, as a selection is). `text changed`: for part of that time, the settling time at least, the
+  region also showed text that neither the image, nor an earlier one, nor the
   image of the next frame shows: someone was typing, or the text kept changing. A later image can still show
   it. Only moments at which the rest
   of the screen was as in the image are noted. While the screen around the region is changing, nothing is
@@ -418,9 +420,9 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   on across it. A text that is back at a version that an earlier image shows is not noted either (the name
   under a tile, an edit undone): it gives no line, and a line can run on across it. A line never reaches beyond
   its frame: it stops where the next frame starts. There is no line for a webcam, a speaking ring (of one or two
-  lines) or a photo that takes the place of a text, and as a rule none for an icon or a clock (a timer whose
-  tick changes more than a pointer-sized piece, and icons or pictures that change evenly under the pointer, can
-  get a `highlight only` line: [`parameters.md`](parameters.md), "Known limits"). It is not an image line and
+  lines) or a photo that takes the place of a text, and as a rule none for an icon or a clock (icons that
+  change evenly under the pointer and stay so for more than a second can get a `highlight only` line:
+  [`parameters.md`](parameters.md), "Known limits"). It is not an image line and
   does not
   count in `batch_images`; the `Reading:` line explains it only in a batch that has one. It comes from
   `masked_blocks`, the last key of `frames.json`: `[{frame, start, end, bbox, observed}]`, in seconds of the

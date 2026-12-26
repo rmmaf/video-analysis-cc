@@ -61,10 +61,10 @@ Refinements over the spec text, all found on the synthetic scenarios or the real
   shows, and that its image still has, is not a revisit.
   A text that never stops (a log, captions) gives ``block_burst`` frames in a row, then one at growing
   intervals. ``masked_blocks`` keeps, per frame, what was noted in a block while the frame was on the screen:
-  the text of its image on another background, or a text that no kept frame shows. A frame ends where the
-  next one starts, which is known only when that one is committed: its entries are written then, without the
-  texts that the image of that next frame shows, and what a block looked like after that start is in none
-  (it was compared with the image before).
+  the text of its image on another background, or a text that no kept frame shows, each once it has stayed for
+  the settle time. A frame ends where the next one starts, which is known only when that one is committed: its
+  entries are written then, without the texts that the image of that next frame shows, and what a block looked
+  like after that start is in none (it was compared with the image before).
   A block with a cell of high duty (a webcam in it) is not compared. A webcam of ``ignore_timeline`` comes
   first: the blocks are those of the mask that the rest of the screen would have without it
   (``Analyzer._rest_cells``). No block has a cell of it, what only the webcam keeps hot around itself is
@@ -1364,9 +1364,13 @@ class Analyzer:
         """Turn the notes that the blocks left with the last kept frame into its entries of ``masked_blocks``. The
         frame ends at sample ``end`` (exclusive), where the next one starts. That is before the sample that commits
         the next frame, and it can be before the one at which a block was closed (the mask went away while a change
-        around it was pending). So the notes are cut here, where the end is known, and run by run: an entry ends
-        after the last sample of the frame at which the block was seen to differ, and letters count when they stayed
-        for the settle time before ``end``. A pending change that reverts ends no frame, and cuts nothing.
+        around it was pending). So the notes are cut here, where the end is known, and run by run: a run counts
+        when it stayed for the settle time before ``end`` (more samples than ``settle_pairs``), and an entry ends
+        after the last sample of the last run that counts. That holds for letters and for the same text on another
+        background alike: a highlight that does not stay for the settle time is as short as the states that the
+        settle rule lets go, and on 29 recordings 14 of the 18 entries that this takes out were no selection of text
+        (a pointer or a hover effect, icons, a control bar, a timer, a folder; ``tests/data/calibration.md``,
+        section 10). A pending change that reverts ends no frame, and cuts nothing.
 
         ``img`` is the image that the next frame shows: its own, or the one of the kept screen that it is (a
         revisit has none of its own). Letters that it shows are no text that no image shows: a block that was
@@ -1385,7 +1389,7 @@ class Analyzer:
                 for r in of_cls:
                     ks = [k for k in range(r[0], min(r[1] + 1, end))
                           if cls != LETTERS or not any(k0 <= k < k1 for k0, k1 in shown)]
-                    if len(ks) > (self.settle_pairs if cls == LETTERS else 0):
+                    if len(ks) > self.settle_pairs:
                         runs.append([ks[0], ks[-1] + 1, *r[2:]])
                         letters = letters or cls == LETTERS
             if not runs or not self.decisions:
@@ -1579,8 +1583,10 @@ class Analyzer:
         return out
 
     def masked_blocks_s(self, range_start_ms: int, range_end_ms: int) -> list[dict]:
-        """``masked_blocks`` in seconds of the video and fractions of the frame. An entry of the last sample alone
-        is left out when the time of that sample, rounded to ms, is the end of the range: it would have no length."""
+        """``masked_blocks`` in seconds of the video and fractions of the frame. An entry that starts where the
+        range ends would have no length and is left out: one of the last sample alone, when the time of that sample,
+        rounded to ms, is the end of the range. ``_end_frame`` makes none that short; the check keeps what the
+        contract asks for (start < end) whatever the entries are."""
         return [{"n": r["n"], "start": round((range_start_ms + self.ms(r["k0"])) / 1000.0, 3),
                  "end": round(min(range_end_ms, range_start_ms + self.ms(r["k1"])) / 1000.0, 3),
                  "bbox": list(self._bbox_frac(r["box"])),

@@ -213,8 +213,9 @@ The `block_*` thresholds come from drawn screens: still pairs, sequences in nump
 public recordings were measured afterwards (the second half of this section), without the webcam timeline and
 with it. They changed five rules and no threshold: three are in "What the recordings changed", and two came with
 the timeline (the webcam first, and a text under a faint highlight). Twenty-nine more recordings of other kinds
-of call were then measured with the engine as it is, and changed nothing in it: their numbers, and what they
-show that the four do not, close the section.
+of call were then measured with the engine as it was, and one rule came of them afterwards (2026-12-26: a
+highlight is noted when it stays for the settling time, which changes no frame): their numbers, which are of the
+engine before that rule, and what they show that the four do not, close the section.
 
 **Nothing else moved.** With `block_compare` false, the decisions, the rows of `samples.csv` and the hot segments
 are those of `dedup-1.2` on 60 random sequences and on the 13 earlier videos of section 2. With the default on, the
@@ -655,7 +656,8 @@ leaves the screen a block next to it is not compared (up to about 21 s when the 
 soon after; an edit made then has its frame when the block is compared again, and none when the page changes
 first).
 
-**Twenty-nine more recordings** (2026-12-25; the engine and the timeline as above, and nothing was changed for them).
+**Twenty-nine more recordings** (2026-12-25; the engine and the timeline as above. One rule came of them afterwards
+and is further down: the numbers are of the engine before it, unless they say otherwise).
 The four recordings above are workshops with code or a query editor on the screen. To see the comparison on other
 kinds of call, the pages of 111 files on Wikimedia Commons were read and 43 of them were chosen (community and staff
 calls, webinars, tech talks and some tutorials); the license was read on the page of each file before its download. 6
@@ -703,7 +705,8 @@ The spans are those of the webcam timeline, with the minutes for which one of it
 are as in the table of the four: in brackets those with an image of their own, and frames of the two runs at most 1 s
 apart count as the same frame. In all, 1172.6 min (19.5 h): 5267 → 5247 frames (4726 → 4717 with an image of their
 own), 68 of them made by a block (in 13 recordings), and 43 `Masked:` lines (in 12; 32 `highlight only`, 11 `text
-changed`). On each of the 29 the replay gives the frames of `calibrate.py`; the whole `prepare.py`, which makes the
+changed`; 25 in 11 with the rule for highlights that do not stay, which came afterwards and is further down). On
+each of the 29 the replay gives the frames of `calibrate.py`; the whole `prepare.py`, which makes the
 timeline itself, gives the frames, the images and the entries of the replay; `contracts.check_frames` has nothing to
 say; and `tests/check_run.py` passes what `prepare.py` writes (908 checks in all, no warning). With the comparison
 off, no frame is made by a block and `masked_blocks` is empty. No entry of `masked_blocks` touches a region of the
@@ -853,25 +856,54 @@ sheet.
   s of those 36.5 no change of the timer reached the threshold, which keeps its duty low. As a block, of the 320 px
   around the timer (the block that is compared has 768), 70 to 92 differ from the frame in force when the digits do,
   about as many brighter as darker, and the answer goes between `highlight`, `letters`, `other` and "the same" from
-  one sample to the next. A `highlight` answer is noted from its first sample: three runs of 2, 1 and 1 samples made
-  the line. Nothing is missed there: the 3 frames and the line are noise for the analyst.
+  one sample to the next. A `highlight` answer was noted from its first sample: three runs of 2, 1 and 1 samples made
+  the line, which is gone with the rule below. Nothing is missed there: the 3 frames are noise for the analyst, and
+  so was the line.
 - **Lines on pictures and icons that change under the pointer.** Small pictures in a web table that fade while the
   pointer is over them (M08, 0.5 s) and rows of rating icons whose fill follows the pointer (M10: 0.5 s, 0.5 s and 9.5
   s) are an even change of the same shapes, a `highlight` for the comparison. So is the control bar of a slide show
   while it fades in or out (M27: 3 lines of 0.5 s, and one of 16 s for the time it was gone).
-- **`highlight only` for 1 s or less.** A `highlight` answer counts from its first sample, so that a selection made
-  and taken away within a second has its line. Of the 15 lines that stand for 1 s or less, 4 are such selections or
-  highlights of text; 5 are only a pointer or a hover effect (the pictures of M08 among them), 5 the rating icons (2)
-  and the control bar (3), and 1 the folder that opened.
-- **A rule that would take most of these lines out, measured and not adopted here.** If a run of `highlight` answers
-  counted only when it is longer than the settling time, as a run of letters does, 18 of the 43 lines would go and
-  every frame would stay (replayed on the 12 recordings that have lines; with the rule of the engine the same replay
-  gives the entries of the engine on each). Gone: the timer, 2 of the 3 lines on rating icons, the 4 on the control
-  bar, the 6 for a pointer or a hover effect, the folder, and 4 selections or highlights of text of 1 s or less. Kept:
-  the 11 `text changed` lines and 14 `highlight only` ones, 12 of them selections or highlights of text that stand for
-  1.5 s or more (the other 2: the status bar, and the third line on the rating icons, which the rule cuts from 9.5 s
-  to 1.5 s). It is not in the engine: it takes 4 true lines with it, it leaves the 3 frames of the timer as they are,
-  and every number of this section is of the engine as it is.
+- **`highlight only` for 1 s or less.** In this measurement a `highlight` answer counted from its first sample, so
+  that a selection made and taken away within a second had its line. Of the 15 lines that stand for 1 s or less, 4
+  are such selections or highlights of text; 5 are only a pointer or a hover effect (the pictures of M08 among them),
+  5 the rating icons (2) and the control bar (3), and 1 the folder that opened.
+- **The rule that takes most of these lines out** (in the engine since 2026-12-26; the other numbers of this section
+  are of the engine before it, unless they say otherwise). A run is a row of samples with the same answer, and a run
+  of `highlight` answers counts only when it stays for the settling time, as a run of letters does: three samples in
+  a row at the defaults. On the 29 recordings 18 of the 43 lines go, one gets shorter, and every frame and every
+  image stays (the engine with the rule was run on the 12 recordings that have lines; the other 17 have no entry to
+  lose). Gone: the timer, 2 of the 3 lines on rating icons, the 4 on the control bar, the 6 for a pointer or a hover
+  effect, the folder, and 4 selections or highlights of text of 1 s or less. A line goes from the first to the last
+  moment noted, so 3 of the 18 stood for longer and were made of short runs only: the timer (6 s), a pointer or
+  hover effect (2.5 s) and the control bar while it was gone (16 s). Kept: the 11 `text changed` lines and 14
+  `highlight only` ones, 12 of them selections or highlights of text that stand for 1.5 s or more (the other 2: the
+  status bar, and the third line on the rating icons, which the rule cuts from 9.5 s to 1.5 s). By recording: M08
+  6 → 1, M10 4 → 2, M18 3 → 2, M21 9 → 4, M24 7 → 6 and M27 4 → 0; M05, M09, M13, M20, M23 and M26 keep theirs (1, 3,
+  1, 1, 3 and 1). That is 25 lines in 11 recordings. The rule takes 4 true lines with it and leaves the 3 frames of
+  the timer as they are. It does not ask what the highlight is: whatever the comparison takes for the same text on
+  another background and stays for more than a second still gets its line, a hover effect that rests on a text or
+  icons that fill under the pointer included.
+- **Why the rule is in the engine now: what the analyst wrote with and without it.** For the 19 recordings in which
+  the two runs differ by a frame with text or have a line, the batch reports of the analyst were written with the
+  prompts and the models of the workflow, twice, and for each of the 43 lines two readers who did not know which
+  version they had said whether what the report tells about the region helps, is neutral or misleads; a third, who
+  tried to refute them, read the reports that say something about the region. Without the rule the report helps on
+  28 lines, is neutral on 7 and misleads on 8; with it, on 26, 15 and 2 (the 13 batches that the rule changes were
+  written again with it, twice; the other lines keep the answers above). Without any line, as on `main`, it is 13,
+  25 and 5. With the two readers alone it is 27, 10 and 6 without the rule, 26, 16 and 1 with it, and 13, 26 and 4
+  without any line; 8 of these classes are next to the limit between two of them (6 of the run without the rule, 2
+  of the run without any line). The 6 lines that stop misleading are in M08 and M21: the report spoke of a highlight
+  where a pointer passed (4), a folder opened and the timer counted; on 4 of them the report now helps, and on 2 it
+  is neutral. In exchange 6 lines that helped are neutral now: 4 effects of the pointer, an animation, and a
+  selection of 0.5 s that the report no longer mentions. These readers saw the pointer in more lines than the first
+  ones did: in 2 of the 4 selections that go, and in 1 of the 12 that stay.
+- **The four recordings above were not run with the rule:** their files were no longer at hand. Of their 24 lines
+  with the timeline, 7 are `highlight only` and stand for 1 s or less, so the rule takes them out: by the readers of
+  those recordings, 5 of the 7 are selections of text, 1 a pointer or a hover effect and 1 something else. So the
+  rule costs 4 true lines on the 29 recordings and 5 more on these four. The 4 `text changed` lines stay; the two
+  of 2.5 and 3 s can get shorter, because a short highlight at the start or at the end of an entry no longer
+  counts (on the 29 recordings none of the 11 did). For the other 13 `highlight only` lines (1.5 to 38 s) the
+  measurement kept the entries and not their runs: it is not known which of them stay or get shorter.
 - **A state of 1.5 to 2.5 s beside a block, kept only without the comparison** (the menu of M23, the build message of
   M26). Both runs see the change start, and with the comparison on the pending change is smaller. In M23 the last kept
   frame is another one, which a block made 9.5 s earlier: 1744 px against 2948. In M26 it is the same frame in both
@@ -930,8 +962,9 @@ same edit earlier. Not every one does: of the 65 such frames that a block made o
 that was found in no other kept frame of the recording, 29 a text that another kept frame shows too (a tooltip a
 little away, a link address that comes back), 9 a state in between and 3 no text. A `Masked:` line of the batches
 should be over text, never over a webcam, a participant tile or a speaking ring: none of the 67 lines of the 33
-recordings is. One is over a small timer, and four are over icons or pictures of a page that change under the pointer
-(above).
+recordings was. One was over a small timer, and four were over icons or pictures of a page that change under the
+pointer (above); with the rule for highlights that do not stay, one of the 25 lines left on the 29 recordings is over
+such icons, and none over a clock.
 
 Sources of the four recordings (file pages on Wikimedia Commons, with the license of each):
 - A: <https://commons.wikimedia.org/wiki/File:Small_wiki_toolkits_2021_-_Debugging_templates_workshop.webm> (CC BY 3.0)

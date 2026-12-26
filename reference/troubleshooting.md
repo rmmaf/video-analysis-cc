@@ -376,7 +376,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   The `Masked:` line of the batch says where and when; with `text changed`, the region showed text that neither
   that image nor the next one shows. With a video or such a webcam in the block, a selection that fast, or a
   caret, a clock or a trembling pointer in the text while a video or such a webcam elsewhere moves a lot, the
-  region is not compared at all and there is no line either. A text that went back to a version that an
+  region is not compared at all and there is no line either. Nor is there one for a selection that was made and
+  taken away within a second, though the region is compared. A text that went back to a version that an
   earlier image shows has neither a frame nor a line until the mask goes away, up to 25 s after the last
   selection.
 - **What to do:** a webcam next to the text: make sure the webcam timeline ran (the DeepFace environment of
@@ -405,13 +406,14 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **What to do:** nothing when the images are few. Manual only: `--no-block-compare` on the prepare command
   line; a real edit in a masked text is then missed.
 
-### A `Masked:` line over a small clock, or over icons or pictures
+### Frames of a small clock, or a `Masked:` line over icons
 
 - **Cause:** a clock or a timer whose tick changes a piece wider than a pointer (very small digits, about 5 px
   tall at 640×360, with an icon beside them that changes too) is not what the ticker rule looks for, so it is
-  compared as a text: a `highlight only` line, sometimes a frame in which only its digits differ. Icons or small
-  pictures whose look changes evenly under the pointer (rating stars that fill, a picture that fades), and a
-  control bar that fades in and out, can get a `highlight only` line too.
+  compared as a text: sometimes a frame in which only its digits differ. Icons whose look changes evenly under
+  the pointer and stays so for more than a second (rating stars that fill) can get a `highlight only` line, and
+  so can a hover effect that rests on a text for that long. What comes and goes within a second gets none: a
+  highlight is noted when it stays for the settling time.
 - **What to do:** nothing: no content is missed. When a clock keeps giving frames, `--ignore-region x,y,w,h`
   on it.
 

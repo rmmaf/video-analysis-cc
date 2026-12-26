@@ -348,13 +348,19 @@ of an earlier image.
 The other way round, a text that never stops (a log, live captions) counts as edits; the limit of frames per
 block, below, contains it. A pause of 1 s in the typing gives the state in between a frame, as it does outside
 the mask. Initials in an avatar count as text the first time they are seen. A browser status bar or a tooltip
-is text: it can give a `Masked:` line, sometimes a frame. A clock or a timer whose tick changes a piece wider
-than a pointer is not what the ticker rule looks for and is compared as a text: in one recording a timer with
-digits about 5 px tall at 640×360 and a small icon that changes with them (one piece 24 to 30 px wide) got 3
-frames and a `highlight only` line. Icons or small pictures of a page whose look changes evenly under the
-pointer (rating stars that fill, a picture that fades), and a control bar that fades in and out, can get a
-`highlight only` line, and a row of icons whose shapes change can get a frame. A `highlight only` line can also
-stand for a pointer or a hover effect over the text, mostly for 1 s or less (2.5 s in one case). In a recording
+is text: it can give a `Masked:` line, sometimes a frame. A highlight is noted when it stays for the settling
+time, as other text is: a selection made and taken away within a second gives no line, and neither does a
+pointer or a hover effect that passes over the text, a picture that fades or a control bar that fades in and
+out. On 29 recordings that took out 18 of 43 lines and no frame: the 6 that the readers put down to a pointer or
+a hover effect alone, 8 on icons, a control bar, a timer and a folder that opened, and 4 selections or
+highlights of text of 1 s or less (a line goes from the first to the last moment noted, so 3 of the 18 stood for
+2.5 to 16 s and were made of such short moments only). What stays for more than a second is noted whatever it
+is: a pointer or a hover effect that rests on a text can still give a `highlight only` line. A clock or a timer
+whose tick changes a piece wider than a pointer is not what the ticker rule looks for and is compared as a text:
+in one recording a timer with digits about 5 px tall at 640×360 and a small icon that changes with them (one
+piece 24 to 30 px wide) got 3 frames. Icons of a page whose look changes evenly under the pointer and stays so
+for more than a second (rating stars that fill) can get a `highlight only` line, and a row of icons whose shapes
+change can get a frame. In a recording
 that is itself about 640×360 and compressed, the compression noise of a text can count as other letters: a
 selection alone, of any contrast, can then get an image of its own, sometimes more than one, or a `Masked:` line
 that says the text changed. It is rare at 852×480 and was not seen from 1280×720 up; `--no-block-compare` gives
