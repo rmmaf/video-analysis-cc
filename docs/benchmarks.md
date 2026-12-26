@@ -96,7 +96,7 @@ doubtful, but their content appears in a frame of the other run at most 2 s away
 ## What the second run costs
 
 Since `dedup-1.4` the engine runs twice over the samples of one decode, and the frames that only the second run keeps,
-of a state that no other frame shows, are added
+of a state that the first has no image of at that time, are added
 ([the union of two runs](design-deterministic.md#37-the-union-of-two-runs)). Measured on 29 public recordings
 (140,706 samples at 2 samples per second), with the webcam timeline:
 
@@ -110,7 +110,7 @@ of a state that no other frame shows, are added
 - **Per recording**, the second run took 3 to 20 s of CPU, for 1,364 to 7,774 samples. The merge took 0.16 s at
   most.
 - **Memory:** the samples that the merge compares are held until the end, about 63 KB each and 32 MB in the recording
-  with the most. The second run also has its own window of the last samples, about 17 MB at 640×360.
+  with the most. The second run also has its own window of the last samples, about 16.6 MB at 640×360.
 - **Images:** 25 more to read, 4,717 to 4,742 (+0.5%), and 2 revisits, in 10 of the 29 recordings. What they show is in
   section 11 of [`tests/data/calibration.md`](../tests/data/calibration.md).
 

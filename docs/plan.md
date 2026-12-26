@@ -20,9 +20,10 @@ What real use changed in this plan; where they diverge, this holds and not the t
 - **Masked text (`dedup-1.3`, `render-1.4`):** a text that is selected and unselected with the mouse again and again recurs like a speaker ring, so the recurrence criterion masks it, and an edit made there gave no frame. The mask stays, and a block in which nothing else keeps changing (no webcam, no video) is now compared apart, without the even change of the background: an edit becomes a frame, a selection does not. `frames.json` records these blocks (`masked_blocks`), the batch shows them in a `Masked:` line, and the analyst's role says how to read it. `--no-block-compare` (manual use) turns the comparison off. The thresholds come from synthetic scenes. Four public recordings were measured afterwards, then 29 more, and what they changed is in `tests/data/calibration.md`, section 10 (the last of it: a highlight is noted in `masked_blocks` only when it stays for the settling time).
 - **Two runs, one list (`dedup-1.4`):** the comparison of the masked text also let go a few short states of the screen
   that the engine without it keeps. The engine now runs twice over the same decode, with and without the comparison,
-  and the frames of the second run that show a state in no other frame are added (`"origin": "plain"` in
-  `frames.json`). The batches, the prompts and the roles stay as they are. `--no-union` (manual use) turns it off, and
-  so does `--no-block-compare`. The rule and its limits are in `docs/design-deterministic.md`, section 3.7.
+  and the frames of the second run that show a state which the first has no image of at that time are added
+  (`"origin": "plain"` in `frames.json`). The batches, the prompts and the roles stay as they are. `--no-union`
+  (manual use) turns it off, and so does `--no-block-compare`. The rule and its limits are in
+  `docs/design-deterministic.md`, section 3.7.
 
 ## Context
 

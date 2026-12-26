@@ -321,8 +321,9 @@ def test_a_frame_of_the_plain_run_refused_as_a_camera_view_is_told_as_one(explai
      "frame 2 of the plain run (settled) -> not on the list: nothing new against F0003; moving area ",
      "against the picture of the first run before it: cursor, after it: same"),
     (a_page_that_comes_back, {}, 42,
-     "frame 3 of the plain run (settled) -> not on the list: a screen that the plain run had seen before, and no "
-     "return from an added state; moving area ", "webcams 0.00 (from 0.5)"),
+     "frame 3 of the plain run (settled) -> not on the list: a screen that the plain run had seen before, and the "
+     "first run has a frame of that moment, the frame before it on the list shows that screen already, or no "
+     "earlier frame of the list stands for the one that it repeats; moving area ", "webcams 0.00 (from 0.5)"),
 ], ids=["answered", "nothing new", "a revisit of both runs"])
 def test_a_frame_of_the_plain_run_that_is_not_on_the_list_says_why(explained, draw, kw, sample, starts, ends):
     stream, e = scene(draw, **kw)
@@ -422,6 +423,46 @@ def test_a_frame_compared_with_a_frame_that_a_picture_of_another_sample_answers_
     assert union_lines(explain._union_notes(eng, 40))[1] == (
         "compared with sample 21, the frame before it in its own run (F0002 stands for it on the list); F0002 comes "
         "before it on the list")
+
+
+LEFT_OUT = ("not on the list: a screen that the plain run had seen before, and the first run has a frame of that "
+            "moment, the frame before it on the list shows that screen already, or no earlier frame of the list stands "
+            "for the one that it repeats; moving area ")
+
+
+def test_a_revisit_of_the_plain_run_that_is_left_out_has_one_of_the_three_reasons_of_its_line():
+    """On drawn timelines, one for each reason that the line gives."""
+    def stub(a, b):
+        m, _pic = merged(a, b)
+        return m, SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
+                                  b=SimpleNamespace(decisions=decisions(b), inspect={}))
+
+    # the first run has a frame of that moment: the plain run goes back from an added state, and that frame ends it
+    m, eng = stub([PAGE_A, PAGE_B, (52, "E", 51, None), PAGE_D],
+                  [PAGE_A, PAGE_B, (40, "C", 38, None), (50, "B", 48, 1), (62, "X", 60, None), PAGE_D])
+    assert listing(m) == "a@2[0] a@20[18] b@40[38] a@52[51] b@62[60] a@80[78]"
+    up, did = union_lines(explain._union_notes(eng, 50))
+    assert up.startswith("F0003, a frame of the plain run, is up on the list at this sample; ")
+    assert did.startswith("frame 4 of the plain run (settled) -> " + LEFT_OUT)
+    # the frame that the plain run kept next was compared with that revisit, which is not on the list
+    assert union_lines(explain._union_notes(eng, 62))[1] == (
+        "compared with sample 50, the frame before it in its own run (not on the list); F0004 comes before it on the "
+        "list")
+
+    # the frame before it on the list shows that screen already: no added state is up
+    m, eng = stub([PAGE_A, PAGE_B, PAGE_D], [PAGE_A, PAGE_B, (40, "B", 38, 1), PAGE_D])
+    assert listing(m) == "a@2[0] a@20[18] a@80[78]" and m.outcomes[2]["outcome"] == "revisit"
+    [did] = union_lines(explain._union_notes(eng, 40))
+    assert did.startswith("frame 3 of the plain run (settled) -> " + LEFT_OUT)
+
+    # no earlier frame of the list stands for the one that it repeats: that one was refused as a camera view
+    m, eng = stub([PAGE_A, PAGE_B, PAGE_D],
+                  [PAGE_A, PAGE_B, (40, "C", 38, None, "heartbeat"), (50, "X", 48, None), (60, "C", 58, 2), PAGE_D])
+    assert listing(m) == "a@2[0] a@20[18] b@50[48] a@80[78]"
+    assert [o["outcome"] for o in m.outcomes[2:5]] == ["camera", "added", "revisit"]
+    up, did = union_lines(explain._union_notes(eng, 60))
+    assert up.startswith("F0003, a frame of the plain run, is up on the list at this sample; ")
+    assert did.startswith("frame 5 of the plain run (settled) -> " + LEFT_OUT)
 
 
 def test_an_added_frame_at_the_sample_of_a_revisit_that_gave_way_says_what_the_first_run_took_it_for():

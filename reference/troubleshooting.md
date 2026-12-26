@@ -412,7 +412,7 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 - **Cause:** often the union, which adds the frames that only the engine without the comparison of masked text
   keeps. It adds them for the short states that the first run lets go, and not every one is useful: on 29
   recordings it added 25 images, 10 of them useful; the other 15 showed a camera, a transition, a near copy of a
-  page, a pointer over a button, the edge of a webcam tile or a text already seen. A frame that it added has
+  page, a pointer over a button or a text already seen. A frame that it added has
   `"origin": "plain"` in `frames.json` (`cache/<slug>-<fp8>/frames-<h8>/`). Many revisits in a row (`· = Fxxxx`,
   no new image) while someone selects a text beside a webcam can come from it as well.
 - **To see why a frame was kept** (manual use): `scripts/explain.py --frames-json <frames.json> --frame F0042`.

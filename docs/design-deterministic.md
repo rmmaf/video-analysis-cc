@@ -7,9 +7,9 @@
 > - Defaults: the calibrated ones of `ALGO_VERSION = "dedup-1.1"` (`DEDUP_DEFAULTS` and `OUTPUT_DEFAULTS` in `scripts/va/__init__.py`), which replace those of §3.6 and the `dedup-1.0` in the examples.
 > - Masked blocks (`dedup-1.3`, `render-1.4`; not in the original spec): a block of the hot mask in which no cell has a high duty (a text that is selected again and again, not a webcam) is compared apart. With `block_compare` on, a webcam of `ignore_timeline` comes before the blocks: it is no part of one, and the rest of the screen is read without it (but for the layout cuts, which are found on the whole screen). The text is in §3.3 ("Masked blocks"), §3.4, §3.6, §6 (`masked_blocks`, the `Masked:` line), §9 (`text_selection`) and §11 (known limits).
 > - The union (`dedup-1.4`; not in the original spec): the engine runs twice over the same decode, with and without
->   `block_compare`, and the frames that only the second run keeps, of a state that no other frame shows, are added to
->   the list. The text is in §3.7. It also touches §1, §2, §3.1 (the lockstep loop), §3.6, §6 (`origin`), §7, §9 and
->   §11 (item 3).
+>   `block_compare`, and the frames that only the second run keeps, of a state that the first has no image of at that
+>   time, are added to the list. The text is in §3.7. It also touches §1, §2, §3.1 (the lockstep loop), §3.6,
+>   §6 (`origin`), §7, §9 and §11 (item 3).
 
 I have what I need. My recommendations rest on measurements I took on this machine. I timed decode and pipe throughput, JPEG sizes and color accuracy, the `fps`-filter timestamp grid, and keyframe intervals. I also checked a survey of all 64 `.vtt` files on disk and a frame-by-frame diff of the 128-frame baseline.
 
@@ -207,7 +207,7 @@ ffmpeg -hide_banner -nostdin -loglevel error -skip_frame:v noref [-ss S -t D] -i
 
 **Safety net:** if a JPEG is larger than 480 KB, re-encode it with Pillow at q=85 and mark `reencoded: true`.
 
-**Memory:** analysis ring ~16 MB and activity ring < 2 MB, each twice with the union (one per run); spool ~12 MB
+**Memory:** analysis ring ~16.6 MB and activity ring < 2 MB, each twice with the union (one per run); spool ~12 MB
 (on disk: also the held JPEGs of step 4); and the gray samples that the union holds (§3.7).
 Peak RSS should stay under 400 MB.
 
@@ -370,7 +370,8 @@ So the engine runs twice over the samples of one decode, and the two lists are m
 - **Run A** is the engine as configured, with `block_compare`.
 - **Run B**, the plain run, has the same parameters with `block_compare` off.
 
-Every picture of A stays. A frame of B is added when it shows a state of the screen that no frame of A shows.
+Every picture of A stays. A frame of B is added when it shows a state of the screen that A's pictures of that time
+do not show: the three questions below.
 
 **When it works.** With `union` and `block_compare` true and `hot_mode` `windowed`. In every other case there is one run
 and its list. `--no-union` turns the union off; so do `--no-block-compare` and `--hot-mode off`, because without masked
@@ -393,27 +394,36 @@ enough to leave the frame out; with three times no, it is added.
 3. **Is it nothing new?** It is when `classify` (§3.2) says `same` against the picture that A shows before it, or
    against the one that A shows after it. The px compared are those that B compared at that sample: outside the
    ignored regions and outside B's hot mask of that sample. (The cells of the hot segment around it are those of
-   its whole time; a place that gets hot later was compared when the frame was kept.) While an added state is up,
-   `cursor` is enough against the picture before: the screen came back, and the frame goes in as a revisit.
+   its whole time; a place that gets hot later was compared when the frame was kept.) While a frame of B is up on
+   the list (an added state, or the return from one) and A has no frame of that moment, `cursor` is enough against
+   the picture before: the screen came back, and the frame goes in as a revisit, unless the list shows that picture
+   there already.
 
 **Revisits.**
 - A revisit of A does not answer for a new picture of B. When it is within `settle_s` of that picture, the picture
   takes its place; no image is lost.
-- A revisit of B goes in, with no image, only where A has no frame of the same moment and the list shows another
-  picture. As a rule it is the return from an added state, or an added picture that comes back; it can also be a
-  return to a picture of A that A itself let go. It names the frame of A when the
-  comparator says that the screen is that one: B does not see an edit under its mask, and A's image has the newer text.
-  When no picture of the list stands for the frame that B revisits (a camera view that was refused, or a moment at
-  which A had another screen), the revisit goes in only in that way: as the return to the picture that A shows before
-  it.
-- With `--no-revisit` such a frame, and the camera view that ends an added state, goes in at the same place with its
-  own picture: no frame of the list is a revisit.
+- A revisit of B that is not a camera view goes in, with no image, only where A has no frame of the same moment and
+  the list shows another picture. As a rule it is the return from an added state, or an added picture that comes
+  back; it can also be a return to a picture of A that A itself let go. It names the frame of A when the comparator
+  says that the screen is that one (`same`; `cursor` too, unless the picture that comes back is an added one, which
+  keeps its own mark): B does not see an edit under its mask, and A's image has the newer text. When no
+  picture of the list stands for the frame that B revisits (a camera view that was refused, or a moment at which A
+  had another screen), the revisit goes in only in that way: as the return to the picture that A shows before it.
+  (A camera view, new to B or a revisit of B, can end an added state: below.)
+- With `--no-revisit` no frame of the list is a revisit. The runs make none, and what the merge would put on the
+  list as a return, or as the camera view that ends an added state, goes in at the same place with its own picture.
 
 **Where an added state ends.** At the first of these:
 - the next added frame, or the return to a picture of the list (a revisit);
 - a camera view that B kept: the list goes back to the picture that A shows there;
-- the next frame of A. That frame starts earlier than in A when B had already captured its screen, and later when A
-  dated its change from before the added capture: then it starts where B saw the added state end.
+- the next frame of A.
+
+**Where a frame of A that comes right after a frame of B starts** (after an added frame, a return, or a camera view
+that ended an added state). Earlier than in A, where B first saw its screen, when the frame of B right after that
+one was captured before A's own start, A's frame stands for it (the same moment, or question 3 found the two the
+same) and the comparator finds no change between the two. Otherwise later than in A, where that frame of B ends in
+its run, when A dated its change from the capture of that frame or before and captured its own frame no earlier
+than that end. In every other case where A dated it, and not before the sample after the capture of that frame of B.
 
 **Masked blocks** are those of A. A `content` entry loses the time in which an added picture is on the list, because
 that picture shows what was there. The entries are cut at the frames of the merged list, and a piece that such a cut
@@ -423,7 +433,8 @@ leaves and that is not longer than the settling time is dropped.
 - `frames.json`: a frame added from B has `"origin": "plain"`, and a frame of A has no `origin`. `kind`, `change` and
   `hot_frac` are those of the run that kept the frame. `change` is against the previous frame of that run, so for an
   added frame, and for the frame of A right after one, it is not always against the frame before it on the list. It
-  is not computed again. The first frame of the list is the only `first`: when B's first frame comes before A's, the
+  is not computed again. The first frame of the list is the only `first`, with the `change` of a first frame (the
+  whole screen) also when its own run had a frame before it. When a frame of B comes before A's first frame, the
   one of A becomes `settled` and keeps its full `change`.
 - The hot segments and the warning about camera-like segments are A's. The ids, the density, the suggested regions
   and the masked blocks are those of the merged list.
@@ -447,8 +458,11 @@ second run costs is in [`benchmarks.md`](benchmarks.md#what-the-second-run-costs
 - A state that both runs miss is still missed.
 - A frame of B that is refused as a camera view is lost even when it has text (on one of 29 recordings, a chat that is
   projected behind a filmed speaker).
+- A state within `motion_interval_s` of a picture of A that answers for the same moment (question 1) is not added,
+  although nothing says that the two images are equal.
 - A return to a camera view that was refused ends nothing when the view does not move any more and the picture that A
-  shows before it is another screen: the added state goes on to A's next frame. (A view that still moves ends it.)
+  shows before it is another screen: the added state goes on to the next frame of the list. (A view that still moves
+  ends it, when A has a picture before it to go back to.)
 - An added state is cut down to its capture when A dated its next frame from before that capture, and captured it
   before B saw the state end.
 - The same screen kept twice by B is added twice.

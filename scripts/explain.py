@@ -22,7 +22,8 @@ With the union (params.union) the replay is the two runs and their merge, as in 
 frame that the union added (origin "plain") is explained by the plain run, which kept it; every other
 item by the run with the block comparison. The lines that begin with "union:" say what the merge did
 with a frame that the plain run kept at that sample, which frame the item was compared with when that
-is not the one before it on the list, and where its own run dated it when the list moved its start.
+is not the one before it on the list, and where its own run dated it when the list moved its start
+(the first frame of the list has neither of these two: for it, the kind that it had in its own run).
 --top-ignored leaves out the samples at which a picture that the union added is up: what the first run
 ignored there, it ignored against another screen than the one that the list shows.
 
@@ -144,8 +145,9 @@ def _union_notes(eng: Engines, k: int) -> list[str]:
         by = None if o["by"] is None else frame_id(o["by"], total)
         at = None if o["frame"] is None else frame_id(o["frame"], total)
         what = {"answered": f"not on the list: {by} is the picture of the same moment",
-                "revisit": "not on the list: a screen that the plain run had seen before, and no return from an "
-                           "added state",
+                "revisit": "not on the list: a screen that the plain run had seen before, and the first run has "
+                           "a frame of that moment, the frame before it on the list shows that screen already, or "
+                           "no earlier frame of the list stands for the one that it repeats",
                 "camera": "not on the list: a camera view",
                 "same": f"not on the list: nothing new against {by}",
                 "added": f"{at}, with its picture",

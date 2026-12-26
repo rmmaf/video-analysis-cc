@@ -5,7 +5,8 @@ Run A is the engine as configured, with ``block_compare``: it keeps an edit that
 a masked block makes also becomes the reference of the whole screen, and beside a webcam of the ``ignore_timeline``
 its mask is larger, so run A lets go some short states of the screen that the engine without the block comparison
 keeps. Run B ("plain") is that engine: the same parameters with ``block_compare`` off, fed with the same samples.
-The merge keeps every picture of A and adds the frames of B that show a state which no frame of A shows.
+The merge keeps every picture of A and adds the frames of B that show a state which A's pictures of that time do
+not show.
 
 A frame m of B that has a picture of its own is added unless one of these holds, asked in this order:
 
@@ -20,24 +21,32 @@ A frame m of B that has a picture of its own is added unless one of these holds,
    ``ignore_timeline`` cover WEBCAM_MAX of it.
 3. NOTHING NEW. The engine's own comparator says "same" for m against the picture that A shows before it or the
    one that A shows after it, over the px that B compared at m (no ignored region, no webcam of the timeline, no
-   cell of B's hot mask at m). While a frame of B is up on the merged list, "cursor" is enough against the picture
-   before: that is the engine's own test for a screen that came back, and m goes in as a revisit of that picture,
-   with no image.
+   cell of B's hot mask at m). While a frame of B is up on the merged list and no frame of A is of the moment of
+   m, "cursor" is enough against the picture before: that is the engine's own test for a screen that came back, and
+   m goes in as a revisit of that picture, with no image (unless the list shows that picture there already).
 
 A revisit of A does not answer for a picture that B took as new: within ``settle_s`` of m, m takes its place (no
-image is lost). A revisit of B goes in, with no image, only where no frame of A is of that moment and the list
-shows another picture there. It names the picture that stood for its original, or the one that A shows before it
-when the comparator says that the screen is that one: B does not see an edit under its mask, and A's frame has the
-newer text. A revisit whose original no picture of the list stands for (it was a camera view, or A had another
-screen then) goes in only in that second way.
+image is lost). A revisit of B that is not a camera view goes in, with no image, only where no frame of A is of
+that moment and the list shows another picture there. It names the picture that stood for its original, or the one
+that A shows before it when the comparator says that the screen is that one ("same"; "cursor" too, unless an added
+picture stood for its original: that one keeps its mark): B does not see an edit under its mask, and A's frame has
+the newer text. A revisit whose original no picture of the list stands for (it was a camera view, or A had another
+screen then) goes in only in that second way. (A camera view, new to B or a revisit of B, can end an added state:
+below.)
 
-With ``--no-revisit`` a frame of B that would go in as a revisit goes in at the same place with its own picture,
-also the camera view that ends an added state: no frame of the list is a revisit.
+With ``--no-revisit`` no frame of the list is a revisit. The runs make none, and what the merge would put on the
+list as a return, or as the camera view that ends an added state, goes in at the same place with its own picture.
 
-An added state ends where B saw it end: with a return to a picture of the list (a revisit), with a camera view
-that B kept (the list goes back to the picture that A shows there, unless A's next frame has begun), or with the
-next frame of A. That frame starts where B first saw its screen when B captured that screen before A's own start,
-and where B saw the added state end when A dated its change from before the added capture.
+An added state ends where the next frame of the list starts: the next added frame, a return to a picture of the
+list (a revisit), a camera view that B kept (the list goes back to the picture that A shows there, unless A's next
+frame has begun), or the next frame of A. A frame of A that comes right after a frame of B on the list (an added
+one, a return, or such a camera view) starts:
+- where B first saw its screen, when the frame of B right after that one was captured before A's own start, A's
+  frame stands for it (it is of the same moment, or question 3 found the two the same) and the comparator finds no
+  change between the two;
+- else where that frame of B ends in its run, when A dated its change from the capture of that frame or before and
+  captured its own frame no earlier than that end;
+- else where A dated it, and not before the sample after the capture of that frame of B.
 
 Masked blocks are A's. A ``content`` record loses the time in which an added picture stands on the list. Records
 are cut at the frame boundaries of the list, and a piece that such a cut leaves and that is not longer than the
@@ -73,8 +82,9 @@ class Merged:
     """The frames of a run, or of two runs merged.
 
     ``decisions`` are numbered from 1 in the order of their capture: ``n``, ``same_as`` and ``start_sample`` are
-    those of this list, the first frame is its only ``first``, and every other field is the one of the run that
-    kept the frame. ``outcomes`` has one record for each frame of B, in B's order: ``n`` and ``sample`` in B,
+    those of this list, the first frame is its only ``first`` (with the change of a first frame, the whole screen,
+    when its own run had a frame before it), and every other field is the one of the run that kept the frame.
+    ``outcomes`` has one record for each frame of B, in B's order: ``n`` and ``sample`` in B,
     ``outcome`` (``answered`` | ``camera`` | ``same`` | ``revisit``: not on the list; ``added``: on it with its
     picture; ``returns`` | ``closes``: on it as a revisit, or with its own picture under ``--no-revisit``),
     ``frame`` (its number on the list, or None), ``by`` (the frame of the list that answers for it, that it equals,

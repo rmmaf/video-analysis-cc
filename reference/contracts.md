@@ -438,9 +438,9 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   that key; a frame of the first run does not have the key. `origin` appears only when `params.union` is true,
   and never with `params.block_compare` false or `params.hot_mode` `off`: the engine then runs once. A
   `frames.json` from before `dedup-1.4` has neither `origin` nor `params.union`, and was made without the union.
-  - `kind` `first` is the first frame of the list, and only that one, whichever run it comes from. When it comes
-    from the plain run, the frame with which the first run began is `settled` and keeps a `change` of the whole
-    screen.
+  - `kind` `first` is the first frame of the list, and only that one, whichever run it comes from; its `change`
+    is that of a first frame, the whole screen. When it comes from the plain run, the frame with which the first
+    run began is `settled` and keeps a `change` of the whole screen.
   - `change` (`frac`, `bbox`, `blobs`) and `hot_frac` are the values of the run that kept the frame, against the
     previous frame **of that run**. For an added frame, and for the frame right after an added one, that may not
     be the frame before it on the list.

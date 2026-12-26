@@ -1032,12 +1032,14 @@ Sources of the 29 recordings (file pages on Wikimedia Commons, with the license 
 `main` (`dedup-1.2`) keeps a few short states of the screen that the engine with the block comparison lets go ("Only
 without the comparison", section 10). By default the engine now reads the samples twice: the run as configured (the
 first run) and the same engine with `block_compare` off (the plain run). The two lists are merged: every image of the
-first run stays, and a frame of the plain run is added when no frame of the first shows its state. The rule is the
-docstring of `scripts/va/union.py`; `reference/parameters.md` has it in short ("How a frame becomes unique", item 10).
+first run stays, and a frame of the plain run is added when the first has no image of its state at that time. The
+rule is the docstring of `scripts/va/union.py`; `reference/parameters.md` has it in short ("How a frame becomes
+unique", item 10).
 
 **What was run.** The 29 recordings of section 10 (19.5 h, 140706 samples at 2 per second), with the webcam timelines
-of that measurement. Each one was decoded once, and its samples went through the two runs and the merge with the code
-of the stage (`Engines` of `scripts/va/union.py`). The three lists of a recording were compared with lists made before:
+of that measurement; the four recordings measured first in that section were not run, as their files were no longer
+at hand. Each one was decoded once, and its samples went through the two runs and the merge with the code of the
+stage (`Engines` of `scripts/va/union.py`). The three lists of a recording were compared with lists made before:
 
 - **The first run is the engine without the union.** On each of the 29 its list is that of `dedup-1.3`, frame by frame
   (sample, start, kind, revisit): 5247 frames, 4717 with an image of their own. Its masked-block records are those of
@@ -1097,9 +1099,10 @@ two positions of the list of M26.
 - Of the 25 added images, 24 were in that study: 10 are those useful frames, and the other 14 add nothing: 7 where
   the difference is not text (4 camera, 1 transition, 1 near copy of a page, 1 pointer over a button) and 7 with a
   text that brings nothing new.
-- The 25th, the one of M19, was not in the study and no judge read it. It adds nothing either: the slide is the one
-  of the image before it, and what differs is the edge of a webcam tile whose picture changed (164 px in two pieces,
-  at 640×360).
+- The 25th, the one of M19, was not in the study. Two blind judges read it afterwards, among four other frames of
+  that recording, and both call it a difference of the camera only, which a reader loses nothing without: the slide
+  is the one of the image before it, and another person is in the webcam tile. The tile is under the webcam timeline
+  and the mask; what the comparison saw is its lower edge (164 px in two pieces, at 640×360).
 
 These numbers need four caveats:
 

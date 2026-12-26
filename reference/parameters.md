@@ -284,15 +284,17 @@ and item 10 says how the two lists of frames become one.
       that was masked in that stretch; or the webcams of the timeline cover 50% or more;
     - the comparison of items 2 to 4, outside the ignored regions and the plain run's mask of that sample, finds
       it the same as the image that the first run shows before it or after it. A pointer alone is a difference
-      here, but not against the image before it while an added state is up: the screen is then back.
+      here, but not against the image before it while a frame of the plain run is up on the list (an added state,
+      or the return from one) and the first run has no frame of that moment: the screen is then back.
 
-    An added state ends where the plain run saw it end. When the screen goes back to an image of the list, the
-    list gets a revisit of it, without a new image (with `--no-revisit`, a frame with the image that the plain run
-    took there); a revisit of the first run gives way to an added image at most 1 s from it. The `Masked:` entries are those of the first run, cut where an added frame begins or ends; a
-    `text changed` one loses the time in which an added image is up. In `frames.json` an added frame has
-    `"origin": "plain"` ([`contracts.md`](contracts.md), section 4). The second run takes about 2 ms of CPU per
-    sample, some 16 s for an hour of video. The 20% and the 50% are constants of `scripts/va/union.py`, not
-    parameters: they were set on 29 public recordings and checked on no others.
+    An added state ends where the next frame of the list starts: as a rule, where the plain run saw it end. When
+    the screen goes back to an image of the list, the list gets a revisit of it, without a new image (with
+    `--no-revisit`, a frame with the image that the plain run took there); a revisit of the first run gives way to
+    an added image at most 1 s from it. The `Masked:` entries are those of the first run, cut where an added frame
+    begins or ends; a `text changed` one loses the time in which an added image is up. In `frames.json` an added
+    frame has `"origin": "plain"` ([`contracts.md`](contracts.md), section 4). The second run takes about 2 ms of
+    CPU per sample, some 16 s for an hour of video. The 20% and the 50% are constants of `scripts/va/union.py`,
+    not parameters: they were set on 29 public recordings and checked on no others.
 
 Each frame stores `start` (when the change began), `captured_at` (the instant of the image) and `end` (the
 start of the next one). The intervals are contiguous and cover the whole video; a cue belongs to the frame
@@ -387,8 +389,7 @@ plain run only, and the union has 10 of them. What stays lost:
 
 The union has limits of its own, all on the side of a frame too many or of an interval that is not exact:
 - An added image does not always bring something. On those recordings it added 25 images, and 15 of them show
-  nothing new: a camera, a transition, a near copy of a page, a pointer over a button, the edge of a webcam tile,
-  a text already seen.
+  nothing new: a camera, a transition, a near copy of a page, a pointer over a button, a text already seen.
 - A screen that the plain run kept twice can be added twice: an added image is compared with the images of the
   first run right before and after it, not with older ones nor with the other added ones.
 - Nothing limits the number of added revisits. A text selected every 3 s beside a webcam of the timeline, whose
@@ -396,7 +397,8 @@ The union has limits of its own, all on the side of a frame too many or of an in
   needs that coincidence: with a webcam that moves on its own, nothing was added.
 - When the screen goes from an added state back to one that was refused as a camera view when the plain run kept
   it, nothing moves in it now and the image that the first run shows there is another screen, the added state runs
-  on to the next frame of the first run. (A camera view that still moves ends it.)
+  on to the next frame of the list. (A camera view that still moves ends it, when the first run has an image before
+  it to go back to.)
 - An added state is cut at the instant of its image when the first run dated its next frame from before that image
   and took it before the plain run saw the state end.
 
