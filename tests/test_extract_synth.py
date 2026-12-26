@@ -10,7 +10,9 @@ import csv
 import hashlib
 import json
 import math
+import os
 import shutil
+import subprocess
 import sys
 import types
 from dataclasses import replace
@@ -728,6 +730,23 @@ def test_a_missing_spool_file_costs_a_second_pass_and_no_waiting(staged, rendere
     _assert_only_the_results(doc, out)
 
 
+def _kill_with_children(proc) -> None:
+    """Kill a decoder and what it started. ``ffmpeg`` can be a launcher (the ffmpeg.exe that Chocolatey puts on the
+    PATH is one): with the launcher alone killed, the real ffmpeg goes on writing into the pipe to the end of the
+    video, and the stage sees a decode that reached the end, with a bad exit code."""
+    cmd = (["taskkill", "/F", "/T", "/PID", str(proc.pid)] if os.name == "nt"
+           else ["pkill", "-KILL", "-P", str(proc.pid)])
+    try:
+        subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except OSError:                                      # it is on its way out already
+        pass
+
+
 def test_a_shared_decode_that_dies_is_redone_with_two_new_runs(staged, rendered, tmp_path, monkeypatch):
     """ffmpeg is killed when both runs have taken frames: what they had is dropped with them."""
     good, good_out = staged("moved_reference")
@@ -741,7 +760,7 @@ def test_a_shared_decode_that_dies_is_redone_with_two_new_runs(staged, rendered,
         found = push(run, gray)
         if run.used == 85 and len(procs) == 1:
             assert run.eng.a.decisions and run.eng.b.decisions
-            procs[0].kill()
+            _kill_with_children(procs[0])
         return found
 
     monkeypatch.setattr(extract, "start", starting)
