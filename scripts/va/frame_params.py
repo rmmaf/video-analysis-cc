@@ -206,7 +206,8 @@ def effective_frame_params(overrides: dict | None = None, *, strict: bool = True
 # What the engine does by default today and did not do when an older document was written: a frames.json or a
 # run.json that does not have the key was made without it. (A parameter that only tunes one of these needs no
 # entry: nothing reads it while its switch is off.)
-_ADDED_LATER = {"block_compare": False}    # dedup-1.3
+_ADDED_LATER = {"block_compare": False,    # dedup-1.3
+                "union": False}            # dedup-1.4
 
 
 def stored_frame_params(params: dict | None) -> dict:

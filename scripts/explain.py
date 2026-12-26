@@ -3,7 +3,7 @@
     python explain.py --frames-json PATH (--frame F0042 ... | --sample 812 ... | --top-ignored 12 |
                       --smallest 10 | --kind motion) [--out DIR] [--home PATH] [--no-cache]
 
-Replays the Analyzer over the gray analysis stream of the video in frames.json (decoded once and
+Replays the engine over the gray analysis stream of the video in frames.json (decoded once and
 cached in <workspace>/debug/calib/), with the params stored in frames.json, and writes one PNG
 panel per item to <workspace>/debug/ (or --out):
 
@@ -18,23 +18,36 @@ ignored sample it is R at that sample. --top-ignored N picks the largest diffs c
 cursor/same (likely false negatives); --smallest N the kept frames with the smallest change
 (likely false positives).
 
-A frames.json of an older version lacks the switches that came later; the replay takes them as off, as
-that version had them (no comparison of the masked blocks before dedup-1.3).
+With the union (params.union) the replay is the two runs and their merge, as in the frames stage. A
+frame that the union added (origin "plain") is explained by the plain run, which kept it; every other
+item by the run with the block comparison. The lines that begin with "union:" say what the merge did
+with a frame that the plain run kept at that sample, which frame the item was compared with when that
+is not the one before it on the list, and where its own run dated it when the list moved its start
+(the first frame of the list has neither of these two: for it, the kind that it had in its own run).
+--top-ignored leaves out the samples at which a picture that the union added is up: what the first run
+ignored there, it ignored against another screen than the one that the list shows.
+
+A frames.json of an older version lacks the parameters that came later; the replay takes them as that
+version had them (no block comparison before dedup-1.3, no union before dedup-1.4). When the replay is
+not the list of frames.json, a warning names the first frame that differs.
 """
 import sys
 
 sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
+import bisect  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
 
-from va.common import read_json, setup_console, workspace_home  # noqa: E402
+from va import ALGO_VERSION  # noqa: E402
+from va.common import frame_id, ms_to_s, read_json, s_to_ms, setup_console, workspace_home  # noqa: E402
 from va.dedup import CHANGE, Analyzer, effective_frame_params, label8  # noqa: E402
 from va.extract import gray_stream_cache  # noqa: E402
 from va.frame_params import stored_frame_params  # noqa: E402
 from va.probe import VideoInfo, probe_video  # noqa: E402
+from va.union import MOVING_MAX, WEBCAM_MAX, Engines  # noqa: E402
 
 
 def _info_from_doc(doc: dict) -> VideoInfo:
@@ -45,22 +58,115 @@ def _info_from_doc(doc: dict) -> VideoInfo:
         raise SystemExit(f"cannot open the video of this frames.json: {v['path']}")
 
 
-def _params(doc: dict) -> dict:
-    """The params of frames.json, as the engine that wrote it had them (a switch that it lacks came later)."""
-    return effective_frame_params(stored_frame_params(doc["params"]), strict=False)
-
-
-def _replay(doc: dict, info: VideoInfo, watch: set[int], gray: np.ndarray) -> Analyzer:
-    p = _params(doc)
-    an = Analyzer(p, tuple(doc["analysis_size"]))
-    an.watch = set(watch)
+def _replay(p: dict, size: tuple[int, int], gray: np.ndarray, watch=()) -> Engines:
+    """The run of frames.json again: the engine or, with the union, the two runs and their merge."""
+    eng = Engines(p, size, picture=gray.__getitem__)
+    for an in (eng.a, eng.b):
+        if an is not None:
+            an.watch = set(watch)
     for g in gray:
-        an.push(g)
-    an.finish()
-    return an
+        eng.push(g)
+    eng.finish()
+    eng.merge()
+    return eng
 
 
-def _panel(item: dict, an: Analyzer, out_path: Path, title: str) -> list[str]:
+def _listed(eng: Engines, doc: dict) -> tuple[list[tuple], list[tuple]]:
+    """(the frames of the replay, those of frames.json): number, sample, start in s, kind, same_as, origin."""
+    m, r0 = eng.merged, s_to_ms(doc["range"][0])
+    kept = [(d.n, d.sample, ms_to_s(r0 if d.n == 1 else r0 + eng.a.ms(d.start_sample)), d.kind, d.same_as, o)
+            for d, o in zip(m.decisions, m.origin)]
+    number = {f["id"]: i + 1 for i, f in enumerate(doc["frames"])}
+    return kept, [(i + 1, f["sample"], f["start"], f["kind"], number.get(f["same_as"]), f.get("origin", ""))
+                  for i, f in enumerate(doc["frames"])]
+
+
+def _not_the_document(kept: list[tuple], ref: list[tuple], doc: dict) -> str:
+    i = next((i for i, (x, y) in enumerate(zip(kept, ref)) if x != y), min(len(kept), len(ref)))
+    sample = (ref[i] if i < len(ref) else kept[i])[1]
+    version = doc.get("algo_version")
+    why = (f"frames.json was written by {version}, this is {ALGO_VERSION}" if version != ALGO_VERSION
+           else "params or decoder changed?")
+    return (f"warning: the replay kept {len(kept)} frames, frames.json has {len(ref)}; they differ from frame "
+            f"{i + 1} on (sample {sample}): {why}. The panels explain the replay.")
+
+
+def _union_notes(eng: Engines, k: int) -> list[str]:
+    """What the union did at sample k, for the text of a panel (nothing without the union)."""
+    m = eng.merged
+    if eng.b is None:
+        return []
+    total = len(m.decisions)
+    out: list[str] = []
+    i = next((j for j, d in enumerate(m.decisions) if d.sample == k), None)
+    if i is None:
+        up = bisect.bisect_right([d.start_sample for d in m.decisions], k) - 1
+        if up >= 0 and m.origin[up]:
+            out.append(f"  union: {frame_id(up + 1, total)}, a frame of the plain run, is up on the list at this "
+                       f"sample; the panel compares with the last frame of the run with the block comparison")
+    else:
+        d, src, own = m.decisions[i], m.source[i], eng.b if m.origin[i] else eng.a
+        where = {(o, s.n): j for j, (s, o) in enumerate(zip(m.source, m.origin))}
+        if m.origin[i]:
+            seen = eng.a.inspect.get(k)
+            says = "" if seen is None else f": {seen['R'].cls} px={seen['R'].px} blobs={seen['R'].blobs}"
+            # a revisit of run A within the settle time gave way to this picture (va/union.py)
+            gave = {x.sample: frame_id(where["", x.same_as] + 1, total) for x in m.dropped
+                    if abs(x.sample - k) <= eng.a.settle_pairs}
+            did = (f"took this sample for {gave[k]} again, a revisit that gave way to this picture" if k in gave
+                   else "kept nothing at this sample")
+            out.append(f"  union: explained by the plain run (block_compare off), which kept this frame; the run with "
+                       f"the block comparison {did}{says}")
+            out += [f"  union: the revisit of {orig} that the run with the block comparison kept at sample {s} gave "
+                    f"way to this picture" for s, orig in sorted(gave.items()) if s != k]
+        j = where.get((m.origin[i], src.n - 1))
+        if j is None and src.n > 1:              # the other run took a frame at that sample: the same picture
+            j = next((x.n - 1 for x in m.decisions if x.sample == own.decisions[src.n - 2].sample), None)
+        if i and j != i - 1:
+            if src.n == 1:
+                was = "it is the first frame of its own run"
+            else:
+                at = "not on the list" if j is None else frame_id(j + 1, total)
+                if j is None and m.origin[i] and m.outcomes[src.n - 2]["by"] is not None:
+                    at = f"{frame_id(m.outcomes[src.n - 2]['by'], total)} stands for it on the list"
+                was = (f"compared with sample {own.decisions[src.n - 2].sample}, the frame before it in its own run "
+                       f"({at})")
+            out.append(f"  union: {was}; {frame_id(i, total)} comes before it on the list")
+        start = 0 if src.n == 1 else src.start_sample
+        if i and start != d.start_sample:
+            out.append(f"  union: starts at sample {d.start_sample} on the list; its own run dates it from sample "
+                       f"{start}")
+        if src.kind != d.kind:
+            out.append(f"  union: kind {d.kind} on the list, {src.kind} in its own run")
+    for o in m.outcomes:
+        if o["sample"] != k:
+            continue
+        own_image = o["frame"] is not None and m.decisions[o["frame"] - 1].same_as is None     # --no-revisit
+        by = None if o["by"] is None else frame_id(o["by"], total)
+        at = None if o["frame"] is None else frame_id(o["frame"], total)
+        what = {"answered": f"not on the list: {by} is the picture of the same moment",
+                "revisit": "not on the list: a screen that the plain run had seen before, and the first run has "
+                           "a frame of that moment, the frame before it on the list shows that screen already, or "
+                           "no earlier frame of the list stands for the one that it repeats",
+                "camera": "not on the list: a camera view",
+                "same": f"not on the list: nothing new against {by}",
+                "added": f"{at}, with its picture",
+                "returns": f"{at}: the screen of {by} again, with "
+                           + ("its own image" if own_image else "no image of its own"),
+                "closes": f"{at}: a camera view that ends an added state; "
+                          + ("it has its own image" if own_image else f"the list shows {by} again")}[o["outcome"]]
+        if "moving" in o:
+            what += (f"; moving area {o['moving']:.2f} of the screen (a camera view from {MOVING_MAX:g}), webcams "
+                     f"{o['webcam']:.2f} (from {WEBCAM_MAX:g})")
+        if "before" in o:
+            before, after = (v or "no picture" for v in (o["before"], o["after"]))
+            what += f"; against the picture of the first run before it: {before}, after it: {after}"
+        kind = eng.b.decisions[o["n"] - 1].kind
+        out.append(f"  union: frame {o['n']} of the plain run ({kind}) -> {what}")
+    return out
+
+
+def _panel(item: dict, an: Analyzer, out_path: Path, title: str, notes: list[str] | tuple = ()) -> list[str]:
     from PIL import Image, ImageDraw, ImageFont
     ins = item["ins"]
     cmp = an.cmp
@@ -134,6 +240,7 @@ def _panel(item: dict, an: Analyzer, out_path: Path, title: str) -> list[str]:
             lines.append(f"  left out of its masked block (a clock or a pointer that trembles, and the cells around):"
                          f" x={int(xs.min()) * g}..{(int(xs.max()) + 1) * g}"
                          f" y={int(ys.min()) * g}..{(int(ys.max()) + 1) * g}")
+    lines += notes
     try:
         font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 14)
     except OSError:
@@ -170,7 +277,9 @@ def main(argv=None) -> int:
     info = _info_from_doc(doc)
     home = workspace_home(a.home)
     out_dir = Path(a.out) if a.out else home / "debug"
-    p = _params(doc)
+    # as the engine that wrote the document had them: a switch that it lacks came later
+    p = effective_frame_params(stored_frame_params(doc["params"]), strict=False)
+    size = tuple(doc["analysis_size"])
     if a.no_cache:
         from va.extract import decode_gray
         gray = np.stack(list(decode_gray(info.path, info, p)))
@@ -190,10 +299,19 @@ def main(argv=None) -> int:
         items += [{"label": f["id"], "k": f["sample"]} for f in cand[: a.smallest]]
     if a.kind:
         items += [{"label": f["id"], "k": f["sample"]} for f in doc["frames"] if f["kind"] == a.kind]
-    an = None
     if a.top_ignored:
-        an = _replay(doc, info, set(), gray)
-        rows = [r for r in an.rows if r[11] != CHANGE]
+        eng = _replay(p, size, gray)
+        starts = [d.start_sample for d in eng.merged.decisions]
+        origin = eng.merged.origin
+
+        def added_on_screen(k: int) -> bool:      # the picture that the list shows at sample k is of the plain run
+            i = bisect.bisect_right(starts, k) - 1
+            if i < 0 or not origin[i]:
+                return False
+            same = eng.merged.decisions[i].same_as     # the return to a picture of the first run hides nothing:
+            return same is None or bool(origin[same - 1])    # that picture is what the first run compares with
+
+        rows = [r for r in eng.a.rows if r[11] != CHANGE and not added_on_screen(r[0])]
         rows.sort(key=lambda r: (-r[21], r[0]))
         picked: list[int] = []
         for r in rows:
@@ -204,13 +322,14 @@ def main(argv=None) -> int:
         items += [{"label": f"k{k}", "k": k} for k in picked]
     if not items:
         raise SystemExit("nothing to explain: use --frame, --sample, --top-ignored, --smallest or --kind")
-    an = _replay(doc, info, {it["k"] for it in items}, gray)
-    kept = [(d.n, d.sample, d.kind) for d in an.decisions]
-    ref_kept = [(int(f["id"][1:]), f["sample"], f["kind"]) for f in doc["frames"]]
+    eng = _replay(p, size, gray, {it["k"] for it in items})
+    kept, ref_kept = _listed(eng, doc)
     if kept != ref_kept:
-        print(f"warning: the replay kept {len(kept)} frames, frames.json has {len(ref_kept)} (params or decoder changed?)")
+        print(_not_the_document(kept, ref_kept, doc))
+    added = {d.sample for d, o in zip(eng.merged.decisions, eng.merged.origin) if o}
     key = doc["video"]["key"]
     for it in items:
+        an = eng.b if it["k"] in added else eng.a
         ins = an.inspect.get(it["k"])
         if ins is None:
             print(f"{it['label']}: sample {it['k']} not in the stream")
@@ -218,7 +337,7 @@ def main(argv=None) -> int:
         it["ins"] = ins
         out = out_dir / f"explain_{key}_{it['label']}.png"
         t = doc["range"][0] + it["k"] / doc["sample_fps"]
-        lines = _panel(it, an, out, f"{it['label']} k={it['k']} t={t:.1f}s")
+        lines = _panel(it, an, out, f"{it['label']} k={it['k']} t={t:.1f}s", _union_notes(eng, it["k"]))
         print("\n".join(lines))
         print(f"  panel: {out.as_posix()}")
     return 0

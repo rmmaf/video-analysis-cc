@@ -16,6 +16,15 @@
   of times, or another frames.json (its captured_at times).
 - --hot-mode global: the September baseline mask (cells active in > 15 % of all pairs, dilated
   1 cell) used as a static mask with the windowed mask off, for an A/B against windowed.
+- The union (params.union, on by default) is what the frames stage does: the run as configured and the
+  plain one (block_compare off), merged. A line with the union at work says what it added ("union +2 img
+  +1 rev": frames of the plain run with their picture, and as a revisit); one with union true and a single
+  run says why it is not at work (no block comparison, or a hot mode other than windowed); one with union
+  false says nothing of it. The four lists of one recording:
+  --grid "block_compare=false,true;union=false,true" (without the block comparison the union changes
+  nothing, so two of the four are the same list).
+- The engine runs once for each set of the parameters that it reads: combinations that differ in the
+  union, or in what is written and warned about, share their runs, and so does the plain run of the union.
 
 Prints one line per combination (frames, unique, kinds, frames/min, busiest minute, truth or
 baseline scores) and writes all results as JSON with --json-out.
@@ -27,6 +36,7 @@ sys.dont_write_bytecode = True
 import argparse  # noqa: E402
 import itertools  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import time  # noqa: E402
 from collections import Counter  # noqa: E402
 
@@ -37,6 +47,7 @@ if va.old_python():     # before numpy and the modules of va, which need Python 
 
 import numpy as np  # noqa: E402
 
+from va import union  # noqa: E402
 from va.cache import video_key  # noqa: E402
 from va.common import as_posix, read_json, resolve_unicode_path, setup_console, workspace_home, write_json  # noqa: E402
 from va.dedup import Analyzer, Comparator, _dilate8, density_report, effective_frame_params, match_events  # noqa: E402
@@ -109,9 +120,39 @@ def load_baseline(path: str) -> tuple[list[float], str]:
     raise SystemExit(f"unknown baseline format: {path}")
 
 
+def sample_ms(k: int, sample_fps: float) -> int:
+    """Time of sample k from the start of the range, in whole ms (as Analyzer.ms)."""
+    return int(math.floor(k * 1000.0 / sample_fps + 0.5))
+
+
 def recall_within(frames: list[tuple[float, float]], times: list[float], tol: float) -> tuple[float, list[float]]:
     miss = [t for t in times if not any(abs(s - t) <= tol or abs(c - t) <= tol for s, c in frames)]
     return (1 - len(miss) / len(times)) if times else 1.0, miss
+
+
+# what no run of the engine reads: the picture that is written, the warnings, the suggestions, the merge
+NOT_ENGINE = ("union", "max_edge", "output_scale_flags", "jpeg_", "warn_", "suggest_")
+
+
+def engine_key(p: dict) -> str:
+    """The parameters that a run of the engine reads. Two sets with the same key give the same run."""
+    skip = NOT_ENGINE if p["block_compare"] else NOT_ENGINE + ("block_",)
+    read = {k: v for k, v in p.items() if not k.startswith(skip)}
+    return json.dumps({**read, "block_compare": bool(p["block_compare"])}, sort_keys=True)
+
+
+def run_engine(done: dict, key: str, p: dict, size: tuple[int, int], gray, static) -> tuple[union.Run, float]:
+    """One run of the engine over the stream, once for each ``key`` -> its lists and the seconds that it took now.
+    The lists are kept, not the Analyzer: that one holds its window of samples and the screens that it has seen."""
+    if key in done:
+        return done[key], 0.0
+    t = time.perf_counter()
+    an = Analyzer(p, size, static_mask=static, record_rows=False)
+    for g in gray:
+        an.push(g)
+    an.finish()
+    done[key] = union.Run.of(an)
+    return done[key], time.perf_counter() - t
 
 
 def main(argv=None) -> int:
@@ -145,6 +186,7 @@ def main(argv=None) -> int:
     baseline, btag = load_baseline(a.baseline) if a.baseline else (None, "")
     results = []
     streams: dict[str, object] = {}
+    runs: dict[str, union.Run] = {}
     print(f"{as_posix(src)}  {info.width}x{info.height} {info.fps_avg} fps  {info.duration_s:.1f} s  "
           f"{len(combos)} combination(s)" + (f"  baseline: {btag}" if baseline else ""))
     for combo in combos:
@@ -162,24 +204,44 @@ def main(argv=None) -> int:
         gray = streams[skey]
         t_dec = time.perf_counter() - t0
         static = global_mask(gray, p, aw, ah) if mode == "global" else None
+        on = union.is_active(p)
         t1 = time.perf_counter()
-        an = Analyzer(p, (aw, ah), static_mask=static, record_rows=False)
-        for g in gray:
-            an.push(g)
-        an.finish()
+        where = [skey, mode]
+        ra, t_a = run_engine(runs, json.dumps(where + [engine_key(p)]), p, (aw, ah), gray, static)
+        if on:
+            pb = {**p, "block_compare": False}
+            rb, t_b = run_engine(runs, json.dumps(where + [engine_key(pb)]), pb, (aw, ah), gray, static)
+            # an Analyzer that is given no sample: the merge reads its masks and its comparator
+            m = union.merge(ra, rb, gray.__getitem__,
+                            engine=Analyzer(p, (aw, ah), static_mask=static, record_rows=False))
+        else:
+            rb, t_b, m = None, 0.0, union.plain(ra)
+        decisions = m.decisions
         t_an = time.perf_counter() - t1
         r0, r1 = frame_range_ms(info, p)
-        caps = [an.ms(d.sample) for d in an.decisions]
-        starts = [0 if d.n == 1 else an.ms(d.start_sample) for d in an.decisions]
+        S = float(p["sample_fps"])
+        caps = [sample_ms(d.sample, S) for d in decisions]
+        starts = [0 if d.n == 1 else sample_ms(d.start_sample, S) for d in decisions]
         pairs = [((r0 + s) / 1000.0, (r0 + c) / 1000.0) for s, c in zip(starts, caps)]
         dens = density_report([r0 + c for c in caps], (r0, r1))
-        res = {"params": combo, "hot_mode": mode, "n_frames": len(an.decisions),
-               "n_unique": sum(1 for d in an.decisions if d.same_as is None),
-               "kinds": dict(Counter(d.kind for d in an.decisions)), "frames_per_min": dens["frames_per_min"],
-               "max_per_min": dens["max_per_min"], "n_samples": an.n, "decode_s": round(t_dec, 1),
-               "analyze_s": round(t_an, 1), "captured": [round(c, 3) for _s, c in pairs]}
+        res = {"params": combo, "hot_mode": mode, "n_frames": len(decisions),
+               "n_unique": sum(1 for d in decisions if d.same_as is None),
+               "kinds": dict(Counter(d.kind for d in decisions)), "frames_per_min": dens["frames_per_min"],
+               "max_per_min": dens["max_per_min"], "n_samples": ra.n, "decode_s": round(t_dec, 1),
+               "analyze_s": round(t_an, 1), "engine_s": [round(t_a, 1), round(t_b, 1)], "union": on,
+               "captured": [round(c, 3) for _s, c in pairs]}
         line = (f"{json.dumps(combo, ensure_ascii=False):40s} {mode:8s} n={res['n_frames']:4d} uniq={res['n_unique']:4d} "
                 f"fpm={res['frames_per_min']:5.1f} max={res['max_per_min']:3d} {res['kinds']}")
+        if on:
+            new = [(d, c) for d, o, c in zip(decisions, m.origin, res["captured"]) if o]
+            res["added_by_union"] = {"images": sum(1 for d, _c in new if d.same_as is None),
+                                     "revisits": sum(1 for d, _c in new if d.same_as is not None),
+                                     "captured": [c for _d, c in new], "n_plain": len(rb.decisions),
+                                     "dropped": len(m.dropped)}
+            line += f" | union +{res['added_by_union']['images']} img +{res['added_by_union']['revisits']} rev"
+        elif p["union"]:
+            why = "no block_compare" if not p["block_compare"] else f"hot_mode {mode}"
+            line += f" | union: not at work ({why})"
         if truth:
             tol = a.tol if a.tol is not None else float(truth.get("tol", 1.0))
             m = match_events(pairs, truth.get("events", []), tol)

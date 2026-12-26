@@ -135,7 +135,7 @@ def test_frames_more_than_9999_use_five_digits():
     doc["range"], doc["n_samples"], doc["video"]["duration_s"] = [0.0, float(n)], 2 * n, float(n)
     doc["frames"] = [{**doc["frames"][1], "id": f"F{i:05d}", "file": f"F{i:05d}_{(i - 1) // 3600:02d}{(i - 1) % 3600 // 60:02d}{(i - 1) % 60:02d}.jpg",
                       "start": float(i - 1), "end": float(i), "captured_at": i - 0.75, "sample": 2 * (i - 1),
-                      "same_as": None} for i in range(1, n + 1)]
+                      "same_as": None, "kind": "first" if i == 1 else "settled"} for i in range(1, n + 1)]
     doc["n_unique"] = n
     doc["masked_blocks"][0]["frame"], doc["masked_blocks"][1]["frame"] = "F00003", "F00011"      # 2-3 s and 10-11 s
     doc["masked_blocks"][0]["end"], doc["masked_blocks"][1]["end"] = 3.0, 11.0
@@ -155,6 +155,12 @@ def test_frames_more_than_9999_use_five_digits():
     (lambda d: d["frames"][3].update(end=29.5), ["last end 29.5 != range end 30.0"]),
     (lambda d: d["frames"][0].update(start=0.5), ["first start 0.5 != range start 0.0"]),
     (lambda d: d["frames"][2].update(kind="scroll"), ["kind 'scroll'"]),
+    (lambda d: d["frames"][2].update(kind="first"), ["frames[2] F0003: kind 'first': the first frame, and only it"]),
+    (lambda d: d["frames"][0].update(kind="settled"), ["frames[0] F0001: kind 'settled': the first frame, and only it"]),
+    (lambda d: d["frames"][2].update(origin="plain"), ["frames[2] F0003: origin 'plain' in a document made without"]),
+    (lambda d: (d["params"].update(union=False), d["frames"][2].update(origin="plain")), ["made without the union"]),
+    (lambda d: (d["params"].update(union=True), d["frames"][2].update(origin="main")), ["origin 'main' not in"]),
+    (lambda d: (d["params"].update(union=True), d["frames"][2].update(origin=None)), ["origin None not in"]),
     (lambda d: d.update(n_unique=4), ["n_unique"]),
     (lambda d: d["frames"][1].update(sample=21), ["captured_at 11.25 != range start + (sample + 0.5)/sample_fps = 10.750"]),
     (lambda d: d["frames"][1].update(captured_at=11.0), ["captured_at 11.0 != range start + (sample + 0.5)/sample_fps"]),
@@ -185,6 +191,15 @@ def test_frames_more_than_9999_use_five_digits():
 ])
 def test_broken_frames_doc(fn, needles):
     assert_rejected(K.check_frames(mutated(frames_doc(), fn)), *needles)
+
+
+def test_a_frame_that_the_union_added_says_so():
+    """``origin`` is optional, has one value, and belongs to a document made with the union on."""
+    doc = frames_doc()
+    doc["params"]["union"] = True
+    assert K.check_frames(doc) == [] and K.FRAME_ORIGINS == ("plain",)
+    doc["frames"][1]["origin"] = doc["frames"][3]["origin"] = "plain"       # a frame with an image, and a revisit
+    assert K.check_frames(doc) == []
 
 
 def test_check_frames_rejects_non_object():

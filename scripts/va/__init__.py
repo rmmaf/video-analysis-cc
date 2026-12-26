@@ -39,11 +39,13 @@ def old_python(version=None, executable=None, label=True):
 
 
 # Bumped whenever the output of a stage changes for the same inputs (part of the cache keys).
-ALGO_VERSION = "dedup-1.3"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
+ALGO_VERSION = "dedup-1.4"      # frames stage: dedup + extraction (frames-<h8>); 1.1 = calibrated defaults
                                 # 1.2 = captured_at at the middle of the sample, cut files and early ends,
                                 # the last frame up to the end of a longer audio
                                 # 1.3 = masked blocks: an edit of a text that the recurrence rule masks is a
                                 # frame, and frames.json says what was seen there (masked_blocks)
+                                # 1.4 = the union of two runs: a frame that only the run without the block
+                                # comparison keeps is added when the other has no image of its state then (origin)
 PARSER_VERSION = "vtt-1.1"      # VTT parser and cue repairs (cues-<h8>)
                                 # 1.1 = [SPEAKER_00]: prefixes, repeats merged per speaker, blank-looking
                                 # lines, UTF-16 and line-by-line cp1252, cues past the end of the video
@@ -147,6 +149,9 @@ DEDUP_DEFAULTS = {
     "block_highlight_left": 0.25,  # highlight: the fit leaves at most 25% of the changed px
     "block_burst": 8,              # frames that a block may give in a row (no calm of hot_window_s in between); then
     "block_max_interval_s": 300.0,  # it waits motion_interval_s, twice that ... up to this (a log, captions)
+    # the union of two runs (va/union.py): with the block comparison on, the engine also runs without it over the
+    # same samples, and a frame that only that run kept is added when the first has no image of its state then
+    "union": True,                 # False: the frames of the run with the block comparison alone
     # camera-like segments: heartbeat
     "camera_hot_frac": 0.5,
     "heartbeat_s": 30.0,

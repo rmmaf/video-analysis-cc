@@ -701,7 +701,7 @@ def test_missing_jpeg_rebuilds_frames_and_batches(sb, capsys):
 
 
 @pytest.mark.parametrize("argv, expected", [
-    ([], {}), (["--no-block-compare"], {"block_compare": False}),
+    ([], {}), (["--no-block-compare"], {"block_compare": False}), (["--no-union"], {"union": False}),
     (["--hot-mode", "off", "--no-revisit"], {"hot_mode": "off", "revisit": False})])
 def test_manual_flags_of_the_dedup_reach_its_parameters(argv, expected):
     from va.frame_params import effective_frame_params as real       # not the fake stage of this file
@@ -755,7 +755,7 @@ SKILL_REFUSED = {
     "--webcam-timeline", "--num-speakers", "--whisper-model", "--audio-language",
     # manual use
     "--start", "--end", "--vtt-offset", "--sample-fps", "--settle", "--max-settle-wait", "--motion-interval",
-    "--motion-max-interval", "--cursor-size", "--hot-mode", "--no-block-compare", "--no-revisit", "--max-edge",
+    "--motion-max-interval", "--cursor-size", "--hot-mode", "--no-block-compare", "--no-union", "--no-revisit", "--max-edge",
     "--jpeg-q", "--sequential", "--batch-frames", "--batch-text", "--batch-span", "--no-soft-cuts"}
 RUN_ID = "20261006-153012-lesson"          # the shape of a run_id, for the refusals that come before any run is looked up
 

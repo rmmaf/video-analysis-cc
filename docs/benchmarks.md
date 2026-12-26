@@ -6,10 +6,11 @@ discarded 95% to 96% on the two meetings below.
 The masks leave parts of the screen out of the comparison, so that a webcam or a clock does not turn
 every sample into a new frame. Two tests measured how many frames they remove, and whether they hide
 content, on two real meeting recordings. Both ran with `ALGO_VERSION` `dedup-1.1` at 2 samples per
-second. The counts do not depend on how fast the machine is, so no times are given. The earlier
+second. The counts do not depend on how fast the machine is, so no times are given for them. The earlier
 calibration of the engine is in [`tests/data/calibration.md`](../tests/data/calibration.md). Its section 10
 has what `dedup-1.3` adds for a text that the hot mask holds, on 33 public recordings: four with and without
-the webcam timeline, and 29 more with it.
+the webcam timeline, and 29 more with it. `dedup-1.4` adds a second run of the engine; the two tests below were not
+repeated with it, and its cost is in [What the second run costs](#what-the-second-run-costs).
 
 In the tables, the rows to look at are the unique images, "one unique image every" and the image tokens.
 The percentages stay above 99% in every run; [Reading these numbers](#reading-these-numbers) says why.
@@ -91,6 +92,27 @@ images): the lower score finds more of the small webcams (the choice of the scor
 
 Content check: 51 kept frames differ between the two runs. 42 differ only in a webcam. The other 9 were
 doubtful, but their content appears in a frame of the other run at most 2 s away. No content was lost.
+
+## What the second run costs
+
+Since `dedup-1.4` the engine runs twice over the samples of one decode, and the frames that only the second run keeps,
+of a state that the first has no image of at that time, are added
+([the union of two runs](design-deterministic.md#37-the-union-of-two-runs)). Measured on 29 public recordings
+(140,706 samples at 2 samples per second), with the webcam timeline:
+
+| CPU time per 1,000 samples | lowest to highest recording | all samples together |
+|---|---|---|
+| first run, with the comparison of the masked text | 1.2 to 4.8 s | 3.0 s |
+| second run, without it | 1.0 to 3.7 s | 2.2 s |
+
+- **This is CPU time of the engine alone.** The decoding is not in it, and it is the same with one run or two. The
+  machine was shared with other work during the measurement, so these numbers are not the wall time of a quiet machine.
+- **Per recording**, the second run took 3 to 20 s of CPU, for 1,364 to 7,774 samples. The merge took 0.16 s at
+  most.
+- **Memory:** the samples that the merge compares are held until the end, about 63 KB each and 32 MB in the recording
+  with the most. The second run also has its own window of the last samples, about 16.6 MB at 640×360.
+- **Images:** 25 more to read, 4,717 to 4,742 (+0.5%), and 2 revisits, in 10 of the 29 recordings. What they show is in
+  section 11 of [`tests/data/calibration.md`](../tests/data/calibration.md).
 
 ## Reading these numbers
 

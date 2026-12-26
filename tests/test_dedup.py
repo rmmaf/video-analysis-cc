@@ -1850,10 +1850,12 @@ def test_params_read_back_from_an_older_document_have_the_later_switches_off():
     """A frames.json or a run.json of before the masked blocks were compared has no ``block_compare``: its frames
     were made without it, and today's default would make other ones."""
     from va.frame_params import stored_frame_params
-    old = {k: v for k, v in frame_params_for_output(P).items() if not k.startswith("block_")}
-    assert effective_frame_params(stored_frame_params(old)) == OFF and "block_compare" not in old
+    old = {k: v for k, v in frame_params_for_output(P).items() if not k.startswith("block_") and k != "union"}
+    assert effective_frame_params(stored_frame_params(old)) == {**OFF, "union": False} and "block_compare" not in old
     assert stored_frame_params(P) == P and stored_frame_params(OFF) == OFF        # a switch that is there stays
-    assert stored_frame_params(None) == {"block_compare": False}
+    assert stored_frame_params(None) == {"block_compare": False, "union": False}
+    before_the_union = {k: v for k, v in frame_params_for_output(P).items() if k != "union"}     # dedup-1.3
+    assert effective_frame_params(stored_frame_params(before_the_union)) == {**P, "union": False}
 
 
 def test_params_live_in_a_numpy_free_module():

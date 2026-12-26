@@ -11,8 +11,9 @@ the intervals are cut there, but its image is the last source frame before range
   the output size, MJPEG -q:v 3) is written by the same process as numbered spool JPEGs
   (image2, atomic writes) a few samples ahead of A. Measured on this machine, two concurrent
   decoders cost ~1.9x one decode on 1080p60 (both are CPU-bound), so one shared decode keeps
-  the run within the section 9 limits. Python moves the selected spool files into place
-  (no re-encode) and deletes the others, so the spool holds ~lookahead samples.
+  the run within the section 9 limits. Python deletes the spool files that no frame shows, so the
+  spool holds ~lookahead samples and the selected ones; at the end these get their final names (no
+  re-encode), when every frame number is known.
 - sequential (``params["sequential"]``, also the automatic fallback): pass A alone, then pass B
   alone through image2pipe; the JPEGs selected by pass A are written. Same bytes as lockstep.
 - a selected sample still missing after that is repaired with ``-ss t -frames:v 1`` behind the same
@@ -42,14 +43,15 @@ import numpy as np
 
 from . import ALGO_VERSION, SCHEMA_IDS, cache
 from .common import as_posix, fmt_hms, frame_filename, frame_id, ms_to_s, s_to_ms, video_title, write_json, write_text
-from .dedup import Analyzer, Decision, density_report, effective_frame_params, frame_params_for_output, suggest_ignore
+from .dedup import Decision, density_report, effective_frame_params, frame_params_for_output, suggest_ignore
 from .ffmpeg_io import (CREATE_NO_WINDOW, FFmpegError, JpegStreamReader, RawFrameReader, gray_cmd, mjpeg_pipe_cmd, read_log_tail,
                         seek_jpeg_cmd, split_cmd, start, stop)
 from .probe import VideoInfo, count_video_packets, probe_video
+from .union import Engines, Merged, is_active
 
 __all__ = [
     "run_frames_stage", "effective_frame_params", "probe_video", "VideoInfo", "analysis_size", "output_size",
-    "image_tokens", "estimate_seconds", "frame_range_ms", "decode_gray", "analyze_video", "gray_stream_cache",
+    "image_tokens", "estimate_seconds", "frame_range_ms", "decode_gray", "gray_stream_cache",
     "SAMPLES_HEADER",
 ]
 
@@ -116,13 +118,15 @@ def _captured_ms(r0: int, r1: int, sample: int, fps: float) -> int:
 
 def estimate_seconds(info: VideoInfo, params: dict | None = None) -> float:
     """Rough wall time of the frames stage (cold), from the decode cost of this machine:
-    ~0.75 s per 10^9 decoded pixels (H.264, 8 threads) + ~6 ms per sample (Python + JPEG)."""
+    ~0.75 s per 10^9 decoded pixels (H.264, 8 threads) + ~6 ms per sample (Python + JPEG), and ~2 ms more per
+    sample for the second run of the union."""
     p = effective_frame_params(params)
     r0, r1 = frame_range_ms(info, p)
     dur = (r1 - r0) / 1000.0
     pixels = float(info.width) * info.height * max(info.fps_avg, 1.0) * dur
     noref = 0.7 if info.has_b_frames and p.get("skip_noref", True) else 1.0
-    return round(2.0 + pixels / 1e9 * 0.75 * noref + dur * float(p["sample_fps"]) * 0.006, 1)
+    per_sample = 0.008 if is_active(p) else 0.006
+    return round(2.0 + pixels / 1e9 * 0.75 * noref + dur * float(p["sample_fps"]) * per_sample, 1)
 
 
 # --- helpers -----------------------------------------------------------------------------
@@ -169,12 +173,14 @@ class _Writer:
         self.out_dir = out_dir
         self.p = p
         self.r0, self.r1 = r0_ms, r1_ms
+        self.total = 0                        # frames of the final list: the digits of the names
         self.files: dict[int, str] = {}       # frame number -> file name
         self.bytes: dict[int, int] = {}
         self.reenc: set[int] = set()
 
     def name(self, d: Decision) -> str:
-        return frame_filename(d.n, ms_to_s(_captured_ms(self.r0, self.r1, d.sample, float(self.p["sample_fps"]))))
+        return frame_filename(d.n, ms_to_s(_captured_ms(self.r0, self.r1, d.sample, float(self.p["sample_fps"]))),
+                              self.total)
 
     def put_bytes(self, d: Decision, data: bytes) -> None:
         limit = int(self.p["jpeg_reencode_above"])
@@ -224,8 +230,11 @@ class _Run:
         self.v1 = min(self.r1, s_to_ms(info.video_duration_s))   # where the video track ends in the range
         self.log_a = out_dir / "ffmpeg_a.log"
         self.log_b = out_dir / "ffmpeg_b.log"
-        self.an = Analyzer(p, (self.aw, self.ah))
+        self.eng = Engines(p, (self.aw, self.ah))
+        self.an = self.eng.a                   # the run as configured: its rows, hot segments and camera spans
         self.w = _Writer(out_dir, p, self.r0, self.r1)
+        self.merged: Merged | None = None      # the final list (_end_a): the one of ``an``, or it and the plain
+        self.decisions: list[Decision] = []    # run's merged (va/union.py); its frames, in their final numbers
         self.a_count = 0                       # frames read from A (all, even past the range)
         self.used = 0                          # samples pushed into the analyzer
         self._t_prog = 0.0
@@ -240,7 +249,8 @@ class _Run:
         self._t_prog = now
         try:
             self.progress({"stage": "frames", "done_s": round(min(self.used / self.S, (self.v1 - self.r0) / 1000.0), 1),
-                           "total_s": round((self.v1 - self.r0) / 1000.0, 1), "frames": len(self.an.decisions)})
+                           "total_s": round((self.v1 - self.r0) / 1000.0, 1),
+                           "frames": len(self.decisions if self.merged is not None else self.an.decisions)})
         except Exception:
             pass
 
@@ -249,7 +259,20 @@ class _Run:
         if self.used >= self.max_samples:
             return []
         self.used += 1
-        return self.an.push(g)
+        return self.eng.push(g)
+
+    def _end_a(self, proc: subprocess.Popen) -> int | None:
+        """After the last sample: the exit code of the decoder, its checks, then the final list."""
+        self.eng.finish()
+        try:
+            rc = proc.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            rc = None
+        self._check_a(proc, rc)                # first: nothing below has to cope with a video without samples
+        self.merged = self.eng.merge()         # with the union on, the two runs are merged here
+        self.decisions = self.merged.decisions
+        self.w.total = len(self.decisions)
+        return rc
 
     def _check_a(self, proc: subprocess.Popen, rc: int | None) -> None:
         if self.used == 0:
@@ -306,63 +329,38 @@ class _Run:
         cmd.insert(cmd.index("-start_number"), "-atomic_writing")
         cmd.insert(cmd.index("-start_number"), "1")
         proc = start(cmd, self.log_a)
-        waiting: list[Decision] = []
+        held: set[int] = set()                 # samples that a decision captured: the sweep leaves their files
         swept = 0
-        b_ok = True
         try:
             reader = RawFrameReader(proc.stdout, self.aw, self.ah)
             while True:
                 g = reader.read()
                 if g is None:
                     break
-                waiting.extend(self._push(g))
-                if waiting:
-                    waiting = self._take_spool(spool, waiting, proc, final=False)
-                lo = min(self.an.min_capture_sample(), self.used - 1) - 1
+                held.update(d.sample for d in self._push(g) if d.same_as is None)
+                lo = min(self.eng.min_capture_sample(), self.used - 1) - 1
                 while swept < lo:
-                    if not any(d.sample == swept for d in waiting):
+                    if swept not in held:
                         _unlink(spool / f"{swept:07d}.jpg", tries=2)
                     swept += 1
                 self._report()
-            waiting.extend(self.an.finish())
-            try:
-                rc = proc.wait(timeout=120)
-            except subprocess.TimeoutExpired:
-                rc = None
-            self._check_a(proc, rc)
-            # B must have produced exactly one JPEG per A frame
-            last = spool / f"{self.a_count - 1:07d}.jpg"
-            extra = spool / f"{self.a_count:07d}.jpg"
-            if rc != 0 or not last.exists() or extra.exists():
-                b_ok = False
-                self.notes.append("spool JPEG out of sync; pass B repeated sequentially")
-            if b_ok:
-                waiting = self._take_spool(spool, waiting, proc, final=True)
-                if waiting:
-                    b_ok = False
+            rc = self._end_a(proc)
         finally:
             stop(proc)
-        if not b_ok:
-            self._redo_b()
-        cache.rmtree_robust(spool)
+        # B must have produced exactly one JPEG per A frame; if not, none of its files can be trusted
+        last = spool / f"{self.a_count - 1:07d}.jpg"
+        extra = spool / f"{self.a_count:07d}.jpg"
+        b_ok = rc == 0 and last.exists() and not extra.exists()
+        if b_ok:
+            for d in self.decisions:
+                f = spool / f"{d.sample:07d}.jpg"
+                if d.same_as is None and f.exists():
+                    self.w.put_file(d, f)
+        else:
+            self.notes.append("spool JPEG out of sync; pass B repeated sequentially")
+        cache.rmtree_robust(spool)             # before pass B: the files held in it may be what fills the disk
+        self._redo_b()                         # what has no file yet: nothing, as a rule
         return b_ok
-
-    def _take_spool(self, spool: Path, waiting: list[Decision], proc: subprocess.Popen, final: bool) -> list[Decision]:
-        left: list[Decision] = []
-        for d in waiting:
-            if d.same_as is not None:
-                continue
-            f = spool / f"{d.sample:07d}.jpg"
-            if not f.exists() and not final:
-                # B runs a few samples ahead of A; with the lookahead this is rare
-                t0 = time.monotonic()
-                while not f.exists() and proc.poll() is None and time.monotonic() - t0 < 30:
-                    time.sleep(0.01)
-            if f.exists():
-                self.w.put_file(d, f)
-            else:
-                left.append(d)
-        return left
 
     # -- sequential: A alone, then B alone through image2pipe
     def sequential(self) -> None:
@@ -378,18 +376,13 @@ class _Run:
                     break
                 self._push(g)
                 self._report()
-            self.an.finish()
-            try:
-                rc = proc.wait(timeout=120)
-            except subprocess.TimeoutExpired:
-                rc = None
-            self._check_a(proc, rc)
+            self._end_a(proc)
         finally:
             stop(proc)
         self._redo_b()
 
     def _redo_b(self) -> None:
-        need = {d.sample: d for d in self.an.decisions if d.same_as is None and d.n not in self.w.files}
+        need = {d.sample: d for d in self.decisions if d.same_as is None and d.n not in self.w.files}
         if not need:
             return
         p = self.p
@@ -428,7 +421,7 @@ class _Run:
         if out.returncode != 0 or not data.startswith(b"\xff\xd8"):
             raise FFmpegError(f"could not extract the JPEG of sample {d.sample} (t={t:.3f} s)",
                               out.stderr.decode("utf-8", "replace")[-1500:])
-        self.notes.append(f"JPEG of {frame_id(d.n)} redone by seeking to {t:.3f} s")
+        self.notes.append(f"JPEG of {frame_id(d.n, self.w.total)} redone by seeking to {t:.3f} s")
         self.w.put_bytes(d, data)
 
 
@@ -474,11 +467,22 @@ def _warnings(run: _Run, frames: list[dict], density: dict, suggestions: list[di
 
 
 def _samples_csv(run: _Run) -> str:
+    """One row per sample, as the run as configured saw it. ``frame`` is the frame of the final list captured at
+    the sample. With the union, a row can have a frame that this run did not make, or have made one that is not
+    on the list: ``event`` then says so, ``plain_<kind>`` (a frame of the plain run, with the kind that it has
+    there) and ``union_drop`` (a revisit that gave way to a frame of the plain run)."""
     lines = [SAMPLES_HEADER]
-    tags = run.an.frame_tags
+    m = run.merged
+    tags = {d.sample: f"F{d.n:04d}" + (f"=F{d.same_as:04d}" if d.same_as else "") for d in m.decisions}
+    words: dict[int, list[str]] = {d.sample: ["union_drop"] for d in m.dropped}
+    for d, origin, src in zip(m.decisions, m.origin, m.source):
+        if origin:
+            words.setdefault(d.sample, []).append(f"{origin}_{src.kind}")
     for row in run.an.rows:
         (k, t_ms, e, cut, local, small, hot, act, pc, ppx, pbl, rc, rpx, rbl, rfr, rbb, state, stable, event, _f,
          pweak, rweak) = row
+        if k in words:
+            event = ";".join(([event] if event else []) + words[k])
         bb = "" if not rbb else ";".join(f"{v:.4f}" for v in rbb)
         lines.append(f"{k},{(run.r0 + t_ms) / 1000.0:.3f},{e:.4f},{cut},{local},{small},{hot:.4f},{act:.4f},{pc},{ppx},"
                      f"{pbl},{rc},{rpx},{rbl},{rfr:.4f},{bb},{state},{stable},{event},{tags.get(k, '')},{pweak},{rweak}")
@@ -516,18 +520,12 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
             run.notes.append(f"shared decode failed ({first}); redone in separate passes")
             run.sequential()
     run._report(force=True)
-    an = run.an
-    decisions = an.decisions
+    an, merged = run.an, run.merged
+    decisions = run.decisions
     missing = [d.n for d in decisions if d.same_as is None and d.n not in run.w.files]
     if missing:
-        raise FFmpegError(f"{len(missing)} selected frames have no JPEG (first: {frame_id(missing[0])})")
+        raise FFmpegError(f"{len(missing)} selected frames have no JPEG (first: {frame_id(missing[0], len(decisions))})")
     total = len(decisions)
-    if total > 9999:                          # ids/file names get 5 digits: rename the 4-digit files
-        for d in decisions:
-            if d.n in run.w.files:
-                new = frame_filename(d.n, ms_to_s(_captured_ms(run.r0, run.r1, d.sample, run.S)), total)
-                os.replace(out_dir / run.w.files[d.n], out_dir / new)
-                run.w.files[d.n] = new
     tokens = image_tokens((run.ow, run.oh))
     frames: list[dict] = []
     starts = [run.r0 if d.n == 1 else run.r0 + an.ms(d.start_sample) for d in decisions]
@@ -540,6 +538,8 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
              "same_as": None if d.same_as is None else frame_id(d.same_as, total),
              "change": {"frac": d.frac, "bbox": [round(v, 4) for v in d.bbox], "blobs": d.blobs},
              "hot_frac": d.hot_frac, "bytes": run.w.bytes[orig], "tokens": tokens}
+        if merged.origin[i]:
+            f["origin"] = merged.origin[i]
         if orig in run.w.reenc:
             f["reencoded"] = True
         frames.append(f)
@@ -550,7 +550,8 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
     hot_segments = an.hot_segments_s(run.r0, run.r1)
     for seg in hot_segments:
         seg["start"], seg["end"] = round(seg["start"], 3), round(seg["end"], 3)
-    masked_blocks = [{"frame": frame_id(b.pop("n"), total), **b} for b in an.masked_blocks_s(run.r0, run.r1)]
+    masked_blocks = [{"frame": frame_id(b.pop("n"), total), **b}
+                     for b in an.masked_blocks_s(run.r0, run.r1, merged.masked_blocks)]
     title = video_title(src)
     key = video_key or out_dir.parent.name
     doc = {
@@ -602,17 +603,6 @@ def decode_gray(src: str | os.PathLike, info: VideoInfo, params: dict | None = N
             yield g.copy()
     finally:
         stop(proc)
-
-
-def analyze_video(src: str | os.PathLike, info: VideoInfo, params: dict | None = None, *,
-                  static_mask: np.ndarray | None = None) -> Analyzer:
-    """Pass A only (no JPEGs): run the Analyzer over the whole range and return it."""
-    p = effective_frame_params(params)
-    an = Analyzer(p, analysis_size(info, p), static_mask=static_mask)
-    for g in decode_gray(src, info, p):
-        an.push(g)
-    an.finish()
-    return an
 
 
 def gray_stream_cache(src: str | os.PathLike, info: VideoInfo, params: dict | None, cache_dir: str | os.PathLike,

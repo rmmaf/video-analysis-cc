@@ -122,7 +122,7 @@ the list of the unknown keys and of the expected ids. `tests/data/baseline/qa_14
 | component | version | constant in `scripts/va/__init__.py` |
 |---|---|---|
 | skill | `2.0.0` | `VERSION` |
-| frame extraction and deduplication | `dedup-1.3` | `ALGO_VERSION` |
+| frame extraction and deduplication | `dedup-1.4` | `ALGO_VERSION` |
 | subtitle parser | `vtt-1.1` | `PARSER_VERSION` |
 | alignment, batches and rendering | `render-1.4` | `RENDER_VERSION` |
 | webcam timeline | `webcam-1.1` | `WEBCAM_VERSION` |
@@ -138,8 +138,9 @@ back later: `explain.py` replays a `frames.json`, and `--resume` rebuilds the ca
 `run.json`. A document of an older version has no key for a switch that came after it. Such a switch,
 when it is on by default and changes the frames, gets an entry in `_ADDED_LATER` of
 `scripts/va/frame_params.py` with the value that leaves the engine as it was (`block_compare: false`
-for documents of before `dedup-1.3`). `stored_frame_params` fills it in where the key is missing, so
-the replay and the rebuild give the frames that the document has, not those of today's default.
+for documents of before `dedup-1.3`, `union: false` before `dedup-1.4`). `stored_frame_params` fills it
+in where the key is missing, so the replay and the rebuild give the frames that the document has, not
+those of today's default.
 
 ## Repository structure
 
@@ -158,11 +159,13 @@ video-analysis/
 │   │                        (Whisper with MLX on the GPU of Apple silicon); prepare.py runs it before the extraction
 │   ├── webcam_mask.py       webcam regions (fixed or over time) with DeepFace, in a separate environment;
 │   │                        prepare.py runs it before the extraction
-│   └── va/                  extraction, deduplication, subtitles, alignment, batches, cache and runs
+│   └── va/                  extraction, deduplication, subtitles, alignment, batches, cache and runs;
+│                            union.py merges the two runs of the frame engine
 ├── reference/               contracts, parameters, troubleshooting, the procedure without Workflow and the speaker-count prompt
 ├── docs/                    plan, specifications, benchmarks and this guide
 ├── tests/                   pytest, synthetic videos (synth.py), the workflow harness (harness.mjs),
-│   │                        the run checker (check_run.py) and strict_skips.py
+│   │                        the run checker (check_run.py) and strict_skips.py; test_union.py has the merge of
+│   │                        the two runs, test_explain.py the replay of explain.py
 │   ├── data/                test data; vtt/ holds the synthetic subtitle snippets
 │   ├── fixtures.json        the format of fixtures.local.json, with made-up entries
 │   ├── fixtures.local.json  your own recordings (not in git)
