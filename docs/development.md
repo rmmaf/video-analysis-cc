@@ -133,6 +133,14 @@ the list of the unknown keys and of the expected ids. `tests/data/baseline/qa_14
 The stage versions go into the cache keys: changing one of them redoes only the affected stage and the
 following ones.
 
+A `frames.json` and a `run.json` keep the frame parameters that they were made with, and both are read
+back later: `explain.py` replays a `frames.json`, and `--resume` rebuilds the cache of a run from its
+`run.json`. A document of an older version has no key for a switch that came after it. Such a switch,
+when it is on by default and changes the frames, gets an entry in `_ADDED_LATER` of
+`scripts/va/frame_params.py` with the value that leaves the engine as it was (`block_compare: false`
+for documents of before `dedup-1.3`). `stored_frame_params` fills it in where the key is missing, so
+the replay and the rebuild give the frames that the document has, not those of today's default.
+
 ## Repository structure
 
 ```text

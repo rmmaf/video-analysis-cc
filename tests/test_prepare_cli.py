@@ -1687,6 +1687,32 @@ def test_resume_rebuilds_missing_cache_and_refuses_changed_source(sb, capsys):
     assert code == 4 and env3["error"]["code"] == "video_failed" and "changed" in env3["error"]["detail"]
 
 
+def test_resume_rebuilds_an_older_run_without_the_switches_that_came_later(sb, capsys):
+    """The frame params of a run made before the masked blocks were compared have no ``block_compare``. Its frames
+    were made without it: a rebuild makes them so again, not with today's default."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
+    assert code == 0
+    run_dir = Path(env["run_dir"])
+
+    def rebuilt(switch):
+        rj = read_json(run_dir / "run.json")
+        stored = [h["params"]["frames"] for h in [rj, *rj["videos"]] if h.get("params")]
+        assert stored
+        for frames in stored:
+            frames.pop("block_compare", None)
+            if switch is not None:
+                frames["block_compare"] = switch
+        write_json(run_dir / "run.json", rj)
+        shutil.rmtree(sb.home / "cache")
+        code, _env, _ = run_cli(capsys, "--resume", "latest")
+        assert code == 0
+        (doc,) = (sb.home / "cache").glob("*/frames-*/frames.json")
+        return read_json(doc)["params"].get("block_compare", "absent")
+
+    assert rebuilt(None) is False                                    # a run of before the switch
+    assert rebuilt(True) is True and rebuilt(False) is False         # a run that has it: as it says
+
+
 def finish_run(env, combined: bool = True) -> Path:
     """What the Workflow leaves of a finished run: per video a ledger, the reports of its batches and the final."""
     run_dir = Path(env["run_dir"])

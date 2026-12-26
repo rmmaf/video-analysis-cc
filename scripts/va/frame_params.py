@@ -12,7 +12,7 @@ from typing import Any
 
 from . import DEDUP_DEFAULTS, OUTPUT_DEFAULTS, SENSITIVITY_PRESETS
 
-__all__ = ["EXEC_KEYS", "effective_frame_params", "frame_params_for_output"]
+__all__ = ["EXEC_KEYS", "effective_frame_params", "frame_params_for_output", "stored_frame_params"]
 
 # Keys that change how the stage runs but never what it writes (excluded from frames.json "params").
 EXEC_KEYS = ("sequential",)
@@ -201,6 +201,20 @@ def effective_frame_params(overrides: dict | None = None, *, strict: bool = True
     if sequential:
         p["sequential"] = True
     return p
+
+
+# What the engine does by default today and did not do when an older document was written: a frames.json or a
+# run.json that does not have the key was made without it. (A parameter that only tunes one of these needs no
+# entry: nothing reads it while its switch is off.)
+_ADDED_LATER = {"block_compare": False}    # dedup-1.3
+
+
+def stored_frame_params(params: dict | None) -> dict:
+    """The frame params read back from a frames.json or a run.json, with the switches that came after it was
+    written turned off. Without this an older run that is rebuilt, or an older frames.json that is replayed, would
+    get today's defaults, and other frames than the ones it has."""
+    params = dict(params or {})
+    return {**{k: v for k, v in _ADDED_LATER.items() if k not in params}, **params}
 
 
 def frame_params_for_output(p: dict) -> dict:

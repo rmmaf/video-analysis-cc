@@ -17,6 +17,9 @@ frame the comparison shown is R at its captured sample (vs the previous kept fra
 ignored sample it is R at that sample. --top-ignored N picks the largest diffs classified as
 cursor/same (likely false negatives); --smallest N the kept frames with the smallest change
 (likely false positives).
+
+A frames.json of an older version lacks the switches that came later; the replay takes them as off, as
+that version had them (no comparison of the masked blocks before dedup-1.3).
 """
 import sys
 
@@ -30,6 +33,7 @@ import numpy as np  # noqa: E402
 from va.common import read_json, setup_console, workspace_home  # noqa: E402
 from va.dedup import CHANGE, Analyzer, effective_frame_params, label8  # noqa: E402
 from va.extract import gray_stream_cache  # noqa: E402
+from va.frame_params import stored_frame_params  # noqa: E402
 from va.probe import VideoInfo, probe_video  # noqa: E402
 
 
@@ -41,8 +45,13 @@ def _info_from_doc(doc: dict) -> VideoInfo:
         raise SystemExit(f"cannot open the video of this frames.json: {v['path']}")
 
 
+def _params(doc: dict) -> dict:
+    """The params of frames.json, as the engine that wrote it had them (a switch that it lacks came later)."""
+    return effective_frame_params(stored_frame_params(doc["params"]), strict=False)
+
+
 def _replay(doc: dict, info: VideoInfo, watch: set[int], gray: np.ndarray) -> Analyzer:
-    p = effective_frame_params(doc["params"], strict=False)
+    p = _params(doc)
     an = Analyzer(p, tuple(doc["analysis_size"]))
     an.watch = set(watch)
     for g in gray:
@@ -161,7 +170,7 @@ def main(argv=None) -> int:
     info = _info_from_doc(doc)
     home = workspace_home(a.home)
     out_dir = Path(a.out) if a.out else home / "debug"
-    p = effective_frame_params(doc["params"], strict=False)
+    p = _params(doc)
     if a.no_cache:
         from va.extract import decode_gray
         gray = np.stack(list(decode_gray(info.path, info, p)))

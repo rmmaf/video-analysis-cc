@@ -1846,6 +1846,16 @@ def test_match_events():
     assert m["missed"] == [30.0] and m["extra"] == [40.5] and m["recall"] == 0.75
 
 
+def test_params_read_back_from_an_older_document_have_the_later_switches_off():
+    """A frames.json or a run.json of before the masked blocks were compared has no ``block_compare``: its frames
+    were made without it, and today's default would make other ones."""
+    from va.frame_params import stored_frame_params
+    old = {k: v for k, v in frame_params_for_output(P).items() if not k.startswith("block_")}
+    assert effective_frame_params(stored_frame_params(old)) == OFF and "block_compare" not in old
+    assert stored_frame_params(P) == P and stored_frame_params(OFF) == OFF        # a switch that is there stays
+    assert stored_frame_params(None) == {"block_compare": False}
+
+
 def test_params_live_in_a_numpy_free_module():
     """prepare.py computes the frames cache key on a warm run without importing numpy:
     effective_frame_params lives in va.frame_params and dedup/extract re-export the same objects."""

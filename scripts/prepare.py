@@ -65,6 +65,7 @@ if va.old_python():
 
 from va import WEBCAM_DEFAULTS, WORKFLOW_DEFAULTS, WORKSPACE_DIRS, environment, cache, contracts, discover, runs, webcam  # noqa: E402
 from va import transcript  # noqa: E402
+from va.frame_params import stored_frame_params  # noqa: E402
 from va.common import (as_posix, atomic_write_bytes, fmt_hms, parse_time, read_json, resolve_unicode_paths,  # noqa: E402
                        setup_console, video_title, workspace_home, write_json, write_text)
 
@@ -1563,7 +1564,9 @@ def run_resume(ctx: Ctx, args) -> int:
         keys = v["keys"]
         vdir = ctx.home / WORKSPACE_DIRS["cache"] / v["video_key"]
         valid = all(cache.stage_valid(cache.stage_dir(vdir, s, keys[s]), s, keys[s]) for s in cache.STAGES)
-        params = v.get("params") or rj.get("params")
+        params = dict(v.get("params") or rj.get("params"))
+        # a run of before a switch of the engine existed was made without it, and is rebuilt without it
+        params["frames"] = stored_frame_params(params["frames"])
         vtt_path = v["vtt_path"]
         run_copy = (v.get("transcript") or {}).get("run_copy")
         if not valid and run_copy and os.path.isfile(run_copy) and (
