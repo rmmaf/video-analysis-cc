@@ -700,6 +700,15 @@ def test_missing_jpeg_rebuilds_frames_and_batches(sb, capsys):
     assert code == 0 and calls(sb) == ["frames", "batches"]
 
 
+@pytest.mark.parametrize("argv, expected", [
+    ([], {}), (["--no-block-compare"], {"block_compare": False}),
+    (["--hot-mode", "off", "--no-revisit"], {"hot_mode": "off", "revisit": False})])
+def test_manual_flags_of_the_dedup_reach_its_parameters(argv, expected):
+    from va.frame_params import effective_frame_params as real       # not the fake stage of this file
+    fr = prepare.stage_overrides(prepare.build_parser().parse_args([*argv, "lesson.mp4"]), {})["frames"]
+    assert fr == expected and real(fr) == {**real({}), **expected}
+
+
 def test_batch_params_change_does_not_reextract(sb, capsys):
     run_cli(capsys, "--request", write_request(sb, [sb.v2]))
     reset_calls(sb)
@@ -746,8 +755,8 @@ SKILL_REFUSED = {
     "--webcam-timeline", "--num-speakers", "--whisper-model", "--audio-language",
     # manual use
     "--start", "--end", "--vtt-offset", "--sample-fps", "--settle", "--max-settle-wait", "--motion-interval",
-    "--motion-max-interval", "--cursor-size", "--hot-mode", "--no-revisit", "--max-edge", "--jpeg-q", "--sequential",
-    "--batch-frames", "--batch-text", "--batch-span", "--no-soft-cuts"}
+    "--motion-max-interval", "--cursor-size", "--hot-mode", "--no-block-compare", "--no-revisit", "--max-edge",
+    "--jpeg-q", "--sequential", "--batch-frames", "--batch-text", "--batch-span", "--no-soft-cuts"}
 RUN_ID = "20261006-153012-lesson"          # the shape of a run_id, for the refusals that come before any run is looked up
 
 
@@ -1676,6 +1685,32 @@ def test_resume_rebuilds_missing_cache_and_refuses_changed_source(sb, capsys):
     sb.v2.write_text(json.dumps({"duration_s": 441.2165, "n_frames": 31}), encoding="utf-8")
     code, env3, _ = run_cli(capsys, "--resume", "latest")
     assert code == 4 and env3["error"]["code"] == "video_failed" and "changed" in env3["error"]["detail"]
+
+
+def test_resume_rebuilds_an_older_run_without_the_switches_that_came_later(sb, capsys):
+    """The frame params of a run made before the masked blocks were compared have no ``block_compare``. Its frames
+    were made without it: a rebuild makes them so again, not with today's default."""
+    code, env, _ = run_cli(capsys, "--request", write_request(sb, [sb.v2]))
+    assert code == 0
+    run_dir = Path(env["run_dir"])
+
+    def rebuilt(switch):
+        rj = read_json(run_dir / "run.json")
+        stored = [h["params"]["frames"] for h in [rj, *rj["videos"]] if h.get("params")]
+        assert stored
+        for frames in stored:
+            frames.pop("block_compare", None)
+            if switch is not None:
+                frames["block_compare"] = switch
+        write_json(run_dir / "run.json", rj)
+        shutil.rmtree(sb.home / "cache")
+        code, _env, _ = run_cli(capsys, "--resume", "latest")
+        assert code == 0
+        (doc,) = (sb.home / "cache").glob("*/frames-*/frames.json")
+        return read_json(doc)["params"].get("block_compare", "absent")
+
+    assert rebuilt(None) is False                                    # a run of before the switch
+    assert rebuilt(True) is True and rebuilt(False) is False         # a run that has it: as it says
 
 
 def finish_run(env, combined: bool = True) -> Path:

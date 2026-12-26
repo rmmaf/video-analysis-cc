@@ -8,13 +8,18 @@ cached in <workspace>/debug/calib/), with the params stored in frames.json, and 
 panel per item to <workspace>/debug/ (or --out):
 
     [current sample + hot/ignored mask] [reference = last kept frame] [diff: weak yellow, strong red]
-    [components: counted red, cursor-like blue, noise gray]
+    [components: counted red, cursor-like blue, noise gray; masked blocks (hot because the same change
+     comes back) green, with what their own comparison saw: letters, highlight, other or same; their
+     cells at a clock or at a pointer that trembles, which that comparison leaves out, gray]
 
-plus a text explanation on stdout (classification, counts, cursor box, components). For a kept
+plus a text explanation on stdout (classification, counts, cursor box, components, masked blocks). For a kept
 frame the comparison shown is R at its captured sample (vs the previous kept frame); for an
 ignored sample it is R at that sample. --top-ignored N picks the largest diffs classified as
 cursor/same (likely false negatives); --smallest N the kept frames with the smallest change
 (likely false positives).
+
+A frames.json of an older version lacks the switches that came later; the replay takes them as off, as
+that version had them (no comparison of the masked blocks before dedup-1.3).
 """
 import sys
 
@@ -26,8 +31,9 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 
 from va.common import read_json, setup_console, workspace_home  # noqa: E402
-from va.dedup import CHANGE, Analyzer, effective_frame_params  # noqa: E402
+from va.dedup import CHANGE, Analyzer, effective_frame_params, label8  # noqa: E402
 from va.extract import gray_stream_cache  # noqa: E402
+from va.frame_params import stored_frame_params  # noqa: E402
 from va.probe import VideoInfo, probe_video  # noqa: E402
 
 
@@ -39,8 +45,13 @@ def _info_from_doc(doc: dict) -> VideoInfo:
         raise SystemExit(f"cannot open the video of this frames.json: {v['path']}")
 
 
+def _params(doc: dict) -> dict:
+    """The params of frames.json, as the engine that wrote it had them (a switch that it lacks came later)."""
+    return effective_frame_params(stored_frame_params(doc["params"]), strict=False)
+
+
 def _replay(doc: dict, info: VideoInfo, watch: set[int], gray: np.ndarray) -> Analyzer:
-    p = effective_frame_params(doc["params"], strict=False)
+    p = _params(doc)
     an = Analyzer(p, tuple(doc["analysis_size"]))
     an.watch = set(watch)
     for g in gray:
@@ -103,6 +114,26 @@ def _panel(item: dict, an: Analyzer, out_path: Path, title: str) -> list[str]:
                              f"px={int(comps['px'][i])} strong={int(comps['strong'][i])}")
         if comps["n"] > 14:
             lines.append(f"  ... {comps['n'] - 14} more components")
+    for (x0, y0, x1, y1), v in ins["blocks"]:
+        dr4.rectangle([x0 * sc, y0 * sc, x1 * sc - 1, y1 * sc - 1], outline=(60, 200, 90))
+        where = ""
+        if v.bbox:
+            dr4.rectangle([v.bbox[0] * sc, v.bbox[1] * sc, v.bbox[2] * sc - 1, v.bbox[3] * sc - 1],
+                          outline=(60, 200, 90), width=2)
+            where = f" at x={v.bbox[0]}..{v.bbox[2]} y={v.bbox[1]}..{v.bbox[3]} px={v.px}"
+        lines.append(f"  masked block x={x0}..{x1} y={y0}..{y1}: {v.cls}{where}")
+    left = ins.get("left_out")
+    if left is not None:
+        g = cmp.cell
+        lab, n = label8(left)
+        for i in range(1, n + 1):
+            ys, xs = np.nonzero(lab == i)
+            for y, x in zip(ys.tolist(), xs.tolist()):
+                dr4.rectangle([x * g * sc, y * g * sc, (x + 1) * g * sc - 1, (y + 1) * g * sc - 1],
+                              outline=(120, 120, 120))
+            lines.append(f"  left out of its masked block (a clock or a pointer that trembles, and the cells around):"
+                         f" x={int(xs.min()) * g}..{(int(xs.max()) + 1) * g}"
+                         f" y={int(ys.min()) * g}..{(int(ys.max()) + 1) * g}")
     try:
         font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 14)
     except OSError:
@@ -139,7 +170,7 @@ def main(argv=None) -> int:
     info = _info_from_doc(doc)
     home = workspace_home(a.home)
     out_dir = Path(a.out) if a.out else home / "debug"
-    p = effective_frame_params(doc["params"], strict=False)
+    p = _params(doc)
     if a.no_cache:
         from va.extract import decode_gray
         gray = np.stack(list(decode_gray(info.path, info, p)))

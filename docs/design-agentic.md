@@ -629,7 +629,7 @@ color: cyan
 3. **Steps.**
    1. Read the curator's prompt and the timeline in the same response. Contingency mode: read the objective and sections 4 and 5 of the ledger.
    2. "Open ALL the listed frames, in order, in blocks of 8 to 10 parallel Reads per response. Do not skip or reopen. Reference frames are extra and do not count in frames_seen."
-   3. "Each frame is a distinct screen (a change of the cursor alone has already been removed); the time range is how long it stayed." For each frame: what on screen matters for the focus, and how it relates to the cues in its interval.
+   3. "Each frame is a distinct screen (a change of the cursor alone has already been removed); the time range is how long it stayed." For each frame: what on screen matters for the focus, and how it relates to the cues in its interval. The same text on another background is a selection (say which line), different text is an edit (old → new), and a `Masked:` region did not stay the same from start to end. With `text changed`, there was text that neither this image nor the next one shows: it goes to section 5 if it affects the focus, and what it was is not made up.
    4. Answer the questions.
    5. Write the report.
    6. Return the status.

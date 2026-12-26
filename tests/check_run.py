@@ -16,8 +16,9 @@ Checks (one line each: PASS, WARN or FAIL; only FAIL fails the run):
   batch       images: image lines of batch_NNN.md = batch_images[n-1]. format: the contract of
               scripts/va/render.py: the image line is only the absolute path, with "/", of a .jpg, plus
               " (revisit of Fxxxx)" when the header ends in "· = Fxxxx"; an in-batch revisit
-              ("· = Fxxxx (same screen, above)") has no image line; no path repeats in the batch; there
-              is a "Contact sheet:" line, which never counts as an image
+              ("· = Fxxxx (same screen, above)") has no image line; no path repeats in the batch; a
+              "Masked:" line stands between the image line and the speech; there is a "Contact sheet:"
+              line, which never counts as an image
   ledger      exists; "Integrated through batch: NNN of BBB" with BBB = number of batches and NNN = last-1
               (or last) with batches, or from 000 to last with plan (the INIT writes 000; without the NEXT,
               nobody rewrites the ledger); words (budget 1,500); plan table (header with "batches")
@@ -63,6 +64,9 @@ FRAME_HDR = re.compile(r"^###\s+(F\d{4,5})\b(.*)$")
 SAME_ABOVE = re.compile(r"·\s*=\s*(F\d{4,5})\s*\(same screen, above\)\s*$")
 REVISIT_HDR = re.compile(r"·\s*=\s*(F\d{4,5})\s*$")
 SHEET_LINE = re.compile(r"^\s*Contact sheet\s*:", re.I)
+MASKED_LINE = re.compile(r"^\s*Masked\s*:", re.I)
+MASKED_STRICT = re.compile(r"^Masked: x \d{1,2}–\d{1,3}% · y \d{1,2}–\d{1,3}% · \d{2,}(?::\d{2}){2}\.\d–\d{2,}(?::\d{2}){2}\.\d"
+                           r" · (?:highlight only|text changed)$")
 CUE_LINE = re.compile(r"^\s*-\s+(C\d{4,5})\s+(.*)$")
 TIME_RANGE = re.compile(r"^≈?\s*\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?\s*[–—-]\s*≈?\s*\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?\s*")
 CONT = re.compile(r"\((?:cont\.?|cont'd)\)\s*", re.I)
@@ -88,6 +92,7 @@ class Batch:
     frames: list[str] = field(default_factory=list)
     cues: dict[str, str] = field(default_factory=dict)
     images: int = 0
+    masked: int = 0
     sheet: bool = False
     problems: list[str] = field(default_factory=list)
 
@@ -142,7 +147,8 @@ def parse_batch(text: str) -> Batch:
             rest = m.group(2)
             above, rev = SAME_ABOVE.search(rest), REVISIT_HDR.search(rest)
             cur = {"id": m.group(1), "kind": "above" if above else "revisit" if rev else "plain",
-                   "ref": rev.group(1) if rev and not above else None, "images": 0, "suffix": None, "bad": False}
+                   "ref": rev.group(1) if rev and not above else None, "images": 0, "suffix": None, "bad": False,
+                   "speech": False}
             b.frames.append(m.group(1))
             continue
         if SHEET_LINE.match(line):
@@ -152,6 +158,12 @@ def parse_batch(text: str) -> Batch:
             continue
         if cur is None:
             continue
+        if MASKED_LINE.match(line):
+            b.masked += 1
+            if not MASKED_STRICT.match(line) or cur["speech"] or not (cur["images"] or cur["kind"] == "above"):
+                b.problems.append(f"{cur['id']}: malformed or misplaced Masked line: {line.strip()[:90]}")
+            continue
+        cur["speech"] = cur["speech"] or line.startswith("- ")
         c = CUE_LINE.match(line)
         if c:
             rest = CONT.sub("", TIME_RANGE.sub("", c.group(2).strip(), count=1))

@@ -363,6 +363,60 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   They accumulate against the last kept frame, so a sequence of them ends up showing.
 - **What to do:** `--sensitivity high` (more frames, more cost).
 
+### An edit in a text that someone was selecting did not become a frame
+
+- **Cause:** the text kept changing, usually because someone selected and unselected it with the mouse, so
+  its region left the comparison, as the ring around a speaker does. Its letters are still compared: a
+  selection gives nothing, and an edit that stays for 1 s gives a frame. What can be missed is in the "Known
+  limits" of [`parameters.md`](parameters.md): up to ~4 characters, an edit seen only under the selection, text
+  over a photo, a block with a video in it or with a webcam that the webcam timeline does not have, a
+  selection that changes every 1.5 s or faster, an edit under a clock or under a pointer that trembles, a text
+  with a blinking caret, a clock or such a pointer in it while a video or such a webcam elsewhere moves a lot,
+  an edit made and undone while something next to the text kept changing (a list that scrolls, a video).
+  The `Masked:` line of the batch says where and when; with `text changed`, the region showed text that neither
+  that image nor the next one shows. With a video or such a webcam in the block, a selection that fast, or a
+  caret, a clock or a trembling pointer in the text while a video or such a webcam elsewhere moves a lot, the
+  region is not compared at all and there is no line either. Nor is there one for a selection that was made and
+  taken away within a second, though the region is compared. A text that went back to a version that an
+  earlier image shows has neither a frame nor a line until the mask goes away, up to 25 s after the last
+  selection.
+- **What to do:** a webcam next to the text: make sure the webcam timeline ran (the DeepFace environment of
+  the setup; `webcam_timeline` of the video in the JSON that `prepare.py` prints has `state` `made` or `cached`
+  and `spans` over 0), or give its region (`--ignore-region`, or
+  `--ignore-timeline` with the file of `scripts/webcam_mask.py --timeline`): a webcam of the timeline is taken
+  out first, and the text next to it is compared. When the region of the timeline is much smaller than the
+  picture (a camera in full screen: the region is around the person), write the whole picture in that file.
+  Then `--sensitivity high`. If it is not enough, manual
+  only: `--hot-mode off` on the prepare command line, with `--ignore-region` for each webcam and clock (many
+  more frames).
+
+### Many frames of a log, a console or live captions
+
+- **Cause:** a small text that never stops changing is masked, and each of its versions that stays for 1 s is
+  an edit: up to 8 frames in a row, then one every 4 s, 8 s… up to 5 min.
+- **What to do:** `--ignore-region x,y,w,h` on it. Manual only: `--no-block-compare` on the prepare command
+  line stops comparing every masked text, as before `dedup-1.3`; a real edit there is then missed.
+
+### Several images of one text that someone selects, in a small recording
+
+- **Cause:** in a recording that is itself about 640×360 and compressed, the compression noise around the
+  letters changes with the background under them, so a selection alone can count as an edit: an image of its
+  own, sometimes more than one, or a `Masked:` line with `text changed`. It is rare at 852×480 and was not
+  seen from 1280×720 up.
+- **What to do:** nothing when the images are few. Manual only: `--no-block-compare` on the prepare command
+  line; a real edit in a masked text is then missed.
+
+### Frames of a small clock, or a `Masked:` line over icons
+
+- **Cause:** a clock or a timer whose tick changes a piece wider than a pointer (very small digits, about 5 px
+  tall at 640×360, with an icon beside them that changes too) is not what the ticker rule looks for, so it is
+  compared as a text: sometimes a frame in which only its digits differ. Icons whose look changes evenly under
+  the pointer and stays so for more than a second (rating stars that fill) can get a `highlight only` line, and
+  so can a hover effect that rests on a text for that long. What comes and goes within a second gets none: a
+  highlight is noted when it stays for the settling time.
+- **What to do:** nothing: no content is missed. When a clock keeps giving frames, `--ignore-region x,y,w,h`
+  on it.
+
 ### A color-only change does not show
 
 - **Cause:** the comparison is in grayscale: red ↔ green with the same brightness changes nothing. An icon

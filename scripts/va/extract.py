@@ -550,6 +550,7 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
     hot_segments = an.hot_segments_s(run.r0, run.r1)
     for seg in hot_segments:
         seg["start"], seg["end"] = round(seg["start"], 3), round(seg["end"], 3)
+    masked_blocks = [{"frame": frame_id(b.pop("n"), total), **b} for b in an.masked_blocks_s(run.r0, run.r1)]
     title = video_title(src)
     key = video_key or out_dir.parent.name
     doc = {
@@ -569,6 +570,7 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
         "density": density,
         "suggested_ignore": suggestions,
         "warnings": [],
+        "masked_blocks": masked_blocks,
     }
     doc["warnings"] = _warnings(run, frames, density, suggestions, hot_segments)
     write_text(out_dir / "samples.csv", _samples_csv(run))
