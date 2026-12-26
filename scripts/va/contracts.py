@@ -23,11 +23,12 @@ __all__ = [
     "BatchDoc", "BatchFrame", "BatchIndexEntry", "BatchesDoc", "Cue", "CuesDoc", "FrameChange",
     "FrameEntry", "FramesDoc", "MaskedBlock", "PrepareError", "PrepareOutput", "PrepareVideo", "PrepareWebcam", "SummaryDoc",
     "TimelineDoc", "WorkflowArgs", "WorkflowOptions", "WorkflowVideo",
-    "CUE_STYLES", "FRAME_KINDS", "MASKED_OBSERVED",
+    "CUE_STYLES", "FRAME_KINDS", "FRAME_ORIGINS", "MASKED_OBSERVED",
     "check_contiguity", "check_cues", "check_frames", "check_workflow_args", "is_abs_posix",
 ]
 
 FRAME_KINDS = ("first", "settled", "motion", "heartbeat", "final")
+FRAME_ORIGINS = ("plain",)                     # a frame that the run without the block comparison kept (va/union.py)
 MASKED_OBSERVED = ("highlight", "content")     # same text on another background | text in no image so far, nor the next
 CUE_STYLES = ("whisperx", "teams", "plain", "mixed")
 
@@ -47,7 +48,8 @@ class VideoMeta(TypedDict):
 
 
 class FrameChange(TypedDict):
-    frac: float            # changed fraction of the active area vs the previous kept frame
+    frac: float            # changed fraction of the active area vs the previous kept frame of the run that kept
+                           # this one: with the union, not always the frame before it in the list (FrameEntry.origin)
     bbox: list[float]      # [x, y, w, h] fractions
     blobs: int
 
@@ -60,7 +62,7 @@ class _FrameEntryRequired(TypedDict):
     captured_at: float     # the image instant: start <= captured_at < end (last: <= end)
     sample: int            # 0-based index on the sampling grid: captured_at = range[0] + (sample + 0.5) / sample_fps,
                            # the instant up to which the grid looked for the image (never past range[1])
-    kind: str              # FRAME_KINDS
+    kind: str              # FRAME_KINDS; "first" is the first frame of the list, and only that one
     same_as: str | None    # revisit: id of an earlier frame showing the same screen
     change: FrameChange
     hot_frac: float
@@ -69,6 +71,8 @@ class _FrameEntryRequired(TypedDict):
 
 
 class FrameEntry(_FrameEntryRequired, total=False):
+    origin: str            # optional, FRAME_ORIGINS: a frame that the union added (params.union). Its kind, change
+                           # and hot_frac are the ones that it has in the run that kept it
     reencoded: bool        # optional: true on a frame re-encoded by the size safety net
 
 
@@ -551,6 +555,7 @@ def check_frames(doc: Any) -> list[str]:
     if not isinstance(frames, list) or not frames:
         errors.append("frames: expected a non-empty list")
         return errors
+    union = isinstance(doc.get("params"), dict) and doc["params"].get("union") is True
     total = len(frames)
     files: dict[str, str] = {}
     unique = 0
@@ -568,6 +573,13 @@ def check_frames(doc: Any) -> list[str]:
         where = f"{where} {fid}"
         if f.get("kind") not in FRAME_KINDS:
             errors.append(f"{where}: kind {f.get('kind')!r} not in {FRAME_KINDS}")
+        elif (f["kind"] == "first") != (i == 0):
+            errors.append(f"{where}: kind {f['kind']!r}: the first frame, and only it, has the kind 'first'")
+        if "origin" in f:
+            if f["origin"] not in FRAME_ORIGINS:
+                errors.append(f"{where}: origin {f['origin']!r} not in {FRAME_ORIGINS}")
+            elif not union:
+                errors.append(f"{where}: origin {f['origin']!r} in a document made without the union (params.union)")
         s, c, e = f.get("start"), f.get("captured_at"), f.get("end")
         if not (_num(s) and _num(c) and _num(e)):
             errors.append(f"{where}: start/captured_at/end must be numbers")

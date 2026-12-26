@@ -388,14 +388,15 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   picture (a camera in full screen: the region is around the person), write the whole picture in that file.
   Then `--sensitivity high`. If it is not enough, manual
   only: `--hot-mode off` on the prepare command line, with `--ignore-region` for each webcam and clock (many
-  more frames).
+  more frames; the masked text is then not compared apart, and the union does not run).
 
 ### Many frames of a log, a console or live captions
 
 - **Cause:** a small text that never stops changing is masked, and each of its versions that stays for 1 s is
   an edit: up to 8 frames in a row, then one every 4 s, 8 s… up to 5 min.
 - **What to do:** `--ignore-region x,y,w,h` on it. Manual only: `--no-block-compare` on the prepare command
-  line stops comparing every masked text, as before `dedup-1.3`; a real edit there is then missed.
+  line stops comparing every masked text, as before `dedup-1.3`; a real edit there is then missed. It stops the
+  union too: there is nothing left to merge.
 
 ### Several images of one text that someone selects, in a small recording
 
@@ -404,7 +405,23 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
   own, sometimes more than one, or a `Masked:` line with `text changed`. It is rare at 852×480 and was not
   seen from 1280×720 up.
 - **What to do:** nothing when the images are few. Manual only: `--no-block-compare` on the prepare command
-  line; a real edit in a masked text is then missed.
+  line, which also stops the union; a real edit in a masked text is then missed.
+
+### A frame too many, or an image that adds nothing
+
+- **Cause:** often the union, which adds the frames that only the engine without the comparison of masked text
+  keeps. It adds them for the short states that the first run lets go, and not every one is useful: on 29
+  recordings it added 25 images, 10 of them useful; the other 15 showed a camera, a transition, a near copy of a
+  page, a pointer over a button, the edge of a webcam tile or a text already seen. A frame that it added has
+  `"origin": "plain"` in `frames.json` (`cache/<slug>-<fp8>/frames-<h8>/`). Many revisits in a row (`· = Fxxxx`,
+  no new image) while someone selects a text beside a webcam can come from it as well.
+- **To see why a frame was kept** (manual use): `scripts/explain.py --frames-json <frames.json> --frame F0042`.
+  For an added frame, its `union:` lines say that the plain run (the engine without that comparison) kept it, and
+  what the merge compared it with.
+- **What to do:** nothing when they are few. Manual only: `--no-union` on the prepare command line gives the
+  frames of the first run alone; the frames are extracted again, and the short states that the union brings back
+  are lost. A frame without `origin` is not of the union: see the entries above and the
+  high-density warning.
 
 ### Frames of a small clock, or a `Masked:` line over icons
 
@@ -431,7 +448,8 @@ cited here are those of `SKILL.md`, with the same pre-approved prefix (the scrip
 ### A panel that updates by itself dropped out of the comparison
 
 - **Cause:** the hot-region mask caught a long animation of the screen itself; it shows in the warnings.
-- **What to do:** manual only: `--hot-mode off` on the prepare command line.
+- **What to do:** manual only: `--hot-mode off` on the prepare command line (it also turns off the comparison of
+  masked text and the union, which need the mask).
 
 ### `the video track ends at …` warning
 

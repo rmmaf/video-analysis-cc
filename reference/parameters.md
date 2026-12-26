@@ -1,11 +1,12 @@
 # Parameters: what each one does and when to change it
 
 The values below are the ones calibrated on the real fixtures and on the synthetic videos (`ALGO_VERSION`
-`dedup-1.1`; `dedup-1.2` and `dedup-1.3` changed none of them), frozen in `scripts/va/__init__.py`
+`dedup-1.1`; `dedup-1.2`, `dedup-1.3` and `dedup-1.4` changed none of them), frozen in `scripts/va/__init__.py`
 (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`, `BATCH_DEFAULTS`). The exception is the masked text of `dedup-1.3` (the
 `block_*` ones), set on synthetic scenes and then checked on 33 public recordings, none of them a fixture of
-the tests. The measurements and the reason for each adjustment to the design are in
-`tests/data/calibration.md`. Changing a frame parameter changes the cache key: the video is extracted again.
+the tests. `dedup-1.4` adds one switch, `union` (item 10 of "How a frame becomes unique", below).
+The measurements and the reason for each adjustment to the design are in `tests/data/calibration.md`. Changing
+a frame parameter changes the cache key: the video is extracted again.
 
 ## Through the skill: the options of the call
 
@@ -59,7 +60,9 @@ each time. The webcam itself is no part of a masked text: while
 it is on the screen, the masked texts are those that the rest of the screen keeps in the mask by itself. A
 text right under the webcam is compared on its own, what only the webcam keeps masked around itself is not
 compared as a text, and no `Masked:` line and no frame of a masked block comes from the region of the webcam.
-With `--no-block-compare` the webcam is read with the rest of the screen, as before `dedup-1.3`.
+With `--no-block-compare` the webcam is read with the rest of the screen, as before `dedup-1.3`, and the union
+stops too (item 10). The second reading of the union always reads the webcam that way: that is one of the two
+reasons why it keeps frames that the first one does not.
 
 The region may be some px short of the picture (8 to 15 px on each side at 640×360, depending on where its
 side falls on the 8 px grid): what changes all the time right next to it counts as its edge. Beyond that, the
@@ -219,6 +222,9 @@ figures of MLX Whisper and of pyannote on MPS. The `NOTE` of subtitles transcrib
 
 ## How a frame becomes "unique"
 
+Items 2 to 9 describe one reading of the samples, one run of the engine. By default the engine reads them twice,
+and item 10 says how the two lists of frames become one.
+
 1. **Sampling.** 2 samples per second, in grayscale at 640×360, only for comparing.
 2. **Comparison with the last kept frame**, not with the previous sample: slow change and typing
    accumulate until they count.
@@ -264,6 +270,29 @@ figures of MLX Whisper and of pyannote on MPS. The `NOTE` of subtitles transcrib
    only runs with at least 25% of the frame outside the mask.
 9. **Camera.** In camera footage, everything moves: the extraction drops to ~2 frames/min ("heartbeat")
    and warns.
+10. **Second reading and merge** (`union`, since `dedup-1.4`). The same samples, from the same decoding, also go
+    through a second run of the engine without the comparison of masked text (item 6): the plain run, the engine
+    of before `dedup-1.3`. The first run finds the edits under the mask, but it lets go a few short states of the
+    screen that the plain run keeps: a frame that a masked text made becomes its reference for the whole screen,
+    and beside a webcam of the timeline its mask is larger. The merge keeps every image of the first run and adds
+    a frame of the plain run that has an image of its own, unless one of these holds, asked in this order:
+    - the first run took an image of the same moment: at most 1 s (the settling) before or after; or at most 4 s
+      (the "motion" interval) after, while the plain run saw no new change; or at most 4 s before, while the
+      plain run was still following the change;
+    - it is a camera view: a "heartbeat"; or the plain run's mask covers 20% of the screen or more at the image
+      or in a stretch of the mask (`hot_segments`) that reaches into the 4 s after it, counted with every place
+      that was masked in that stretch; or the webcams of the timeline cover 50% or more;
+    - the comparison of items 2 to 4, outside the ignored regions and the plain run's mask of that sample, finds
+      it the same as the image that the first run shows before it or after it. A pointer alone is a difference
+      here, but not against the image before it while an added state is up: the screen is then back.
+
+    An added state ends where the plain run saw it end. When the screen goes back to an image of the list, the
+    list gets a revisit of it, without a new image (with `--no-revisit`, a frame with the image that the plain run
+    took there); a revisit of the first run gives way to an added image at most 1 s from it. The `Masked:` entries are those of the first run, cut where an added frame begins or ends; a
+    `text changed` one loses the time in which an added image is up. In `frames.json` an added frame has
+    `"origin": "plain"` ([`contracts.md`](contracts.md), section 4). The second run takes about 2 ms of CPU per
+    sample, some 16 s for an hour of video. The 20% and the 50% are constants of `scripts/va/union.py`, not
+    parameters: they were set on 29 public recordings and checked on no others.
 
 Each frame stores `start` (when the change began), `captured_at` (the instant of the image) and `end` (the
 start of the next one). The intervals are contiguous and cover the whole video; a cue belongs to the frame
@@ -345,6 +374,32 @@ than the settling time (a link address in a status bar, twice in two samples), w
 comparison can catch in a motion frame; that address also counted as shown, being a few characters from the one
 of an earlier image.
 
+The paragraph above describes the first run alone, and its cases are what the union (item 10) is for: on the
+recordings in which they were seen, the positions of the emulator's list, the card of the video, the menu, the
+status message and the link address each have their frame with it. On 29 recordings, 11 useful frames were in the
+plain run only, and the union has 10 of them. What stays lost:
+- what neither run keeps. The plain run does not compare a masked text at all, so the union brings back none of
+  the edits missed in a masked text, above, unless the text is outside the plain run's mask;
+- a frame of the plain run that is refused as a camera view, even when it shows text: the one useful frame of the
+  11 that is not back is a chat projected on the wall behind a speaker who is being filmed;
+- a state within 4 s of an image of the first run that answers for the same moment (item 10): that is a limit on
+  how often one stretch of the screen is photographed, not a proof that the two images are equal.
+
+The union has limits of its own, all on the side of a frame too many or of an interval that is not exact:
+- An added image does not always bring something. On those recordings it added 25 images, and 15 of them show
+  nothing new: a camera, a transition, a near copy of a page, a pointer over a button, the edge of a webcam tile,
+  a text already seen.
+- A screen that the plain run kept twice can be added twice: an added image is compared with the images of the
+  first run right before and after it, not with older ones nor with the other added ones.
+- Nothing limits the number of added revisits. A text selected every 3 s beside a webcam of the timeline, whose
+  picture changes in the same samples, gave 44 frames where the first run has 2, in a drawn scene (4 images). It
+  needs that coincidence: with a webcam that moves on its own, nothing was added.
+- When the screen goes from an added state back to one that was refused as a camera view when the plain run kept
+  it, nothing moves in it now and the image that the first run shows there is another screen, the added state runs
+  on to the next frame of the first run. (A camera view that still moves ends it.)
+- An added state is cut at the instant of its image when the first run dated its next frame from before that image
+  and took it before the plain run saw the state end.
+
 The other way round, a text that never stops (a log, live captions) counts as edits; the limit of frames per
 block, below, contains it. A pause of 1 s in the typing gives the state in between a frame, as it does outside
 the mask. Initials in an avatar count as text the first time they are seen. A browser status bar or a tooltip
@@ -386,16 +441,17 @@ per block.
 | settling | 1.0 s | time without change before the change becomes a frame | `--settle` |
 | maximum wait | 3.0 s | after that, during continuous motion, a "motion" frame comes out | `--max-settle-wait` |
 | "motion" frames | 4 → 30 s | initial and maximum interval, doubling with each one | `--motion-interval`, `--motion-max-interval` |
-| hot mask | ±30 s window | `off` turns it off; use it when a panel that updates by itself drops out of the comparison | `--hot-mode windowed\|off` |
+| hot mask | ±30 s window | `off` turns it off, and with it the comparison of masked text and the union; use it when a panel that updates by itself drops out of the comparison | `--hot-mode windowed\|off` |
 | turns the mask on | local activity ≥ 50% · total ≥ 85% · recurrence ≥ 8/min | what counts as "changes by itself"; in the recurrence, always-active cells (webcam) and thin outlines (the ring around whoever is speaking) do not count | — |
 | keeps it on | 30% · 60% · 4/min | hysteresis, reset at each layout change | — |
-| masked text | on; 8 frames in a row per block, then one every 4 → 300 s | a block that the recurrence masks and in which nothing changes in 30% or more of the sample pairs (a webcam and a video do; so does a selection that changes every 1.5 s or faster; a webcam of the timeline is taken out first): a selection gives nothing, an edit gives a frame. The interval doubles with each frame, and the count starts over when the block has shown nothing new for 30 s (a text that still waits for its frame is new) | `--no-block-compare` turns it off |
+| masked text | on; 8 frames in a row per block, then one every 4 → 300 s | a block that the recurrence masks and in which nothing changes in 30% or more of the sample pairs (a webcam and a video do; so does a selection that changes every 1.5 s or faster; a webcam of the timeline is taken out first): a selection gives nothing, an edit gives a frame. The interval doubles with each frame, and the count starts over when the block has shown nothing new for 30 s (a text that still waits for its frame is new) | `--no-block-compare` turns it off, and the union with it |
+| second reading and merge (`union`) | on, while the masked text is compared and the hot mask is on | adds the frames that only the engine without the comparison of masked text keeps (item 10 above). Turn it off when they bring nothing in a recording, or to see the first run by itself | `--no-union` |
 | stopwatch ("ticker") | turns on with ≥ 30% of the pairs, stays on with 15% | cursor-sized new content, different from 2 samples before (clock, stopwatch, spinner) | — |
 | ticker in a masked text | left out, with 1 cell around it (`block_tick_margin`) | a clock in the text, a pointer that trembles next to it: the rest of the block is still compared, while nothing large keeps changing elsewhere (Known limits) | — |
 | layout change | change ≥ 50% followed, within 2 s (4 pairs), by a pair with < 20% | cuts the mask window | — |
 | flicker during the wait | up to 2% of the pending change | does not restart the settling | — |
 | camera | every ≥ 30 s, if it changed ≥ 10% | the "heartbeat" | — |
-| revisit | 16 frames / 600 s, with ≥ 25% of the frame outside the mask | `--no-revisit` turns it off | `--no-revisit` |
+| revisit | 16 frames / 600 s, with ≥ 25% of the frame outside the mask | `--no-revisit` turns it off, also for the frames that the union adds: each has its own image | `--no-revisit` |
 | cursor | 0.045 of the height | size of the cursor box | `--cursor-size` |
 
 ## Output images
@@ -482,8 +538,13 @@ subtitles they come from are redone):
 
 - `scripts/explain.py --frames-json <frames.json> --frame F0042` builds a "why this frame was kept"
   panel; with `--top-ignored 12`, the largest changes treated as cursor or same (false-negative
-  candidates). The `frames.json` is in `cache/<slug>-<fp8>/frames-<h8>/`.
+  candidates). The `frames.json` is in `cache/<slug>-<fp8>/frames-<h8>/`. With the union it replays the two runs
+  and their merge: a frame with `"origin": "plain"` is explained by the plain run, which kept it, every other item
+  by the first run, and the `union:` lines say what the merge did there and with which frame the item was compared
+  when that is not the one before it on the list.
 - `scripts/calibrate.py <video> [--start --end] --grid "k=v1,v2;k2=…"` sweeps parameters without decoding
-  again and compares counts; it is used to recalibrate the defaults.
+  again and compares counts; it is used to recalibrate the defaults. A line with the union at work ends with
+  what it added (`union +N img +M rev`: with their image, and as a revisit); with `union` true and nothing to
+  merge, it says why the union is not at work.
 - `scripts/prepare.py --gc 30` deletes from the cache the videos unused for more than 30 days and shows
   the space freed.

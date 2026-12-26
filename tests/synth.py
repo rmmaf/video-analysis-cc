@@ -620,6 +620,70 @@ def sc_text_selection():
     return dur, render, {"kind": "events", "events": [0.0, 30.0, 48.0], "tol": 1.0, "extra": 0, "block": block}
 
 
+def _editor_page(lines, sel, x0=240, y0=264, pitch=18) -> np.ndarray:
+    """An editor with ``lines`` (lines 2 to 5 selected with ``sel``); right of the text there is nothing."""
+    b = np.full((H, W, 3), 30, np.uint8)
+    rect(b, 0, 0, W, 36, (60, 60, 60))
+    pixel_text(b, 16, 13, "EDITOR", (212, 212, 212), 2)
+    for i in range(24):
+        pixel_text(b, 16, 56 + 27 * i, f"TABLE_{i:02d}", (150, 150, 150), 2)
+    if sel:
+        rect(b, x0 - 4, y0 + pitch - 4, x0 + 8 * 34, y0 + 5 * pitch - 4, (38, 79, 120))
+    for i, ln in enumerate(lines):
+        pixel_text(b, x0, y0 + i * pitch, ln, (212, 212, 212), 2)
+    return b
+
+
+_QUERY = ["SELECT REGION, SUM(TOTAL) AS TOTAL", "FROM SALES AS S", "JOIN TARGET T ON T.ID = S.ID", "WHERE S.MONTH = 7",
+          "AND S.YEAR = 2031", "GROUP BY REGION", "ORDER BY TOTAL"]
+_OTHER = [f"DEF LOAD_{i:02d}(PATH, SHEET = {i * 7 % 10}, HEADER = {i * 3 % 10})" for i in range(20)]
+
+
+def sc_moved_reference():
+    """What only the engine without the masked blocks keeps, 1. Four lines are selected and unselected every 3 s (hot).
+    At 24 s three marks light up, each as small as a pointer: no frame. At 30 s the masked text is edited: the frame that
+    the block makes has the marks, and is the reference of the whole screen from then on. At 38 s a fourth mark lights up,
+    for 6 s: four marks more than the first frame (a change), one more than the frame of the block (a pointer)."""
+    edited = _QUERY[:2] + ["JOIN BUDGET B ON B.ID = S.ID", "WHERE S.MONTH BETWEEN 7 AND 9"] + _QUERY[4:]
+    pages = [[_editor_page(q, sel) for sel in (False, True)] for q in (_QUERY, edited, _OTHER)]
+
+    def render(i):
+        t = i / FPS
+        sel = 4.0 <= t < 50.0 and int((t - 4.0) // 3) % 2 == 0
+        b = pages[(t >= 30.0) + (t >= 50.0)][sel].copy()
+        for j in range(4):
+            if (t >= 24.0 if j < 3 else 38.0 <= t < 44.0):
+                rect(b, 700, 400 + 48 * j, 720, 424 + 48 * j, (90, 220, 130))
+        return b
+
+    return 60.0, render, {"kind": "events", "events": [0.0, 30.0, 38.0, 50.0], "tol": 1.0, "extra": 0, "added": [38.0]}
+
+
+def sc_masked_by_webcam():
+    """What only the engine without the masked blocks keeps, 2. Every 3 s four lines are selected for half a second, and
+    the webcam tile (``webcam``: the region for ignore_timeline) shows another picture meanwhile. Read without the webcam
+    the text is hot; read with it, it is not. A picture opens over the text from 40 to 48 s."""
+    pages = [[_editor_page(q, sel) for sel in (False, True)] for q in (_QUERY, _OTHER)]
+    box = (840, 460, 1260, 700)
+    rng = np.random.default_rng(5)
+    small = [rng.integers(30, 225, (6, 10, 3), dtype=np.uint8) for _ in range(2)]
+    cams = [np.repeat(np.repeat(c, 40, 0), 42, 1) for c in small]
+    photo = np.repeat(np.repeat(np.random.default_rng(8).integers(30, 225, (8, 16, 3), dtype=np.uint8), 10, 0), 8, 1)
+
+    def render(i):
+        t = i / FPS
+        on = t >= 4.0 and (t - 4.0) % 3 < 0.5
+        b = pages[t >= 56.0][on and t < 56.0].copy()
+        if 40.0 <= t < 48.0:
+            b[272:352, 240:368] = photo
+        b[box[1]:box[3], box[0]:box[2]] = cams[on]
+        return b
+
+    webcam = [box[0] / W, box[1] / H, (box[2] - box[0]) / W, (box[3] - box[1]) / H]
+    return 66.0, render, {"kind": "events", "events": [0.0, 40.0, 48.0, 56.0], "tol": 1.0, "extra": 0, "added": [40.0],
+                          "webcam": webcam}
+
+
 SCENARIOS = {
     "cursor_only": sc_cursor_only,
     "typing": sc_typing,
@@ -631,6 +695,8 @@ SCENARIOS = {
     "camera": sc_camera,
     "static_text": sc_static_text,
     "text_selection": sc_text_selection,
+    "moved_reference": sc_moved_reference,
+    "masked_by_webcam": sc_masked_by_webcam,
 }
 
 

@@ -111,7 +111,7 @@ __all__ = [
     "SAME", "CURSOR", "CHANGE", "HIGHLIGHT", "LETTERS", "OTHER", "Classified", "Comparator", "BlockComparator",
     "Decision", "HotTracker", "Analyzer", "label8",
     "effective_frame_params", "frame_params_for_output", "static_mask_from_regions", "density_report",
-    "suggest_ignore", "pack_cells", "unpack_cells", "match_events", "EXEC_KEYS",
+    "suggest_ignore", "pack_cells", "unpack_cells", "match_events", "timeline_spans", "EXEC_KEYS",
 ]
 
 SAME, CURSOR, CHANGE = "same", "cursor", "change"
@@ -135,6 +135,19 @@ def static_mask_from_regions(regions: list, aw: int, ah: int) -> np.ndarray | No
 
 
 # --- connected components ------------------------------------------------------------------
+
+def timeline_spans(p: dict, sample_fps: float) -> list[tuple[int, int, list[float]]]:
+    """``ignore_timeline`` on the sampling grid: (k0, k1, region) for each entry that holds a sample. The region
+    is ignored at the samples k0 <= k < k1."""
+    r0 = float((p["range"] or [0.0])[0] or 0.0)
+    out = []
+    for start, end, *region in p.get("ignore_timeline") or []:
+        k0 = max(0, math.ceil((start - r0) * sample_fps - 1e-9))
+        k1 = math.ceil((end - r0) * sample_fps - 1e-9)
+        if k1 > k0:
+            out.append((k0, k1, region))
+    return out
+
 
 def label8(mask: np.ndarray) -> tuple[np.ndarray, int]:
     """8-connected component labels of a 2-D bool array: (int32 labels 1..n, n).
@@ -879,13 +892,9 @@ class Analyzer:
         self.static_active = None if static is None else ~static
         self.n_static_active = self.cmp.npx if static is None else int(np.count_nonzero(~static))
         # ignore_timeline: regions added to the static mask only for the samples [k0, k1)
-        r0 = float((p["range"] or [0.0])[0] or 0.0)
-        self.spans: list[tuple[int, int, np.ndarray]] = []
-        for start, end, *region in p.get("ignore_timeline") or []:
-            k0 = max(0, math.ceil((start - r0) * self.S - 1e-9))
-            k1 = math.ceil((end - r0) * self.S - 1e-9)
-            if k1 > k0:
-                self.spans.append((k0, k1, static_mask_from_regions([region], self.aw, self.ah)))
+        self.spans: list[tuple[int, int, np.ndarray]] = [
+            (k0, k1, static_mask_from_regions([region], self.aw, self.ah))
+            for k0, k1, region in timeline_spans(p, self.S)]
         self._span_masks: dict[tuple[int, ...], tuple] = {}
         self._span_cut: dict[tuple[int, ...], tuple[np.ndarray, np.ndarray]] = {}
         self.windowed = p["hot_mode"] == "windowed"
@@ -957,6 +966,7 @@ class Analyzer:
         self.rows: list[list[Any]] = []
         self.frame_tags: dict[int, str] = {}   # captured sample -> "F0012" or "F0012=F0003"
         self.hot_segments: list[dict] = []
+        self.hot_at: dict[int, str] = {}       # captured sample -> the hot mask there (pack_cells), where it has a cell
         self.masked_blocks: list[dict] = []    # what was seen in the masked blocks, per kept frame that has ended
         self._seg: _HotSeg | None = None
         self.camera_spans: list[list[int]] = []
@@ -1091,6 +1101,10 @@ class Analyzer:
                 self._span_masks.clear()
             self._span_masks[key] = hit
         return hit
+
+    def ignored_at(self, k: int) -> np.ndarray | None:
+        """The px that the ignore regions and the ``ignore_timeline`` leave out at sample k (None: none)."""
+        return self._static(k)[1]
 
     def _masks(self, k: int) -> tuple[np.ndarray | None, int, float]:
         skey, static, s_active, s_n = self._static(k)
@@ -1553,6 +1567,8 @@ class Analyzer:
                      bbox=tuple(float(v) for v in bbox), blobs=blobs, hot_frac=round(hot_frac, 4), committed_at=k)
         self.decisions.append(d)
         self.frame_tags[c] = f"F{n:04d}" + (f"=F{same_as:04d}" if same_as else "")
+        if self._hot_cells.any():              # every commit captures the sample that it decides: its mask
+            self.hot_at[c] = pack_cells(self._hot_cells)
         if same_as is not None:
             for i, scr in enumerate(self.screens):
                 if scr.n == same_as:
@@ -1582,15 +1598,17 @@ class Analyzer:
                         "bbox": s["bbox"], "cells": s["cells"]})
         return out
 
-    def masked_blocks_s(self, range_start_ms: int, range_end_ms: int) -> list[dict]:
-        """``masked_blocks`` in seconds of the video and fractions of the frame. An entry that starts where the
-        range ends would have no length and is left out: one of the last sample alone, when the time of that sample,
-        rounded to ms, is the end of the range. ``_end_frame`` makes none that short; the check keeps what the
-        contract asks for (start < end) whatever the entries are."""
+    def masked_blocks_s(self, range_start_ms: int, range_end_ms: int, records: list[dict] | None = None) -> list[dict]:
+        """``masked_blocks`` (or ``records`` in their place: the ones of a merged list, va/union.py) in seconds of
+        the video and fractions of the frame. An entry that starts where the range ends would have no length and is
+        left out: one of the last sample alone, when the time of that sample, rounded to ms, is the end of the
+        range. ``_end_frame`` makes none that short; the check keeps what the contract asks for (start < end)
+        whatever the entries are."""
         return [{"n": r["n"], "start": round((range_start_ms + self.ms(r["k0"])) / 1000.0, 3),
                  "end": round(min(range_end_ms, range_start_ms + self.ms(r["k1"])) / 1000.0, 3),
                  "bbox": list(self._bbox_frac(r["box"])),
-                 "observed": "content" if r["cls"] == LETTERS else "highlight"} for r in self.masked_blocks
+                 "observed": "content" if r["cls"] == LETTERS else "highlight"}
+                for r in (self.masked_blocks if records is None else records)
                 if range_start_ms + self.ms(r["k0"]) < range_end_ms]
 
 

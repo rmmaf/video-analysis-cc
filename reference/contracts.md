@@ -414,9 +414,10 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   for longer is, as a selection is). `text changed`: for part of that time, the settling time at least, the
   region also showed text that neither the image, nor an earlier one, nor the
   image of the next frame shows: someone was typing, or the text kept changing. A later image can still show
-  it. Only moments at which the rest
-  of the screen was as in the image are noted. While the screen around the region is changing, nothing is
-  noted: that change gets a frame of its own, which shows the region too, or goes back, and the line then runs
+  it. The time in which a frame added by the union has its image up is taken out of such a line. Only
+  moments at which the rest of the screen was as in the image are noted. While the screen around the region is
+  changing, nothing is noted: that change gets a frame of its own, which shows the region too, or goes back, and
+  the line then runs
   on across it. A text that is back at a version that an earlier image shows is not noted either (the name
   under a tile, an edit undone): it gives no line, and a line can run on across it. A line never reaches beyond
   its frame: it stops where the next frame starts. There is no line for a webcam, a speaking ring (of one or two
@@ -427,7 +428,30 @@ C:/Users/<user>/video-analysis/cache/<slug>-<fp8>/frames-<h8>/F0054_000851.jpg (
   count in `batch_images`; the `Reading:` line explains it only in a batch that has one. It comes from
   `masked_blocks`, the last key of `frames.json`: `[{frame, start, end, bbox, observed}]`, in seconds of the
   video, `bbox` `[x, y, w, h]` as fractions of the frame, `observed` `highlight` or `content`. A `frames.json`
-  from before `dedup-1.3` does not have the key.
+  from before `dedup-1.3` does not have the key. With the union (next item) they are the entries of the first
+  run, cut where the frames of the final list begin and end; a piece that such a cut leaves and that is not longer
+  than the settling time is dropped.
+- **The union in `frames.json`** (since `dedup-1.4`; `params.union`, on by default). The list of frames is that of
+  two runs of the engine over the same samples: the run as configured (the first run) and the **plain** run, the
+  same parameters with the comparison of masked text off ([`parameters.md`](parameters.md), "How a frame becomes
+  unique", item 10). A frame that the merge added from the plain run has `"origin": "plain"`, the only value of
+  that key; a frame of the first run does not have the key. `origin` appears only when `params.union` is true,
+  and never with `params.block_compare` false or `params.hot_mode` `off`: the engine then runs once. A
+  `frames.json` from before `dedup-1.4` has neither `origin` nor `params.union`, and was made without the union.
+  - `kind` `first` is the first frame of the list, and only that one, whichever run it comes from. When it comes
+    from the plain run, the frame with which the first run began is `settled` and keeps a `change` of the whole
+    screen.
+  - `change` (`frac`, `bbox`, `blobs`) and `hot_frac` are the values of the run that kept the frame, against the
+    previous frame **of that run**. For an added frame, and for the frame right after an added one, that may not
+    be the frame before it on the list.
+  - An added frame can be a revisit (`same_as`), with no image of its own: as a rule, the return from an added state.
+    With `--no-revisit` it has its own image, as every frame then has.
+  - `hot_segments` and the warning about camera-like segments are those of the first run; the ids, the density and
+    the suggested regions are those of the final list.
+  - The batches do not show the origin: an added frame is written as any other.
+  - `samples.csv`, next to it, has one row per sample as the first run saw it. Its `frame` is the frame of
+    the final list; its `event` has `plain_<kind>` at a frame added from the plain run (its kind there) and
+    `union_drop` at a revisit that gave way to an added image.
 - **`Speakers:`** lists only who speaks in the batch. **`Contact sheet:`** is the curator's contact
   sheet; the analyst does not open it and it never counts as an image.
 - **`Video:`** starts with the title: the video's file name without the extension,

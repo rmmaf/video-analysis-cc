@@ -4,8 +4,14 @@ Measured on this machine (8 CPUs, Windows 11, Python 3.14.5, numpy 2.4.6, Pillow
 2026-10-06. Other agents were running at the same time, so wall times vary by up to ~2x between runs;
 the ranges below are the observed spread. Frozen result: `ALGO_VERSION = "dedup-1.1"`, defaults in
 `scripts/va/__init__.py` (`DEDUP_DEFAULTS`, `OUTPUT_DEFAULTS`); the masked text of `dedup-1.3` is in section 10:
-set on drawn scenes, then measured on 33 public recordings. Tools: `scripts/calibrate.py` (sweeps
+set on drawn scenes, then measured on 33 public recordings. The union of two runs of `dedup-1.4` is in section 11,
+measured on 29 of them. Tools: `scripts/calibrate.py` (sweeps
 on a cached gray stream), `scripts/explain.py` (why a frame was kept / a sample ignored).
+
+**Which engine a number is of.** Sections 1 to 8 are of `dedup-1.1`, but for three scenarios in section 2:
+`text_selection` (`dedup-1.3`), and `moved_reference` and `masked_by_webcam` (`dedup-1.4`, with the union). Section 10
+is of `dedup-1.3`: one run of the engine. Since `dedup-1.4` the default is two runs, merged. The run of section 10 by itself is `--no-union` in `prepare.py` and `--set union=false` in
+`calibrate.py`.
 
 ## 1. Decoding strategy (spec 0 and 3.1)
 
@@ -34,6 +40,8 @@ All rows of the spec 9 table pass, plus CRF 32 variants (zero false changes on s
 `SCENARIO_VERSION` 6, whose drawn text was Portuguese; version 8 (skill 2.0.0) draws English text of the same
 size, and on Linux it keeps the frames of version 6 (capture times, kinds, revisits). Version 9 adds
 `text_selection`, measured on Linux with `dedup-1.3`; the other videos are those of version 8, with the same frames.
+`dedup-1.4` adds the two scenes of the union (section 11), `moved_reference` and `masked_by_webcam`, without a new
+version: no other video changes.
 
 | scenario | expected | result (captured_at, kind) |
 |---|---|---|
@@ -47,6 +55,8 @@ size, and on Linux it keeps the frames of version 6 (capture times, kinds, revis
 | camera 60 s (textured scene, pan, jitter, flicker, noise) | <= 4, heartbeat, warning | 1.0f 31.0h + camera warning |
 | static_text 30 s (IDE-like, caret, pointer) CRF 28 / 32 | 1 frame | 1 / 1 |
 | text_selection 60 s (code selected every 3 s, edited at 30 s, another file at 48 s; cam, speaker ring) CRF 28 / 32 | {0,30,48}, no extra; only the code in `masked_blocks` | starts 0 30 48, no extra; F0001 and F0002, `highlight`. `block_compare` false: 0 48, the edit is lost |
+| moved_reference 60 s (code selected every 3 s and edited at 30 s; three marks the size of a pointer at 24 s, a fourth from 38 to 44 s; another file at 50 s) | {0,30,38,50}, no extra; the frame of 38 s added by the union | starts 0 30 38 50, no extra; F0003 has `origin` `plain`. `union` false: 0 30 50, the mark of 38 s is in no frame |
+| masked_by_webcam 66 s (code selected for 0.5 s every 3 s while the webcam tile, given as `ignore_timeline`, shows another picture; a picture over the code from 40 to 48 s; another file at 56 s) | {0,40,48,56}, no extra; the picture and the return from it added by the union | starts 0 40 48 56, no extra; F0002 and F0003 (= F0001) have `origin` `plain`. `union` false: 0 56 |
 | slides_cam VFR (`select` drop pattern, `-fps_mode vfr`) | same times, n_samples = 180 +-1 | same, 180 |
 | meeting_layouts `-bf 2` | same | same 7 frames |
 | CRF 32: slides_cam, transient, cursor_only, meeting_layouts, small_changes, typing | same as CRF 28 | same |
@@ -72,7 +82,7 @@ Starting point = spec 3.6 defaults: 8 of 12 synthetic rows passed; qa_review_140
 | revisit test with the commit's mask, only when >= 25% of the frame is unmasked | camera scenario: a heartbeat frame "revisited" frame 1 through an almost fully masked comparison |
 | synthetic camera rendered in numpy (texture + pan + jitter + flicker + noise) | lavfi testsrc2 is mostly static, not camera-like |
 
-## 4. Real fixtures (final engine, lockstep)
+## 4. Real fixtures (`dedup-1.1`, lockstep)
 
 | fixture | duration | frames (unique) | frames/min | kinds | max JPEG | wall time |
 |---|---|---|---|---|---|---|
@@ -209,6 +219,11 @@ pipe with `PeekNamedPipe` on Windows.
 
 ## 10. Masked text (`dedup-1.3`, 2026-12-24)
 
+Every number of this section is of one run of the engine: "with the comparison" or "on" is `block_compare` with
+`union` off, and "off" is the run without the comparison, which the union of `dedup-1.4` calls the plain run
+(section 11). `calibrate.py` now merges the two by default, so a command of this section needs
+`--set union=false` to give its frames again.
+
 The `block_*` thresholds come from drawn screens: still pairs, sequences in numpy, and sequences through x264. Four
 public recordings were measured afterwards (the second half of this section), without the webcam timeline and
 with it. They changed five rules and no threshold: three are in "What the recordings changed", and two came with
@@ -289,8 +304,9 @@ compression noise, further down.
   than the same typing with no selection at all.
 
 **Four public recordings** from Wikimedia Commons, 259 min in all. The license was read on each file page before the
-download, and nothing of them is in the repository. `calibrate.py --grid "block_compare=false,true"` and the whole
-`prepare.py` on each one: the two agree, `contracts.check_frames` has nothing to say of any `frames.json`, and
+download, and nothing of them is in the repository. `calibrate.py --grid "block_compare=false,true"` (today with
+`--set union=false`) and the whole `prepare.py` (today with `--no-union`) on each one: the two agree,
+`contracts.check_frames` has nothing to say of any `frames.json`, and
 `tests/check_run.py` fails only the checks of the files that the agents write afterwards (none ran). This
 measurement ran without the webcam timeline (the machine had no DeepFace environment): a webcam was what the
 automatic mask made of it. The one with the timeline is further down ("With the webcam timeline"). Frames, and
@@ -716,11 +732,12 @@ timeline while its span lasts.
 `prepare.py` read them from the cache): `calibrate.py`, the replay and the whole `prepare.py`. On each of them its
 engine gives the decisions of the run with the comparison off, in every field that the replay records (sample, kind,
 revisit, times, the fraction and the box of the change, the hot fraction), and the same hot segments. So "comparison
-off → on" in this table also reads "`main` → this version". What `prepare.py` of `main` writes for the 29: no
-`masked_blocks` in `frames.json` and no `Masked:` line; 291 batches where this version has 293; for the 4478 frames
-that both keep at the same sample with an image of their own, the same image file byte for byte; on the seven
-recordings that are the same in both runs (below), the same `batch_NNN.md` but for the folder names in the paths; and
-its own `tests/check_run.py` passes what it writes (902 checks, no warning).
+off → on" in this table also reads "`main` → `dedup-1.3`" ("this version", below). What
+`prepare.py` of `main` writes for the 29: no `masked_blocks` in `frames.json` and no `Masked:` line; 291 batches
+where this version has 293; for the 4478 frames that both keep at the same sample with an image of their own, the
+same image file byte for byte; on the seven recordings that are the same in both runs (below), the same
+`batch_NNN.md` but for the folder names in the paths; and its own `tests/check_run.py` passes what it
+writes (902 checks, no warning).
 
 What the table shows:
 
@@ -796,7 +813,8 @@ sheet.
   of a chat projected on a wall behind a speaker who is being filmed (M28); and 6 are states that only this run keeps:
   a menu that was open for 2.5 s and a link address that was in the status bar twice for 1 s (M23), a card that a
   video shows while it plays inside a slide (M14), and in M26 a build message that was on for 1.5 s and two positions
-  of a list that is scrolled in a phone emulator. All six are below.
+  of a list that is scrolled in a phone emulator. All six are below, and the union of `dedup-1.4` has a frame for
+  each of them (section 11).
 - **`Masked:` lines** (43). None is on a webcam, a participant tile or a speaking ring. One is on a clock: a timer in
   the menu bar of a shared desktop (M21, below). 4 are on icons or pictures of a page that change under the pointer:
   rows of rating icons in a web form (3, M10) and two small pictures in a web table (M08). 31 are on text of the
@@ -943,8 +961,10 @@ sheet.
 **To check on a recording of your own** in which someone selects text:
 
 ```bash
-python3 scripts/prepare.py VIDEO   # frames and batches with the comparison; needs a .vtt of the same name, or the local transcription
-python3 scripts/calibrate.py VIDEO --grid "block_compare=false,true" --json-out compare.json   # frames before and after
+# frames and batches with the comparison and the union; needs a .vtt of the same name, or the local transcription
+python3 scripts/prepare.py VIDEO
+# frames before and after the comparison, without the union
+python3 scripts/calibrate.py VIDEO --set union=false --grid "block_compare=false,true" --json-out compare.json
 python3 scripts/explain.py --frames-json <frames.json> --frame F0042   # why a frame was kept, with the masked blocks
 ```
 
@@ -954,8 +974,12 @@ none. To compare with the webcam first, as `prepare.py` does, give it the spans 
 
 ```bash
 TL=$(python3 -c "import json, sys; print(json.dumps(json.load(open(sys.argv[1]))['params'].get('ignore_timeline', [])))" <frames.json>)
-python3 scripts/calibrate.py VIDEO --set "ignore_timeline=$TL" --grid "block_compare=false,true" --json-out compare.json
+python3 scripts/calibrate.py VIDEO --set "ignore_timeline=$TL" --set union=false \
+  --grid "block_compare=false,true" --json-out compare.json
 ```
+
+Without `--set union=false` the second line of the grid is the union of the two (section 11), not the run with the
+comparison.
 
 A frame that only the second line of the grid has should show a text that the frames around it do not show, or the
 same edit earlier. Not every one does: of the 65 such frames that a block made on the 29 recordings, 24 show a text
@@ -1002,3 +1026,123 @@ Sources of the 29 recordings (file pages on Wikimedia Commons, with the license 
 - M27: <https://commons.wikimedia.org/wiki/File:Tech_Talk_-_Kanban_-_An_alternative_to_Scrum%3F.webm> (CC BY 3.0)
 - M28: <https://commons.wikimedia.org/wiki/File:Tech_Talk_-_Let's_talk_about_web_performance.webm> (CC BY 3.0)
 - M29: <https://commons.wikimedia.org/wiki/File:Zoom-%D0%B2%D1%81%D1%82%D1%80%D0%B5%D1%87%D0%B0_%D0%92%D0%B8%D0%BA%D0%B8-%D0%BA%D1%80%D0%B0%D0%B5%D0%B2%D0%B5%D0%B4%D0%BE%D0%B2_%D0%A1%D0%B5%D0%B2%D0%B5%D1%80%D0%BE-%D0%B7%D0%B0%D0%BF%D0%B0%D0%B4%D0%B0_%D0%A0%D0%BE%D1%81%D1%81%D0%B8%D0%B8_15_%D0%B0%D0%B2%D0%B3%D1%83%D1%81%D1%82%D0%B0_2021_%D0%B3%D0%BE%D0%B4%D0%B0_(1).ogg> (CC BY-SA 4.0)
+
+## 11. The union of two runs (`dedup-1.4`, 2026-12-26)
+
+`main` (`dedup-1.2`) keeps a few short states of the screen that the engine with the block comparison lets go ("Only
+without the comparison", section 10). By default the engine now reads the samples twice: the run as configured (the
+first run) and the same engine with `block_compare` off (the plain run). The two lists are merged: every image of the
+first run stays, and a frame of the plain run is added when no frame of the first shows its state. The rule is the
+docstring of `scripts/va/union.py`; `reference/parameters.md` has it in short ("How a frame becomes unique", item 10).
+
+**What was run.** The 29 recordings of section 10 (19.5 h, 140706 samples at 2 per second), with the webcam timelines
+of that measurement. Each one was decoded once, and its samples went through the two runs and the merge with the code
+of the stage (`Engines` of `scripts/va/union.py`). The three lists of a recording were compared with lists made before:
+
+- **The first run is the engine without the union.** On each of the 29 its list is that of `dedup-1.3`, frame by frame
+  (sample, start, kind, revisit): 5247 frames, 4717 with an image of their own. Its masked-block records are those of
+  `dedup-1.3` with the rule for highlights that do not stay: 25.
+- **The plain run is `main`.** On each of the 29 its list is that of `main` (`dedup-1.2`), compared in the same way:
+  5267 frames.
+- **The merged list is the expected one** on 28 of the 29: the added frames, their times, the starts that move and
+  the counts are those that a separate implementation of the rule gives on the stored lists. On M19 the engine adds
+  one frame more. It compares a frame of the plain run outside the hot mask of that very sample; the other
+  implementation left out every cell of the hot segment around it, also those that got hot later.
+- **The frames stage gives that list.** On the 10 recordings in which something is added, `run_frames_stage` (the shared
+  decode with its spool of JPEGs) wrote the same frames, added ones and records, an image file for every frame that
+  has one, and a `frames.json` that `check_frames` accepts; no pass had to be repeated.
+
+**What the union adds.** 27 frames in 10 recordings: 25 with an image of their own and 2 as a revisit. In the other 19
+the list is that of the first run.
+
+| | frames | with an image | masked-block records |
+|---|---|---|---|
+| plain run (`main`) | 5267 | 4726 | none |
+| first run (`--no-union`) | 5247 | 4717 | 25 |
+| the union | 5274 | 4742 | 24 |
+
+The 10 recordings (their kinds of screen are in the table of section 10). In brackets, frames with an image of their
+own; "starts moved" counts the frames of the first run whose start is another one on the merged list:
+
+| recording | plain run | first run | union | added images | added revisits | starts moved | records, first → union |
+|---|---|---|---|---|---|---|---|
+| M01 | 74 | 72 (64) | 75 (67) | 3 | 0 | 2 | 0 → 0 |
+| M09 | 306 | 315 (287) | 316 (288) | 1 | 0 | 0 | 3 → 3 |
+| M10 | 298 | 300 (283) | 302 (285) | 2 | 0 | 0 | 2 → 2 |
+| M11 | 214 | 214 (188) | 215 (189) | 1 | 0 | 1 | 0 → 0 |
+| M13 | 292 | 294 (274) | 295 (275) | 1 | 0 | 1 | 1 → 1 |
+| M14 | 43 | 46 (35) | 50 (38) | 3 | 1 | 1 | 0 → 0 |
+| M19 | 179 | 176 (133) | 177 (134) | 1 | 0 | 0 | 0 → 0 |
+| M23 | 297 | 293 (262) | 302 (270) | 8 | 1 | 4 | 3 → 3 |
+| M24 | 239 | 245 (222) | 246 (223) | 1 | 0 | 0 | 6 → 6 |
+| M26 | 234 | 228 (207) | 232 (211) | 4 | 0 | 2 | 1 → 0 |
+
+- **Nothing of the first run is lost.** All of its 5247 frames are on the merged lists. A revisit of the first run may
+  give way to an added image; it did not happen here.
+- **What became of the 5267 frames of the plain run:** 4580 have an image of the first run of the same moment, 249 are
+  camera views, 5 show nothing new against the image before or after, 406 are other revisits, and 27 are on the list.
+- **The added images are up for 1.5 to 38 s**, 164 s in all (the one of M19 for 38 s, the others for 16.5 s at most).
+  11 frames of the first run have another start: 10 begin later (1 to 9.5 s), because an added state is up until
+  then, and 1 begins 15 s earlier (M26), where the plain run had already captured its screen.
+- **One record goes** (M26, a `content` one): an added image is on the list for the whole of its time.
+
+**The states of section 10 that only the plain run kept.** The six that are described there are all on the list now,
+each with its image: the menu and the link address of M23, the card of the video of M14, and the build message and the
+two positions of the list of M26.
+
+**Is what it adds useful?** Blind judges read the frames in the study in which the rule was chosen. By their labels:
+
+- 11 useful frames were in the plain run only. 10 of them are on the merged list. The one that is not is a minor note:
+  a chat projected behind a speaker who is being filmed (M28), refused by the test for a camera view.
+- Of the 25 added images, 24 were in that study: 10 are those useful frames, and the other 14 add nothing: 7 where
+  the difference is not text (4 camera, 1 transition, 1 near copy of a page, 1 pointer over a button) and 7 with a
+  text that brings nothing new.
+- The 25th, the one of M19, was not in the study and no judge read it. It adds nothing either: the slide is the one
+  of the image before it, and what differs is the edge of a webcam tile whose picture changed (164 px in two pieces,
+  at 640×360).
+
+These numbers need four caveats:
+
+- **They were judged on an earlier form of the rule**, applied to the stored lists. The rule of the engine differs from
+  it on these recordings in three starts, each 0.5 s later (M01, M11, M13: an added state now lasts as long as the
+  plain run saw it), and in the frame of M19. The other frames are the same.
+- **This is not an independent result.** 13 of the recordings had been held out, and the rule was put together after
+  they were opened: its limit of 4 s comes from a loss seen in them.
+- **In what the agents write the gain is smaller.** In the same study the agents of the workflow wrote their reports
+  from the merged lists of the 9 recordings in which that rule adds a frame, and the final report for 5 of them; two
+  blind judges read each case.
+  The batch reports state clearly 8 of the 10 recovered items (those from the lists of `dedup-1.3`: none). In the
+  final reports, 3 of the 8 recovered items of those recordings are stated clearly (`dedup-1.3`: none), and 3 of the
+  32 useful items of `dedup-1.3` (`dedup-1.3`: 5). In 10 judgements against `dedup-1.3` the union has no advantage in
+  completeness (preferred 3 times, `dedup-1.3` 5 times, 2 equal) or overall (3 and 6, 1 equal); for accuracy it is
+  preferred 3 times and `dedup-1.3` never (7 equal). The margins are slight at most. Two chains of one version differ
+  as much in completeness and overall (4 to 2 in 6 judgements), and were equal in accuracy in all 6. In a
+  later blind reading of the 24 added images, mixed with 24 other frames of the same batches, no judge found one
+  misleading; 1 of the 14 that add nothing by the labels above helped the reader, and in 5 of them both judges saw
+  a minor note. The agents were not run on the lists of this engine.
+- **The two thresholds were seen on these 29 recordings only** (a camera view from 20% of the screen moving, or from
+  50% of it under the webcams of the timeline). No recording outside them has been measured with the union.
+
+**What it costs.** The plain run took 306.0 s of CPU for the 140706 samples, 2.2 ms per sample (1.0 ms in M03, 3.7 ms
+in M01), beside the 417.5 s of the first run (3.0 ms per sample). By recording that is 2.7 to 19.6 s. The merge itself
+took 0.6 s for the 29 together, 0.16 s at most. The gray samples that the merge compares are held in memory, deflated:
+63 KB each on average, and 32 MB for the recording that holds the most (M21, 480 pictures). Nothing is decoded twice.
+The machine has 4 cores and was running other work: these are CPU times, not wall times.
+
+**Known limits** are in `reference/parameters.md`, with those of the comparison. Each has a test in
+`tests/test_union.py` or is the chat of M28, above.
+
+**To repeat it** on a recording, with `$TL` the spans of its webcam timeline (the end of "To check on a recording of
+your own", section 10):
+
+```bash
+python3 scripts/calibrate.py VIDEO --set "ignore_timeline=$TL" \
+  --grid "block_compare=false,true;union=false,true" --json-out union.json
+python3 scripts/explain.py --frames-json <frames.json> --frame F0042   # what the merge did there ("union:" lines)
+python3 scripts/prepare.py VIDEO              # the union, as the skill runs it
+python3 scripts/prepare.py VIDEO --no-union   # the first run alone
+```
+
+The grid prints four lines. The first two are the plain run (without the block comparison the union has nothing to do,
+and the second line says so), the third is the first run and the fourth the union, which ends with what it added:
+`union +3 img +0 rev` for M01.

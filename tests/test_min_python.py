@@ -47,8 +47,8 @@ def _source(path):
 FROZEN = {
     "VideoMeta": ("path title key duration_s width height fps_avg vfr codec", ""),
     "FrameChange": ("frac bbox blobs", ""),
-    "FrameEntry": ("id file start end captured_at sample kind same_as change hot_frac bytes tokens reencoded",
-                   "reencoded"),
+    "FrameEntry": ("id file start end captured_at sample kind same_as change hot_frac bytes tokens origin reencoded",
+                   "origin reencoded"),
     "HotSegment": ("start end frac bbox cells", ""),
     "Density": ("frames_per_min max_per_min max_window", ""),
     "SuggestedIgnore": ("region explains", ""),

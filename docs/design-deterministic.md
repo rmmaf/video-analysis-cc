@@ -6,6 +6,10 @@
 > - Synchronized extraction (lockstep): ONE ffmpeg decode with `split` after `fps` (branch A gray to stdout, branch B JPEG into the spool), not two decoders at the same time; measurements in `tests/data/calibration.md`.
 > - Defaults: the calibrated ones of `ALGO_VERSION = "dedup-1.1"` (`DEDUP_DEFAULTS` and `OUTPUT_DEFAULTS` in `scripts/va/__init__.py`), which replace those of §3.6 and the `dedup-1.0` in the examples.
 > - Masked blocks (`dedup-1.3`, `render-1.4`; not in the original spec): a block of the hot mask in which no cell has a high duty (a text that is selected again and again, not a webcam) is compared apart. With `block_compare` on, a webcam of `ignore_timeline` comes before the blocks: it is no part of one, and the rest of the screen is read without it (but for the layout cuts, which are found on the whole screen). The text is in §3.3 ("Masked blocks"), §3.4, §3.6, §6 (`masked_blocks`, the `Masked:` line), §9 (`text_selection`) and §11 (known limits).
+> - The union (`dedup-1.4`; not in the original spec): the engine runs twice over the same decode, with and without
+>   `block_compare`, and the frames that only the second run keeps, of a state that no other frame shows, are added to
+>   the list. The text is in §3.7. It also touches §1, §2, §3.1 (the lockstep loop), §3.6, §6 (`origin`), §7, §9 and
+>   §11 (item 3).
 
 I have what I need. My recommendations rest on measurements I took on this machine. I timed decode and pipe throughput, JPEG sizes and color accuracy, the `fps`-filter timestamp grid, and keyframe intervals. I also checked a survey of all 64 `.vtt` files on disk and a frame-by-frame diff of the 128-frame baseline.
 
@@ -65,6 +69,7 @@ scripts\
   va\probe.py           ffprobe → VideoInfo                                          WP1
   va\ffmpeg_io.py       command builders, RawFrameReader, JpegStreamReader          WP1
   va\dedup.py           Analyzer: pure numpy, no I/O                                  WP1
+  va\union.py           two runs of the Analyzer merged into one list (§3.7)          WP1
   va\extract.py         run_frames_stage (lockstep A+B, spool, writes frames)       WP1
   va\vtt.py             parse/normalize/merge/split → cues                           WP2
   va\align.py           frame↔cue overlap                                             WP2
@@ -120,7 +125,8 @@ python prepare.py INPUT [INPUT ...] [options]      # INPUT = file | folder | glo
   --cursor-size 0.045             cursor box height as a fraction of frame height (width = 2/3 of it)
   --sensitivity low|normal|high   threshold presets (§3.6)
   --hot-mode windowed|off         (global exists only in calibrate.py)
-  --no-block-compare              do not compare the masked blocks (§3.3)
+  --no-block-compare              do not compare the masked blocks (§3.3); then there is no union either
+  --no-union                      only the run with the masked blocks: add no frame of the plain run (§3.7)
   --no-revisit
   --max-edge 1568 (≤2000)   --jpeg-q 3 (ffmpeg qscale 2..5)
   --batch-frames 20  --batch-text 8000  --batch-span 900  --no-soft-cuts
@@ -187,15 +193,23 @@ ffmpeg -hide_banner -nostdin -loglevel error -skip_frame:v noref [-ss S -t D] -i
 **Lockstep loop:**
 1. Read A[r] and B[r] alternately (no deadlock: the two processes are independent).
 2. Compute pair activity for (r−1, r) immediately.
-3. Push the gray frame into the analyzer, which decides sample a = r − H with H = 30 s × S lookahead.
-4. The JPEG spool keeps samples [a − settle_pairs − 1, r], about 60–70 JPEGs (~12 MB).
-5. On commit with captured sample c, write `spool[c]` to disk as-is (no re-encode).
-6. At EOF, assert count(B) == count(A). On a mismatch, or if B dies, finish A and then run B again sequentially. Any still-missing selected sample is repaired with `-ss t -frames:v 1` behind the same `fps` filter, which gives the same image.
+3. Push the gray frame into the analyzer, which decides sample a = r − H with H = 30 s × S lookahead. With the union
+   (§3.7) there are two analyzers, and each takes every sample.
+4. The JPEG spool keeps samples [a − settle_pairs − 1, r], about 60–70 JPEGs (~12 MB), and until the end the
+   JPEG of every sample that a commit captured with an image of its own.
+5. At EOF, finish the runs and merge them. Only then does every frame have its number: `spool[c]` of each captured
+   sample c gets its final name (no re-encode).
+6. Before a spool file is used, assert count(B) == count(A). On a mismatch none of them is: the spool is deleted and
+   pass B runs again alone, for the frames of the final list. When the shared decode itself fails, A and B are both
+   run again, one after the other. Any still-missing selected sample is repaired with `-ss t -frames:v 1` behind the
+   same `fps` filter, which gives the same image.
 7. End check: when A stops 1 s or more before the end of the video track (`video_duration_s`, within the range), the file is cut short if ffmpeg says so (a non-zero exit code or anything in its log, which only takes errors) or if it holds fewer video packets than its header announces (`ffprobe -count_packets`): the video fails. Measured with ffmpeg 6.1: it exits 0 on every truncated file; a faststart MP4 cut mid-packet logs `partial file`, an MKV or WebM `File ended prematurely`, but an MP4 cut exactly between two packets logs nothing (340 of 600 packets readable). Otherwise the track just ends early (an MKV whose tracks have no duration of their own gives the audio's): a warning, and the last frame covers the rest. A file measured from its packets that yields more samples than the probe saw grew while being read: a warning that it is probably still being recorded.
 
 **Safety net:** if a JPEG is larger than 480 KB, re-encode it with Pillow at q=85 and mark `reencoded: true`.
 
-**Memory:** analysis ring ~16 MB, spool ~12 MB, activity ring < 2 MB. Peak RSS should stay under 400 MB.
+**Memory:** analysis ring ~16 MB and activity ring < 2 MB, each twice with the union (one per run); spool ~12 MB
+(on disk: also the held JPEGs of step 4); and the gray samples that the union holds (§3.7).
+Peak RSS should stay under 400 MB.
 
 ### 3.2 Comparison primitive `classify(cur, ref, active)`
 
@@ -324,13 +338,125 @@ commit(c, start, kind):
 | cursor_h_frac / cursor_w_frac | 0.045 / 0.030 | 0.060 / 0.040 | 0.035 / 0.024 |
 
 Same for every preset: max_cursor_blobs 3, min_blob_px 3, min_strong_px 2, weak_only_min_frac 0.005, cell_px 8, cell_active_px 4, cut 0.5/0.2, the hot thresholds above, settle 1.0, max_settle_wait 3.0, motion 4→30, heartbeat 30 s / 0.10, revisit 16 frames / 600 s. Masked blocks (§3.3; `block_compare` false turns them off): block_tick_margin 1, block_fit_px 11, block_fit_gain 2.5, block_fit_min 0.25, block_step 10, block_strokes 4, block_stroke_density 0.2, block_flat_min 0.5, block_highlight_left 0.25, block_burst 8, block_max_interval_s 300.
+The union (§3.7): union true; its two limits are constants of `scripts/va/union.py`, not parameters.
 
 These are starting values. They get frozen after §9 calibration, and `ALGO_VERSION` is bumped.
 
 `samples.csv` (always written, ~2 MB/h) has one row per sample:
-`k,t,e,cut,local,small,hot_frac,act_frac,p_cls,p_px,p_blobs,r_cls,r_px,r_blobs,r_frac,r_bbox,state,stable,event,frame`
+`k,t,e,cut,local,small,hot_frac,act_frac,p_cls,p_px,p_blobs,r_cls,r_px,r_blobs,r_frac,r_bbox,state,stable,event,frame,p_weak,r_weak`
 
 `event` can hold more than one word, joined with `;`: `pending`, `revert`, `commit_<kind>` and, for a masked block, `block_new` (a text that no kept frame shows) and `commit_block`.
+With the union, also `plain_<kind>` and `union_drop` (§3.7). `p_weak` and `r_weak` are the weak px of the two
+comparisons before the noise is dropped (§3.2).
+
+### 3.7 The union of two runs
+
+`scripts/va/union.py`; its docstring is the exact rule. Since `dedup-1.4`, on by default.
+
+**Why.** The comparison of masked blocks (§3.3) keeps an edit that is made under the hot mask, and it also lets go
+some short states of the screen that the engine without it keeps. There are two causes:
+
+1. **The frame of a block is the reference of the whole screen.** Small changes around the block, each the size of a
+   pointer, that no run had kept are in the image of that frame. The next small change is then a pointer away from the
+   reference, and gives nothing, where the engine without the comparison sees them all together as a change. Two
+   effects go with it: a smaller pending change settles less easily, because the noise that the settling accepts is a
+   share of its size, and a change that did not settle leaves the motion interval long.
+2. **Beside a webcam of `ignore_timeline` the mask is larger.** The pairs of samples are read without the webcam
+   (§3.3), so more of the rest of the screen counts as small or local activity and gets hot. What changes there is
+   under the mask.
+
+So the engine runs twice over the samples of one decode, and the two lists are merged:
+
+- **Run A** is the engine as configured, with `block_compare`.
+- **Run B**, the plain run, has the same parameters with `block_compare` off.
+
+Every picture of A stays. A frame of B is added when it shows a state of the screen that no frame of A shows.
+
+**When it works.** With `union` and `block_compare` true and `hot_mode` `windowed`. In every other case there is one run
+and its list. `--no-union` turns the union off; so do `--no-block-compare` and `--hot-mode off`, because without masked
+blocks to compare the two runs would be the same.
+
+**The three questions.** They are asked in this order, about each frame of B that has a picture of its own. One yes is
+enough to leave the frame out; with three times no, it is added.
+
+1. **Did A take a picture of the same moment?** A picture of A answers for the frame of B:
+   - at most `settle_s` from it, before or after;
+   - at most `motion_interval_s` after it, while B saw no new change;
+   - at most `motion_interval_s` before it, while B was already following the change that ends in it.
+
+   These limit how often one stretch of the screen is photographed. They do not prove that the two images are equal.
+2. **Is it a camera view?** It is when its kind is `heartbeat`, when B's hot mask reaches 0.20 of the screen
+   (`MOVING_MAX`), or when the webcams of `ignore_timeline` cover 0.50 of it (`WEBCAM_MAX`). The mask is the larger
+   of the one at the capture and of the hot segments that reach into the `motion_interval_s` after it, while the frame
+   is on the screen. A segment counts with all the cells that it had in its whole time: the limit was set with that
+   value.
+3. **Is it nothing new?** It is when `classify` (§3.2) says `same` against the picture that A shows before it, or
+   against the one that A shows after it. The px compared are those that B compared at that sample: outside the
+   ignored regions and outside B's hot mask of that sample. (The cells of the hot segment around it are those of
+   its whole time; a place that gets hot later was compared when the frame was kept.) While an added state is up,
+   `cursor` is enough against the picture before: the screen came back, and the frame goes in as a revisit.
+
+**Revisits.**
+- A revisit of A does not answer for a new picture of B. When it is within `settle_s` of that picture, the picture
+  takes its place; no image is lost.
+- A revisit of B goes in, with no image, only where A has no frame of the same moment and the list shows another
+  picture. As a rule it is the return from an added state, or an added picture that comes back; it can also be a
+  return to a picture of A that A itself let go. It names the frame of A when the
+  comparator says that the screen is that one: B does not see an edit under its mask, and A's image has the newer text.
+  When no picture of the list stands for the frame that B revisits (a camera view that was refused, or a moment at
+  which A had another screen), the revisit goes in only in that way: as the return to the picture that A shows before
+  it.
+- With `--no-revisit` such a frame, and the camera view that ends an added state, goes in at the same place with its
+  own picture: no frame of the list is a revisit.
+
+**Where an added state ends.** At the first of these:
+- the next added frame, or the return to a picture of the list (a revisit);
+- a camera view that B kept: the list goes back to the picture that A shows there;
+- the next frame of A. That frame starts earlier than in A when B had already captured its screen, and later when A
+  dated its change from before the added capture: then it starts where B saw the added state end.
+
+**Masked blocks** are those of A. A `content` entry loses the time in which an added picture is on the list, because
+that picture shows what was there. The entries are cut at the frames of the merged list, and a piece that such a cut
+leaves and that is not longer than the settling time is dropped.
+
+**What the files say.**
+- `frames.json`: a frame added from B has `"origin": "plain"`, and a frame of A has no `origin`. `kind`, `change` and
+  `hot_frac` are those of the run that kept the frame. `change` is against the previous frame of that run, so for an
+  added frame, and for the frame of A right after one, it is not always against the frame before it on the list. It
+  is not computed again. The first frame of the list is the only `first`: when B's first frame comes before A's, the
+  one of A becomes `settled` and keeps its full `change`.
+- The hot segments and the warning about camera-like segments are A's. The ids, the density, the suggested regions
+  and the masked blocks are those of the merged list.
+- `samples.csv` (§3.6) has the samples as A saw them. `frame` is the frame of the merged list, and two words of
+  `event` tell where the list is not A's: `plain_<kind>` (a frame added from B, with its kind there) and `union_drop`
+  (a revisit of A that gave way to an added picture).
+- `explain.py` explains an added frame by run B and every other item by run A. Its `union:` lines say what the merge
+  did there.
+
+**Why the two limits of question 2 are constants.** Nothing in a recording tells a user how to set them. As
+parameters they would also be in every cache key, and a change of one would redo the frames of an analysis that does
+not use them. They were seen on 29 recordings only, the same ones that showed the losses
+(`tests/data/calibration.md`, section 11, which has what the union adds on them).
+
+**The merge runs at the end**, not while decoding: it needs the next frame of both runs and B's closed hot segments,
+and nothing bounds how far ahead these are. Until then the gray samples that it compares (B's frames and A's pictures)
+stay in memory, deflated, and the JPEGs of the captured samples stay in the spool. There is no second decode. What the
+second run costs is in [`benchmarks.md`](benchmarks.md#what-the-second-run-costs).
+
+**Known limits.**
+- A state that both runs miss is still missed.
+- A frame of B that is refused as a camera view is lost even when it has text (on one of 29 recordings, a chat that is
+  projected behind a filmed speaker).
+- A return to a camera view that was refused ends nothing when the view does not move any more and the picture that A
+  shows before it is another screen: the added state goes on to A's next frame. (A view that still moves ends it.)
+- An added state is cut down to its capture when A dated its next frame from before that capture, and captured it
+  before B saw the state end.
+- The same screen kept twice by B is added twice.
+- Nothing limits the number of added revisits. In a drawn scene, a text is selected every 3 s beside a webcam of the
+  timeline whose picture changes in the same samples: A has 2 frames and the merged list 44, with 4 images. It takes
+  that coincidence: beside a webcam that moves on its own nothing is added.
+- The recordings were measured at 2 samples/s only. Other rates (1 to 10) were tried on drawn scenes, and a test has
+  the times of the merge at 1, 2, 4 and 5.
 
 ---
 
@@ -433,7 +559,10 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
  "params":{"...all effective dedup+output params...":0},
  "frames":[{"id":"F0001","file":"F0001_000000.jpg","start":0.0,"end":2.0,"captured_at":0.75,"sample":1,
             "kind":"first","same_as":null,"change":{"frac":1.0,"bbox":[0,0,1,1],"blobs":0},
-            "hot_frac":0.0,"bytes":51392,"tokens":1792}],
+            "hot_frac":0.0,"bytes":51392,"tokens":1792},
+           {"id":"F0002","file":"F0002_000002.jpg","start":2.0,"end":6.5,"captured_at":2.25,"sample":4,
+            "kind":"settled","same_as":null,"change":{"frac":0.0126,"bbox":[0.31,0.22,0.2,0.18],"blobs":3},
+            "hot_frac":0.034,"bytes":52810,"tokens":1792,"origin":"plain"}],
  "n_unique":97,
  "hot_segments":[{"start":0.0,"end":544.5,"frac":0.034,"bbox":[0.83,0.11,0.17,0.17],"cells":"<base64 packbits 80x45>"}],
  "density":{"frames_per_min":11.1,"max_per_min":26,"max_window":[180.0,240.0]},
@@ -441,10 +570,12 @@ All JSON is UTF-8, `ensure_ascii=False`, `indent=1`, `allow_nan=False`, `\n` new
  "masked_blocks":[{"frame":"F0001","start":0.5,"end":2.0,"bbox":[0.25,0.53,0.16,0.08],"observed":"highlight"}]}
 ```
 
-- `kind` ∈ first | settled | motion | heartbeat | final.
+- `kind` ∈ first | settled | motion | heartbeat | final. The first frame of the list is `first`, and only that one.
+- `origin` (since `dedup-1.4`, optional): `"plain"` on a frame that the union added, and only when `params.union` is
+  true. `change` and `hot_frac` are those of the run that kept the frame (§3.7).
 - bbox values are fractions [x, y, w, h].
 - A new hot segment starts when the mask's Jaccard vs the current segment's mask drops below 0.8.
-- `masked_blocks` (since `dedup-1.3`; an older file does not have the key): what was noted in the masked blocks (§3.3, §3.4) while a frame was on the screen, one entry per frame and place. `start`–`end` go from the first to the last moment noted, inside that frame: an entry is cut where the next frame starts. Between them there can be moments that were not noted: a change outside the mask that was pending and went back, a text that an earlier kept frame shows, a highlight that did not stay for the settling time. `observed` ∈ highlight (what was noted is the text of the image on another background) | content (for part of that time, the settling time at least, the block also showed text that neither a frame kept so far nor the image of the next frame shows). A webcam, a ring and a photo in the place of a text give no entry, nor, as a rule, do an icon and a clock (the exceptions are in §11), nor does a text that is back at a version that another kept frame shows. `hot_segments` stays one mask for everything, webcams included, and does not reach the batches.
+- `masked_blocks` (since `dedup-1.3`; an older file does not have the key): what was noted in the masked blocks (§3.3, §3.4) while a frame was on the screen, one entry per frame and place. `start`–`end` go from the first to the last moment noted, inside that frame: an entry is cut where the next frame starts. Between them there can be moments that were not noted: a change outside the mask that was pending and went back, a text that an earlier kept frame shows, a highlight that did not stay for the settling time. `observed` ∈ highlight (what was noted is the text of the image on another background) | content (for part of that time, the settling time at least, the block also showed text that neither a frame kept so far nor the image of the next frame shows). A webcam, a ring and a photo in the place of a text give no entry, nor, as a rule, do an icon and a clock (the exceptions are in §11), nor does a text that is back at a version that another kept frame shows. `hot_segments` stays one mask for everything, webcams included, and does not reach the batches. With the union the entries are cut again (§3.7).
 
 ### cues.json
 
@@ -588,6 +719,9 @@ argv, created (local ISO time), home, params (all four default groups after over
 - `frames-<h8>` = sha1(video_key, range, sample_fps, dedup params, output params, ALGO_VERSION);
 - `batches-<h8>` = sha1(frames key, cues key, batch params, RENDER_VERSION, labels language).
 
+`union` is one of the dedup params, so `--no-union` has frames and batches of its own, and a new `ALGO_VERSION` redoes
+those of every video once.
+
 So changing batch size never re-extracts frames. The ffmpeg version is recorded in `stage.json` but is not part of the key.
 
 **Validity:** a stage is valid only if its `stage.json` exists with `"status":"complete"` and a matching key. For frames, every listed JPEG must also exist (a `stat` check). If the directory exists without a valid `stage.json`, delete it and rebuild.
@@ -647,11 +781,16 @@ So changing batch size never re-extracts frames. The ffmpeg version is recorded 
 | `small_changes` 20 s | one-digit change NOT kept (documented); 2-word change (≥ 40 px) kept |
 | `camera` 60 s | ≤ 4 frames, `heartbeat` kind, camera-like warning |
 | `text_selection` 60 s: four lines of code selected and unselected every 3 s from 4 to 48 s, edited at 30 s, another file at 48 s; a webcam and a speaker ring | exactly {0, 30, 48}; `masked_blocks` only for the lines of code, in the first two frames, both `highlight`: each text is in a frame |
+| `moved_reference` 60 s (first cause of §3.7): four lines of text selected and unselected every 3 s, three marks of the size of a pointer at 24 s, an edit of the text at 30 s, a fourth mark from 38 to 44 s, another file at 50 s | exactly {0, 30, 38, 50}; the frame at 38 s has `origin` `plain`, and without the union it is not there |
+| `masked_by_webcam` 66 s (second cause): a text selected for 0.5 s every 3 s beside a webcam whose picture changes in the same samples, a picture over the text from 40 to 48 s, another file at 56 s; the webcam is given in `ignore_timeline` | exactly {0, 40, 48, 56}; the frame at 40 s and the revisit of the first frame at 48 s have `origin` `plain`, and without the union they are not there |
 | VFR variant of `slides_cam` | same times; n_samples = floor(2·duration) ± 1 |
 
 ### Unit tests (no ffmpeg)
 
 - **Analyzer** on synthetic numpy frames: classify paths, the cursor predicate table, settle/motion/backoff, revisit, hysteresis, cut-split windows, heartbeat.
+- **Union** (`tests/test_union.py`): the merge on drawn timelines, one test for each clause of the rule; random
+  timelines, whose merge must be a valid list that keeps every picture of run A; and the two real runs on drawn
+  screens, with both causes of §3.7 and the limits that a drawn scene can show.
 - **VTT:** synthetic snippets in `tests/data/vtt/`, one per structure found in real subtitle files. Their text is invented; excerpts of real subtitles stay out of git, in `tests/local/`:
   - WhisperX prefixes for two speakers, plus a `SPEAKER_?` line and a long cue without punctuation;
   - Teams (CRLF, UUID ids, multi-line `<v>`, overlaps between speakers);
@@ -698,6 +837,11 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
    - contact sheets of kept frames;
    - `explain.py` panels for all motion frames and the 10 smallest-change kept frames (likely false positives);
    - `explain.py --top-ignored 12`: the largest diffs classified as cursor/same (likely false negatives).
+
+   What the masked blocks and the union change is one grid:
+   `calibrate.py VIDEO --grid "block_compare=false,true;union=false,true"`. Two of its four lists are the same one,
+   because without the block comparison the union does nothing. With `block_compare=false,true` alone, the second list
+   is the union; `--set union=false` gives run A in its place.
 3. A/B `--hot-mode global` against windowed on qa_1405 and delivery_goal: frame counts, plus manual checking of masked content.
 4. Freeze the defaults in `va/__init__.py`, bump `ALGO_VERSION`, record the measurements in `tests/data/calibration.md`.
 
@@ -712,7 +856,7 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
 - Copy the baseline data and the VTT snippets into `tests/data`.
 
 **WP1: frame engine (largest)**
-- Files: `probe.py`, `ffmpeg_io.py`, `dedup.py`, `extract.py`, `calibrate.py`, `explain.py`, `tests/synth.py`, plus the dedup/extract/regression/performance/determinism tests.
+- Files: `probe.py`, `ffmpeg_io.py`, `dedup.py`, `union.py`, `extract.py`, `calibrate.py`, `explain.py`, `tests/synth.py`, plus the dedup/extract/regression/performance/determinism tests.
 - Interfaces:
   - `probe_video(path) -> VideoInfo`
   - `run_frames_stage(src: VideoSource, info: VideoInfo, params: dict, out_dir: Path, progress: Callable[[dict], None]) -> dict` (writes JPEGs, frames.json, samples.csv, logs; returns the frames.json dict)
@@ -737,7 +881,10 @@ Paths live in `tests/fixtures.local.json`, which git ignores, with globs (needed
 
 1. **Cursor tolerance hides tiny real changes.** A single digit or ≤ 4 glyphs is classified as cursor. It's by design and partly mitigated by accumulation against the last kept frame. `--sensitivity high` lowers it. A pointer that touches the changed glyphs can hide a somewhat longer edit while it stays there (8 glyphs of one line, in two words, in a drawn case): the pointer and the word it touches are one piece that passes for a cursor, where the word alone does not. And when a screen comes back with such an edit already in it, that frame is a revisit: the edit waits for the next image of that screen.
 2. **Gray-only diffs miss same-brightness color swaps.** A red↔green status with equal brightness is invisible; a status icon whose shape also changes is still caught. A chroma channel could be added later if needed.
-3. **Hot mask on long screen-content animations** (e.g., a dashboard auto-refreshing for minutes) can mask that area. That is visible in `hot_segments` and warnings, and `--hot-mode off` turns it off. Since `dedup-1.3`, a text in a block without a cell of high duty is still compared (§3.3); one that shares its block with a video or with a webcam that the webcam timeline does not have, one whose selection changes every 1.5 s or faster, and images, are not. Known limits of that comparison:
+3. **Hot mask on long screen-content animations** (e.g., a dashboard auto-refreshing for minutes) can mask that area. That is visible in `hot_segments` and warnings, and `--hot-mode off` turns it off. Since `dedup-1.3`, a text in a block without a cell of high duty is still compared (§3.3); one that shares its block with a video or with a webcam that the webcam timeline does not have, one whose selection changes every 1.5 s or faster, and images, are not. The known limits below are those of that comparison, which is run A of §3.7.
+   Since `dedup-1.4` the union adds states that only the engine without the comparison keeps: of the cases named below,
+   the two positions of the list in the emulator, the card of the video, the menu, the status message and the link
+   address have their frame with it. Its own limits are in §3.7.
    - An edit of up to ~4 characters counts as a cursor, as it does outside the mask (item 1). So does what tells a text from the one of a kept screen: a text that differs by no more than that from what one of the last 16 kept screens has in the block counts as shown by it, and gets no frame (on one of four recordings, a word replaced in a line of code for 2.5 s: it was in a frame 112 s later, when that page came back; `tests/data/calibration.md` §10).
    - A text that goes back to a version that a kept frame shows gets no frame and no entry in `masked_blocks`, and a `highlight` entry can run across that time. Its frame comes when the mask goes away: 30 s after the fifth-last change of the selection, which was 6 to 25 s after the last one in drawn scenes. It is a revisit when the screen is then one that a kept frame shows.
    - While something around the block is changing (a `pending` change of §3.4: a list that scrolls next to it, a video that is not hot yet), the block gives no frame and nothing is noted: the frames are those of that change, at the pace of its backoff. A text that comes and goes between two of them is in no image and has no entry, as it would outside the mask (drawn scenes: a line that is in the text for 13 s of a scroll of 28 s; one that is there for 20 s next to a video with motion frames 30 s apart). Letting the block give a frame 3 s into such a change keeps those texts; what it costs on real recordings is in `tests/data/calibration.md` §10.
