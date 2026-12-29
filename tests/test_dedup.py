@@ -1516,9 +1516,9 @@ def test_an_ignored_region_takes_the_block_out():
     frames = selecting(240, lambda i: EDITED if i >= 120 else QUERY)
     an = run(frames, effective_frame_params({"ignore_regions": [[0.3, 0.38, 0.22, 0.17]]}))
     assert kinds(an) == [FIRST] and an.masked_blocks == []
-    # only the two lines that are edited (y 164 to 184): the mask of the lines above them spreads over the region,
-    # and its px are left out of the block
-    an = run(frames, effective_frame_params({"ignore_regions": [[192 / AW, 164 / AH, 144 / AW, 20 / AH]]}))
+    # only the two lines that are edited (y 164 to 180): the mask of the lines above them spreads over the upper part
+    # of the region, and its px are left out of the block
+    an = run(frames, effective_frame_params({"ignore_regions": [[192 / AW, 164 / AH, 144 / AW, 16 / AH]]}))
     assert kinds(an) == [FIRST] and records(an) == [(1, 6, 240, HIGHLIGHT)]
 
 
