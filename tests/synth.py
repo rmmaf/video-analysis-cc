@@ -575,34 +575,43 @@ def sc_static_text():
     return dur, render, {"kind": "exact", "frames": 1, "events": [0.0], "tol": 1.0, "extra": 0}
 
 
+_X0, _Y0, _PITCH = 240, 264, 18          # the text of the editor: its left edge, its first line, the line height
+
+
+def _editor_page(lines, sel, y0=_Y0) -> np.ndarray:
+    """An editor with ``lines`` (lines 2 to 5 selected with ``sel``); right of the text there is nothing."""
+    b = np.full((H, W, 3), 30, np.uint8)
+    rect(b, 0, 0, W, 36, (60, 60, 60))
+    pixel_text(b, 16, 13, "EDITOR", (212, 212, 212), 2)
+    for i in range(24):
+        pixel_text(b, 16, 56 + 27 * i, f"TABLE_{i:02d}", (150, 150, 150), 2)
+    if sel:
+        rect(b, _X0 - 4, y0 + _PITCH - 4, _X0 + 8 * 34, y0 + 5 * _PITCH - 4, (38, 79, 120))
+    for i, ln in enumerate(lines):
+        pixel_text(b, _X0, y0 + i * _PITCH, ln, (212, 212, 212), 2)
+    return b
+
+
+_QUERY = ["SELECT REGION, SUM(TOTAL) AS TOTAL", "FROM SALES AS S", "JOIN TARGET T ON T.ID = S.ID", "WHERE S.MONTH = 7",
+          "AND S.YEAR = 2031", "GROUP BY REGION", "ORDER BY TOTAL"]
+_EDITED = _QUERY[:2] + ["JOIN BUDGET B ON B.ID = S.ID", "WHERE S.MONTH BETWEEN 7 AND 9"] + _QUERY[4:]
+_OTHER = [f"DEF LOAD_{i:02d}(PATH, SHEET = {i * 7 % 10}, HEADER = {i * 3 % 10})" for i in range(30)]
+
+
 def sc_text_selection():
     """A code editor in a call. The presenter selects and unselects the same four lines every 3 s, so the hot mask
     hides them; they are edited at 30 s, and another file opens at 48 s. A webcam and a speaking ring change too."""
     dur = 60.0
-    bg, fg, selected = (30, 30, 30), (212, 212, 212), (38, 79, 120)
-    query = ["SELECT REGION, SUM(TOTAL) AS TOTAL", "FROM SALES AS S", "JOIN TARGET T ON T.ID = S.ID",
-             "WHERE S.MONTH = 7", "AND S.YEAR = 2031", "GROUP BY REGION", "ORDER BY TOTAL"]
-    edited = query[:2] + ["JOIN BUDGET B ON B.ID = S.ID", "WHERE S.MONTH BETWEEN 7 AND 9"] + query[4:]
-    other = [f"DEF LOAD_{i:02d}(PATH, SHEET = {i * 7 % 10}, HEADER = {i * 3 % 10})" for i in range(30)]
-    x0, y0, pitch = 240, 264, 18
 
     def page(lines: list[str], y: int, sel: bool) -> np.ndarray:
-        b = np.full((H, W, 3), bg, np.uint8)
-        rect(b, 0, 0, W, 36, (60, 60, 60))
-        pixel_text(b, 16, 13, "EDITOR", fg, 2)
-        for i in range(24):
-            pixel_text(b, 16, 56 + 27 * i, f"TABLE_{i:02d}", (150, 150, 150), 2)
-        if sel:
-            rect(b, x0 - 4, y + pitch - 4, x0 + 8 * 34, y + 5 * pitch - 4, selected)
-        for i, ln in enumerate(lines):
-            pixel_text(b, x0, y + i * pitch, ln, fg, 2)
+        b = _editor_page(lines, sel, y0=y)
         rect(b, 1040, 200, 1264, 340, (52, 52, 60))
         disk(b, 1152, 262, 40, (120, 90, 160))
         pixel_text(b, 1130, 247, "AB", (255, 255, 255), 6)
         return b
 
-    first, second = ([page(q, y0, sel) for sel in (False, True)] for q in (query, edited))
-    third = page(other, 60, False)
+    first, second = ([page(q, _Y0, sel) for sel in (False, True)] for q in (_QUERY, _EDITED))
+    third = page(_OTHER, 60, False)
     cam = Webcam(224, 126, seed=11)
     ptr = pointer_sprite()
 
@@ -616,36 +625,17 @@ def sc_text_selection():
         blit(b, ptr, 560, 330)
         return b
 
-    block = [(x0 - 4) / W, (y0 + pitch - 4) / H, (8 * 34 + 4) / W, 4 * pitch / H]
+    block = [(_X0 - 4) / W, (_Y0 + _PITCH - 4) / H, (8 * 34 + 4) / W, 4 * _PITCH / H]
     return dur, render, {"kind": "events", "events": [0.0, 30.0, 48.0], "tol": 1.0, "extra": 0, "block": block}
 
 
-def _editor_page(lines, sel, x0=240, y0=264, pitch=18) -> np.ndarray:
-    """An editor with ``lines`` (lines 2 to 5 selected with ``sel``); right of the text there is nothing."""
-    b = np.full((H, W, 3), 30, np.uint8)
-    rect(b, 0, 0, W, 36, (60, 60, 60))
-    pixel_text(b, 16, 13, "EDITOR", (212, 212, 212), 2)
-    for i in range(24):
-        pixel_text(b, 16, 56 + 27 * i, f"TABLE_{i:02d}", (150, 150, 150), 2)
-    if sel:
-        rect(b, x0 - 4, y0 + pitch - 4, x0 + 8 * 34, y0 + 5 * pitch - 4, (38, 79, 120))
-    for i, ln in enumerate(lines):
-        pixel_text(b, x0, y0 + i * pitch, ln, (212, 212, 212), 2)
-    return b
-
-
-_QUERY = ["SELECT REGION, SUM(TOTAL) AS TOTAL", "FROM SALES AS S", "JOIN TARGET T ON T.ID = S.ID", "WHERE S.MONTH = 7",
-          "AND S.YEAR = 2031", "GROUP BY REGION", "ORDER BY TOTAL"]
-_OTHER = [f"DEF LOAD_{i:02d}(PATH, SHEET = {i * 7 % 10}, HEADER = {i * 3 % 10})" for i in range(20)]
-
-
 def sc_moved_reference():
-    """What only the engine without the masked blocks keeps, 1. Four lines are selected and unselected every 3 s (hot).
-    At 24 s three marks light up, each as small as a pointer: no frame. At 30 s the masked text is edited: the frame that
-    the block makes has the marks, and is the reference of the whole screen from then on. At 38 s a fourth mark lights up,
-    for 6 s: four marks more than the first frame (a change), one more than the frame of the block (a pointer)."""
-    edited = _QUERY[:2] + ["JOIN BUDGET B ON B.ID = S.ID", "WHERE S.MONTH BETWEEN 7 AND 9"] + _QUERY[4:]
-    pages = [[_editor_page(q, sel) for sel in (False, True)] for q in (_QUERY, edited, _OTHER)]
+    """The fourth mark, from 38 to 44 s, is kept only by the plain run (block_compare off). Four lines are selected and
+    unselected every 3 s (hot). At 24 s three marks light up, each as small as a pointer: no frame. At 30 s the masked
+    text is edited: the frame that the block makes has the marks, and is the reference of the whole screen from then on.
+    At 38 s a fourth mark lights up, for 6 s: four marks more than the first frame (a change), one more than the frame
+    of the block (a pointer)."""
+    pages = [[_editor_page(q, sel) for sel in (False, True)] for q in (_QUERY, _EDITED, _OTHER[:20])]
 
     def render(i):
         t = i / FPS
@@ -660,10 +650,12 @@ def sc_moved_reference():
 
 
 def sc_masked_by_webcam():
-    """What only the engine without the masked blocks keeps, 2. Every 3 s four lines are selected for half a second, and
-    the webcam tile (``webcam``: the region for ignore_timeline) shows another picture meanwhile. Read without the webcam
-    the text is hot; read with it, it is not. A picture opens over the text from 40 to 48 s."""
-    pages = [[_editor_page(q, sel) for sel in (False, True)] for q in (_QUERY, _OTHER)]
+    """With the ``webcam`` region in the ignore_timeline, the picture that opens over the text from 40 to 48 s and the
+    return from it are kept only by the plain run (block_compare off). Every 3 s four lines are selected for half a
+    second, and the webcam tile shows another picture meanwhile. The run as configured reads the rest of the screen
+    without that webcam, so the selected text gets hot and is masked. The plain run reads it with the webcam: each
+    selection is part of a big change, and the text does not get hot."""
+    pages = [[_editor_page(q, sel) for sel in (False, True)] for q in (_QUERY, _OTHER[:20])]
     box = (840, 460, 1260, 700)
     rng = np.random.default_rng(5)
     small = [rng.integers(30, 225, (6, 10, 3), dtype=np.uint8) for _ in range(2)]

@@ -11,9 +11,9 @@ the intervals are cut there, but its image is the last source frame before range
   the output size, MJPEG -q:v 3) is written by the same process as numbered spool JPEGs
   (image2, atomic writes) a few samples ahead of A. Measured on this machine, two concurrent
   decoders cost ~1.9x one decode on 1080p60 (both are CPU-bound), so one shared decode keeps
-  the run within the section 9 limits. Python deletes the spool files that no frame shows, so the
-  spool holds ~lookahead samples and the selected ones; at the end these get their final names (no
-  re-encode), when every frame number is known.
+  the run within the section 9 limits. Python deletes the spool files that no run took as a picture,
+  so the spool holds ~lookahead samples and the pictures of the runs; at the end those of the final
+  list get their final names (no re-encode), when every frame number is known.
 - sequential (``params["sequential"]``, also the automatic fallback): pass A alone, then pass B
   alone through image2pipe; the JPEGs selected by pass A are written. Same bytes as lockstep.
 - a selected sample still missing after that is repaired with ``-ss t -frames:v 1`` behind the same
@@ -233,8 +233,7 @@ class _Run:
         self.eng = Engines(p, (self.aw, self.ah))
         self.an = self.eng.a                   # the run as configured: its rows, hot segments and camera spans
         self.w = _Writer(out_dir, p, self.r0, self.r1)
-        self.merged: Merged | None = None      # the final list (_end_a): the one of ``an``, or it and the plain
-        self.decisions: list[Decision] = []    # run's merged (va/union.py); its frames, in their final numbers
+        self.merged: Merged | None = None      # the final list (_end_a): that of ``an``, or of the two runs merged
         self.a_count = 0                       # frames read from A (all, even past the range)
         self.used = 0                          # samples pushed into the analyzer
         self._t_prog = 0.0
@@ -250,7 +249,7 @@ class _Run:
         try:
             self.progress({"stage": "frames", "done_s": round(min(self.used / self.S, (self.v1 - self.r0) / 1000.0), 1),
                            "total_s": round((self.v1 - self.r0) / 1000.0, 1),
-                           "frames": len(self.decisions if self.merged is not None else self.an.decisions)})
+                           "frames": len((self.merged or self.an).decisions)})
         except Exception:
             pass
 
@@ -269,9 +268,8 @@ class _Run:
         except subprocess.TimeoutExpired:
             rc = None
         self._check_a(proc, rc)                # first: nothing below has to cope with a video without samples
-        self.merged = self.eng.merge()         # with the union on, the two runs are merged here
-        self.decisions = self.merged.decisions
-        self.w.total = len(self.decisions)
+        self.merged = self.eng.merge()
+        self.w.total = len(self.merged.decisions)
         return rc
 
     def _check_a(self, proc: subprocess.Popen, rc: int | None) -> None:
@@ -352,7 +350,7 @@ class _Run:
         extra = spool / f"{self.a_count:07d}.jpg"
         b_ok = rc == 0 and last.exists() and not extra.exists()
         if b_ok:
-            for d in self.decisions:
+            for d in self.merged.decisions:
                 f = spool / f"{d.sample:07d}.jpg"
                 if d.same_as is None and f.exists():
                     self.w.put_file(d, f)
@@ -382,7 +380,7 @@ class _Run:
         self._redo_b()
 
     def _redo_b(self) -> None:
-        need = {d.sample: d for d in self.decisions if d.same_as is None and d.n not in self.w.files}
+        need = {d.sample: d for d in self.merged.decisions if d.same_as is None and d.n not in self.w.files}
         if not need:
             return
         p = self.p
@@ -521,7 +519,7 @@ def run_frames_stage(src: str | os.PathLike, info: VideoInfo, params: dict, out_
             run.sequential()
     run._report(force=True)
     an, merged = run.an, run.merged
-    decisions = run.decisions
+    decisions = merged.decisions
     missing = [d.n for d in decisions if d.same_as is None and d.n not in run.w.files]
     if missing:
         raise FFmpegError(f"{len(missing)} selected frames have no JPEG (first: {frame_id(missing[0], len(decisions))})")

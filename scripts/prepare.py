@@ -228,8 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--no-block-compare", action="store_true",
                    help="do not compare the text in masked blocks: an edit made there waits for the mask to go away")
     d.add_argument("--no-union", action="store_true",
-                   help="only the frames of the run that compares the masked text: none of those that the same "
-                        "engine keeps without that comparison is added")
+                   help="a single run of the engine: no frame is added from a second run that does not compare the "
+                        "masked text")
     d.add_argument("--no-revisit", action="store_true")
     d.add_argument("--max-edge", type=int)
     d.add_argument("--jpeg-q", type=int)

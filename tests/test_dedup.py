@@ -745,7 +745,7 @@ def test_an_edit_of_a_masked_text_gets_its_own_frame():
     assert [r[:1] + r[3:] for r in records(an)] == [(1, HIGHLIGHT), (2, HIGHLIGHT)]
     assert kinds(run(frames, OFF)) == [FIRST]                  # masked to the end: the edit is in no image
     events = {r[0]: r[18] for r in an.rows if r[18]}
-    assert events[120] == "block_new" and events[122] == "commit_block" and an.frame_tags[122] == "F0002"
+    assert events[120] == "block_new" and events[122] == "commit_block"
 
 
 def test_the_edit_survives_when_the_page_changes_before_the_mask_goes_away():

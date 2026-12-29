@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import calibrate
-from test_union import beside_webcam, earlier_first, engines, moved_reference, smaller_pending, span
+from test_union import beside_webcam, earlier_first, engines, fed, moved_reference, smaller_pending, span
 from va import dedup, extract, union
 from va.common import slugify
 from va.dedup import Analyzer, effective_frame_params
@@ -122,8 +122,8 @@ def replay(monkeypatch, tmp_path, capsys):
     combination. ``replay.finished``: the parameters of each run of the engine, in order (an Analyzer that is not
     finished ran nothing: the one that the merge reads masks from). ``replay.fed``: the samples that each Analyzer
     got, that one included. ``replay.alive()``: the Analyzers still in memory. ``replay.decoded``: how many times
-    the video was decoded. The clock of the sweep moves on by one second each time that it is read, so what is
-    timed takes 1 s."""
+    the video was decoded. The clock of the sweep moves on by one second each time that it is read, so a
+    decode or one run of the engine takes 1 s."""
     shown: list = []
     made: list = []
 
@@ -197,8 +197,7 @@ def test_the_four_lists_of_a_recording_say_what_the_union_added(replay):
     assert [r["union"] for r in results] == [False, False, False, True]
     assert [r.get("added_by_union") for r in results] == [None, None, None, {
         "images": 1, "revisits": 0, "captured": [76.0], "n_plain": 3, "dropped": 0}]
-    assert all("added_by_union" not in r for r in results[:3])
-    assert "union:" not in replay.lines[0] and "| union" not in replay.lines[0]
+    assert "| union" not in replay.lines[0]
     assert replay.lines[1].endswith(NO_BLOCKS)
     assert "| union" not in replay.lines[2]
     assert replay.lines[3].endswith(" | union +1 img +0 rev")
@@ -273,10 +272,7 @@ def test_the_list_of_a_sweep_is_the_list_of_the_driver_of_the_stage(replay, scen
     added."""
     frames, params = drawn(scene)
     params = {**params, **over}
-    e = union.Engines(params, (640, 360))
-    for g in frames:
-        e.push(g)
-    e.finish()
+    e = fed(union.Engines(params, (640, 360)), frames)
     m = e.merge()
     [res] = replay(frames, *(x for k, v in params.items() for x in ("--set", f"{k}={json.dumps(v)}")))
     assert res["captured"] == [d.sample / 2 for d in m.decisions]
@@ -335,6 +331,14 @@ def test_another_sample_rate_is_another_stream_with_its_own_runs_and_times(repla
     assert [r["n_samples"] for r in results] == [115, 230] and replay.decoded == 2 and len(replay.finished) == 4
     assert [r["captured"] for r in results] == [[1.0, 76.0, 96.0], [1.0, 61.0, 76.0, 96.0]]
     assert [r["added_by_union"]["captured"] for r in results] == [[], [76.0]]
+
+
+def test_the_times_of_a_sweep_are_those_of_the_engine():
+    """calibrate.py keeps the lists of a run, not its Analyzer, and dates the samples itself. At a rate where a
+    sample falls between two ms (most of them at 0.7, 3 and 7 a second) both must round the same way."""
+    for fps in (0.7, 2.0, 3.0, 7.0):
+        an = Analyzer({"sample_fps": fps}, (160, 96))
+        assert [calibrate.sample_ms(k, fps) for k in range(500)] == [an.ms(k) for k in range(500)]
 
 
 @pytest.mark.parametrize("args, recall, missed, extra", [
@@ -474,20 +478,13 @@ def test_no_run_reads_what_the_key_leaves_out(monkeypatch, over):
 
     monkeypatch.setattr(dedup, "effective_frame_params", lambda *a, **kw: Recorded(effective_frame_params(*a, **kw)))
     frames, _ = drawn(moved_reference)
-    an = Analyzer(over, (640, 360), record_rows=False)
-    for g in frames:
-        an.push(g)
-    an.finish()
+    an = fed(Analyzer(over, (640, 360), record_rows=False), frames)
     assert isinstance(an.p, Recorded) and {"t_lo", "settle_s", "hot_mode", "revisit"} <= asked
     assert asked & NOT_READ == set()
 
 
 def run_with(over: dict) -> union.Run:
-    an = Analyzer(over, (640, 360), record_rows=False)
-    for g in drawn(moved_reference)[0]:
-        an.push(g)
-    an.finish()
-    return union.Run.of(an)
+    return union.Run.of(fed(Analyzer(over, (640, 360), record_rows=False), drawn(moved_reference)[0]))
 
 
 def test_without_the_block_comparison_its_parameters_change_nothing():

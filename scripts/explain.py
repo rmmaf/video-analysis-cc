@@ -21,11 +21,12 @@ cursor/same (likely false negatives); --smallest N the kept frames with the smal
 With the union (params.union) the replay is the two runs and their merge, as in the frames stage. A
 frame that the union added (origin "plain") is explained by the plain run, which kept it; every other
 item by the run with the block comparison. The lines that begin with "union:" say what the merge did
-with a frame that the plain run kept at that sample, which frame the item was compared with when that
-is not the one before it on the list, and where its own run dated it when the list moved its start
-(the first frame of the list has neither of these two: for it, the kind that it had in its own run).
---top-ignored leaves out the samples at which a picture that the union added is up: what the first run
-ignored there, it ignored against another screen than the one that the list shows.
+with a frame that the plain run kept at that sample, or that an added frame is up at a sample that is
+no frame of the list. For a frame of the list they also say which frame it was compared with, when that
+is not the one before it on the list, and the start and the kind that it had in its own run, when the
+list changed them (for the first frame of the list, only the kind).
+--top-ignored leaves out the samples at which a picture that the union added is up: there the run with
+the block comparison compared with another screen than the one that the list shows.
 
 A frames.json of an older version lacks the switches that were added later. The replay turns them off,
 because that version ran without them (no block comparison before dedup-1.3, no union before
@@ -81,10 +82,11 @@ def _listed(eng: Engines, doc: dict) -> tuple[list[tuple], list[tuple]]:
                   for i, f in enumerate(doc["frames"])]
 
 
-def _not_the_document(kept: list[tuple], ref: list[tuple], doc: dict) -> str:
+def _difference_warning(kept: list[tuple], ref: list[tuple], doc: dict) -> str:
+    """The warning for a replay that is not the list of frames.json: it names the first frame that differs."""
     i = next((i for i, (x, y) in enumerate(zip(kept, ref)) if x != y), min(len(kept), len(ref)))
     sample = (ref[i] if i < len(ref) else kept[i])[1]
-    version = doc.get("algo_version")
+    version = doc["algo_version"]
     why = (f"frames.json was written by {version}, this is {ALGO_VERSION}" if version != ALGO_VERSION
            else "params or decoder changed?")
     return (f"warning: the replay kept {len(kept)} frames, frames.json has {len(ref)}; they differ from frame "
@@ -101,7 +103,7 @@ def _union_notes(eng: Engines, k: int) -> list[str]:
     i = next((j for j, d in enumerate(m.decisions) if d.sample == k), None)
     if i is None:
         up = bisect.bisect_right([d.start_sample for d in m.decisions], k) - 1
-        if up >= 0 and m.origin[up]:
+        if m.origin[up]:
             out.append(f"  union: {frame_id(up + 1, total)}, a frame of the plain run, is up on the list at this "
                        f"sample; the panel compares with the last frame of the run with the block comparison")
     else:
@@ -166,7 +168,7 @@ def _union_notes(eng: Engines, k: int) -> list[str]:
     return out
 
 
-def _panel(item: dict, an: Analyzer, out_path: Path, title: str, notes: list[str] | tuple = ()) -> list[str]:
+def _panel(item: dict, an: Analyzer, out_path: Path, title: str, notes: list[str]) -> list[str]:
     from PIL import Image, ImageDraw, ImageFont
     ins = item["ins"]
     cmp = an.cmp
@@ -305,11 +307,9 @@ def main(argv=None) -> int:
         origin = eng.merged.origin
 
         def added_on_screen(k: int) -> bool:      # the picture that the list shows at sample k is of the plain run
-            i = bisect.bisect_right(starts, k) - 1
-            if i < 0 or not origin[i]:
-                return False
-            same = eng.merged.decisions[i].same_as     # the return to a picture of the first run hides nothing:
-            return same is None or bool(origin[same - 1])    # that picture is what the first run compares with
+            # the return to a picture of the first run hides nothing: that picture is what the first run compares with
+            d = eng.merged.decisions[bisect.bisect_right(starts, k) - 1]
+            return bool(origin[(d.same_as or d.n) - 1])
 
         rows = [r for r in eng.a.rows if r[11] != CHANGE and not added_on_screen(r[0])]
         rows.sort(key=lambda r: (-r[21], r[0]))
@@ -325,7 +325,7 @@ def main(argv=None) -> int:
     eng = _replay(p, size, gray, {it["k"] for it in items})
     kept, ref_kept = _listed(eng, doc)
     if kept != ref_kept:
-        print(_not_the_document(kept, ref_kept, doc))
+        print(_difference_warning(kept, ref_kept, doc))
     added = {d.sample for d, o in zip(eng.merged.decisions, eng.merged.origin) if o}
     key = doc["video"]["key"]
     for it in items:

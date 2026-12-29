@@ -1,7 +1,7 @@
 """The documents name the versions, the switches and the contract words that the code has.
 
 No document is generated, so a version that is bumped or an option that is added leaves them behind without a
-sign. These tests read both and compare them; no value is written here.
+sign. These tests read both and compare them; no version is written here.
 """
 from __future__ import annotations
 

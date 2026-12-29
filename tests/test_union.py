@@ -7,7 +7,7 @@ from functools import lru_cache
 import numpy as np
 import pytest
 
-from test_dedup import AH, AW, EDITED, QUERY, editor, pixel_text, with_webcam
+from test_dedup import AH, AW, EDITED, QUERY, editor, pixel_text, run, with_webcam
 from va.dedup import CHANGE, CURSOR, HIGHLIGHT, LETTERS, SAME, Analyzer, Decision, pack_cells, unpack_cells
 from va.union import MOVING_MAX, WEBCAM_MAX, Engines, Merged, Run, box_union_area, is_active, merge, merge_lists, plain
 
@@ -29,7 +29,7 @@ def decisions(frames):
     return out
 
 
-def merged(a, b, n=N, *, hot=(), blocks=(), webcam=None, cursor=(), **kw):
+def merged(a, b, n=N, *, settle=SETTLE, motion=MOTION, hot=(), blocks=(), webcam=None, cursor=(), **kw):
     """Merge two drawn runs. A picture is a letter: two samples show the same screen when their letters are the
     same, and differ by a pointer when the pair of letters is in ``cursor``."""
     pic = {}
@@ -40,7 +40,7 @@ def merged(a, b, n=N, *, hot=(), blocks=(), webcam=None, cursor=(), **kw):
     def verdict(k, ref):
         return SAME if pic[k] == pic[ref] else CURSOR if frozenset((pic[k], pic[ref])) in pairs else CHANGE
 
-    m = merge_lists(decisions(a), decisions(b), n, settle=kw.pop("settle", SETTLE), motion=kw.pop("motion", MOTION),
+    m = merge_lists(decisions(a), decisions(b), n, settle=settle, motion=motion,
                     hot=list(hot), blocks=[dict(r) for r in blocks], verdict=verdict,
                     webcam_area=webcam or (lambda k: 0.0), **kw)
     check(m, n, decisions(a), decisions(b), kw.get("revisit", True))
@@ -70,8 +70,6 @@ def check(m: Merged, n: int, a: list, b: list, revisit: bool = True) -> None:
     for r in m.masked_blocks:
         d = ds[r["n"] - 1]
         assert d.start_sample <= r["k0"] < r["k1"] <= ends[r["n"] - 1]
-    if not ds:
-        return
     kept = {d.sample for d, o in zip(ds, m.origin) if not o}       # every picture of A is still there
     assert {d.sample for d in a if d.same_as is None} <= kept
     assert m.dropped == [d for d in a if d.sample not in kept] and all(d.same_as for d in m.dropped)
@@ -350,7 +348,7 @@ def test_a_revisit_of_both_runs_at_one_sample_stays_as_it_is():
     assert m.decisions == decisions(a) and m.added == 0
 
 
-def test_two_frames_at_the_end_one_on_a_revisit_of_the_first_run():
+def test_two_frames_at_the_end_each_on_a_revisit_of_the_first_run():
     """The last frames of a recording: the plain run takes as new what the first run calls a revisit."""
     a = [A, B, (196, "C", 194, 0), (198, "X", 197, 0)]
     m, pic = merged(a, [A, B, (196, "C", 194, None), (198, "X", 197, None, "final")])
@@ -439,7 +437,7 @@ def test_only_the_pictures_right_before_and_after_are_compared():
 
 
 def test_a_screen_equal_to_the_next_picture_of_the_first_run_comes_back_as_a_revisit_of_it():
-    """The plain run sees D twice before and after the first run's only picture of it: the first time is not on
+    """The plain run sees D once before the first run's only picture of it and once after: the first time is not on
     the list (the picture comes later), the second is a revisit."""
     a = [A, B, D, (100, "E", 98, None), (160, "F", 158, None)]
     b = [A, B, (40, "D", 38, None), (70, "B", 68, 1), (100, "E", 98, None), (120, "D", 118, 2), (160, "F", 158, None)]
@@ -678,12 +676,11 @@ def test_records_come_out_in_the_order_of_the_engine():
 
 # --- what the merge of two runs compares, and which webcams it counts ---------------------------
 
-def drawn_runs(*, ignored=True, cam_until=115.0, hot_until=60, in_cells=True):
+def drawn_runs(*, ignored=True, cam_until=115.0, hot_at_40=True, in_cells=True):
     """Two runs of 200 samples as their lists. B has one frame more, at sample 40: the screen of sample 2 with
     something else in three places, an ignored region (``ignored``), a webcam that the timeline has until
-    ``cam_until`` s, and (``in_cells``) the cells of B's hot mask, which has them until sample ``hot_until``: at
-    sample 40 only when that is later. The hot segment of B has those cells in either case. From 50 s on the
-    timeline has a webcam over 60% of the screen."""
+    ``cam_until`` s, and (``in_cells``) some hot cells. B's hot segment always has those cells; its hot mask at
+    sample 40 has them only with ``hot_at_40``. From 50 s on the timeline has a webcam over 60% of the screen."""
     page, other = editor(QUERY, 0), editor(EDITED, 0, page=1)
     x = page.copy()
     rng = np.random.default_rng(3)
@@ -698,7 +695,7 @@ def drawn_runs(*, ignored=True, cam_until=115.0, hot_until=60, in_cells=True):
     hot = [{"k0": 30, "k1": 60, "frac": 0.01, "bbox": [0.5, 0.44, 0.14, 0.12], "cells": pack_cells(cells)}]
     a = decisions([(2, "A", 0, None), (80, "D", 78, None)])
     b = decisions([(2, "A", 0, None), (40, "X", 38, None), (80, "D", 78, None)])
-    m = merge(Run(a, [], [], 200), Run(b, hot, [], 200, {40: pack_cells(cells)} if hot_until > 40 else {}),
+    m = merge(Run(a, [], [], 200), Run(b, hot, [], 200, {40: pack_cells(cells)} if hot_at_40 else {}),
               {2: page, 40: x, 80: other}.__getitem__, engine=eng)
     check(m, 200, a, b)
     return m
@@ -707,12 +704,12 @@ def drawn_runs(*, ignored=True, cam_until=115.0, hot_until=60, in_cells=True):
 def test_the_merge_compares_the_px_that_the_plain_run_compared():
     """Not an ignored region, nor a webcam that the timeline has at that sample, nor the hot cells of the plain
     run there: a frame that differs from A's picture only in those shows nothing new."""
-    for m in (drawn_runs(), drawn_runs(hot_until=40, in_cells=False)):      # with a hot segment there, and without
+    for m in (drawn_runs(), drawn_runs(hot_at_40=False, in_cells=False)):      # with a hot mask of B there, and without
         assert m.added == 0
         assert (m.outcomes[1]["outcome"], m.outcomes[1]["before"], m.outcomes[1]["by"]) == ("same", SAME, 1)
 
 
-@pytest.mark.parametrize("leak", [{"ignored": False}, {"cam_until": 15.0}, {"hot_until": 40}],
+@pytest.mark.parametrize("leak", [{"ignored": False}, {"cam_until": 15.0}, {"hot_at_40": False}],
                          ids=["no ignored region", "the webcam is gone at that sample",
                               "the mask of that sample has no cell there, the hot segment around it has"])
 def test_what_the_plain_run_did_compare_makes_the_frame_another_screen(leak):
@@ -823,7 +820,7 @@ def random_runs(rng):
     n = int(rng.integers(40, 400))
     cuts = sorted({int(x) for x in rng.integers(1, n, int(rng.integers(2, 30)))})
     state, letters = [], "ABCDEFGH"
-    for i, (c0, c1) in enumerate(zip([0] + cuts, cuts + [n])):
+    for c0, c1 in zip([0] + cuts, cuts + [n]):
         state += [letters[int(rng.integers(0, len(letters)))]] * (c1 - c0)
 
     def run(density):
@@ -861,9 +858,9 @@ def test_random_runs_always_merge_into_a_valid_list(seed):
     for _ in range(25):
         n, a, b, hot, blocks = random_runs(rng)
         area = float(rng.choice([0.0, 0.0, 0.6]))
-        m, pic = merged(a, b, n, hot=hot, blocks=blocks, cursor=["AB", "CD"], webcam=lambda k: area if k % 7 == 0 else 0.0)
-        assert merged(a, b, n, hot=hot, blocks=blocks, cursor=["AB", "CD"],
-                      webcam=lambda k: area if k % 7 == 0 else 0.0)[0] == m             # the same twice
+        kw = dict(hot=hot, blocks=blocks, cursor=["AB", "CD"], webcam=lambda k: area if k % 7 == 0 else 0.0)
+        m, _pic = merged(a, b, n, **kw)
+        assert merged(a, b, n, **kw)[0] == m             # the same twice
         own_b = {d.sample for d in decisions(b) if d.same_as is None}
         assert all(d.sample in own_b or d.same_as is not None for d, o in zip(m.decisions, m.origin) if o)
 
@@ -920,7 +917,7 @@ def moved_reference(n=230, on=100, edit=120, new=150, off=170, new_page=190, siz
     """Three marks light up at ``on`` (each the size of a pointer: nothing for either run). The masked text is
     edited at ``edit``: only A makes a frame, and the marks are in it. A fourth mark from ``new`` to ``off``: four
     blobs against B's reference (a change), one against A's (a pointer)."""
-    versions = [QUERY, EDITED, QUERY[:4] + ("ORDER BY PRICE, STORE",), ("DELETE FROM ARCHIVE",) + QUERY[1:]]
+    versions = [QUERY, EDITED, QUERY[:4] + ("ORDER BY PRICE, STORE",)]
     out = screens(n, lambda i: versions[(i >= edit) + sum(i >= e for e in edits)], page=lambda i: int(i >= new_page))
     for i, g in enumerate(out):
         for j in range(3):
@@ -1007,15 +1004,23 @@ def earlier_first(n=200):
     return out, {"ignore_timeline": [span((320, 80, 480, 200), n)]}
 
 
+def fed(e, frames):
+    """``e`` (an Engines or an Analyzer) with every frame pushed and the stream finished."""
+    for g in frames:
+        e.push(g)
+    e.finish()
+    return e
+
+
 @lru_cache(maxsize=4)          # a scene is 50 MB of screens and two engines: not all of them until the end
 def engines(scene, **kw):
     """The two runs of a scene, finished and merged."""
-    frames, params = scene(**dict(kw))
+    frames, params = scene(**kw)
     e = Engines(params, (AW, AH))
-    held = [d for g in frames for d in e.push(g)] + e.finish()
+    found = [d for g in frames for d in e.push(g)] + e.finish()
     m = e.merge()
     check(m, len(frames), e.a.decisions, e.b.decisions)
-    assert sorted(held, key=lambda d: d.sample) == sorted(e.a.decisions + e.b.decisions, key=lambda d: d.sample)
+    assert sorted(found, key=lambda d: d.sample) == sorted(e.a.decisions + e.b.decisions, key=lambda d: d.sample)
     return e, m
 
 
@@ -1109,16 +1114,16 @@ def test_a_text_selected_every_3_s_beside_a_webcam_gives_a_frame_each_time():
     assert [d.sample for d, o in zip(m.decisions, m.origin) if not o] == [2, 202]
 
 
-@pytest.mark.parametrize("scene, kw, a, b, merged", [
-    # the menu stays, and its detail flickers once or twice: A settles 2 samples after B, or 4
+@pytest.mark.parametrize("scene, kw, a, b, want", [
+    # the menu stays, and its detail flickers once: A settles 2 samples after B
     (smaller_pending, {"off": 182, "new_page": 182}, "2 122 154 184", "2 152 184",
      "a@2[0] a@122[120] a@154[150] a@184[182]"),
     # a second edit makes A's frame at 150, where the fourth mark comes
     (moved_reference, {"edits": (148,)}, "2 122 150 192", "2 152 192", "a@2[0] a@122[120] a@150[148] a@192[190]"),
 ], ids=["within the settle time", "at the start of the change"])
-def test_a_frame_of_the_first_run_of_the_same_moment_answers(scene, kw, a, b, merged):
+def test_a_frame_of_the_first_run_of_the_same_moment_answers(scene, kw, a, b, want):
     e, m = engines(scene, **kw)
-    assert (run_of(e.a), run_of(e.b), listing(m)) == (a, b, merged) and m.added == 0
+    assert (run_of(e.a), run_of(e.b), listing(m)) == (a, b, want) and m.added == 0
 
 
 def test_a_picture_that_the_first_run_shows_next_is_not_added():
@@ -1192,14 +1197,7 @@ def test_a_place_that_gets_hot_later_was_compared_when_the_frame_was_kept():
 @pytest.mark.parametrize("params", [{"union": False}, {"block_compare": False}, {"hot_mode": "off"}])
 def test_without_the_union_there_is_one_run_and_its_list(params):
     frames, _ = moved_reference()
-    e = Engines(params, (AW, AH))
-    for g in frames:
-        e.push(g)
-    e.finish()
-    alone = Analyzer(params, (AW, AH))
-    for g in frames:
-        alone.push(g)
-    alone.finish()
+    e, alone = fed(Engines(params, (AW, AH)), frames), run(frames, params)
     assert e.b is None and e.merge() == plain(alone) and e.a.rows == alone.rows
     assert e.merge().origin == [""] * len(alone.decisions) and e.merge().outcomes == []
 
@@ -1226,10 +1224,7 @@ def test_without_revisits_the_engines_add_the_return_with_its_own_picture():
     a revisit on the default list, has the picture that the plain run took of it."""
     assert listing(engines(smaller_pending)[1]) == "a@2[0] a@122[120] b@152[150] b@155[153]=F2 a@187[185]"
     frames, params = smaller_pending()
-    e = Engines({**params, "revisit": False}, (AW, AH))
-    for g in frames:
-        e.push(g)
-    e.finish()
+    e = fed(Engines({**params, "revisit": False}, (AW, AH)), frames)
     m = e.merge()
     check(m, len(frames), e.a.decisions, e.b.decisions, False)
     assert listing(m) == "a@2[0] a@122[120] b@152[150] b@155[153] a@187[185]"
@@ -1238,41 +1233,37 @@ def test_without_revisits_the_engines_add_the_return_with_its_own_picture():
 
 def test_the_merge_reads_the_samples_that_were_held_or_the_stream_of_the_caller():
     frames, _ = moved_reference()
-    _e, held = engines(moved_reference)
-    e = Engines({}, (AW, AH), picture=frames.__getitem__, record_rows=False)
-    for g in frames:
-        e.push(g)
-    e.finish()
-    assert e.merge() == held and e._held is None and e.a.rows == []
+    _e, want = engines(moved_reference)
+    e = fed(Engines({}, (AW, AH), picture=frames.__getitem__, record_rows=False), frames)
+    assert e._held is None                      # the caller has the stream: nothing is held
+    assert e.merge() == want and e.a.rows == []
     assert e.merge() is e.merge()                                             # merged once
 
 
-def test_the_held_samples_are_the_ones_that_the_merge_reads_and_go_with_it():
+def test_the_held_samples_are_the_ones_that_the_merge_may_read_and_go_with_it():
     """Of run A its pictures, of run B every frame; deflated, in memory, until the merge."""
     frames, _ = smaller_pending()
-    e = Engines({}, (AW, AH))
-    for g in frames:
-        e.push(g)
-    e.finish()
+    e = fed(Engines({}, (AW, AH)), frames)
     assert run_of(e.a) == "2 122 187" and run_of(e.b) == "2 152 155=F1 187"
     assert sorted(e._held) == [2, 122, 152, 155, 187] and all(isinstance(v, bytes) for v in e._held.values())
     assert all((e._held_picture(k) == frames[k]).all() for k in e._held)
-    assert sum(map(len, e._held.values())) < 5 * AW * AH // 20                # a drawn screen deflates well
+    assert all(len(v) < AW * AH // 20 for v in e._held.values())              # a drawn screen deflates well
     asked = []
     e._held_picture = lambda k, read=e._held_picture: asked.append(k) or read(k)
-    assert e.merge() == engines(smaller_pending)[1] and set(asked) <= {2, 122, 152, 155, 187}
+    assert e.merge() == engines(smaller_pending)[1]
+    assert set(asked) == {122, 152, 155, 187}      # 2: both runs took it, and nothing else is compared with it
     assert e._held is None and e.merge() is e.merge()
-    a = Engines({}, (AW, AH))                     # a revisit of A is not held: the list shows its original
-    for g in screens(60, sel=lambda i: 0, page=lambda i: int(20 <= i < 40)):
-        a.push(g)
-    a.finish()
-    assert run_of(a.a) == run_of(a.b) == "2 22 42=F1" and sorted(a._held) == [2, 22, 42]
+    # an edit of the masked text is undone: a revisit of A alone, which is not held (the list shows its original)
+    e = fed(Engines({}, (AW, AH)), screens(170, lambda i: EDITED if 60 <= i < 70 else QUERY,
+                                           lambda i: 4 * (i // 6 % 2) if i < 70 else 0))
+    assert run_of(e.a) == "2 62 111=F1" and run_of(e.b) == "2" and sorted(e._held) == [2, 62]
 
 
 def test_the_spool_can_drop_what_neither_run_can_still_capture():
     frames, _ = moved_reference()
-    e = Engines({}, (AW, AH))
+    e, low = Engines({}, (AW, AH)), 0
     for i, g in enumerate(frames):
-        found = e.push(g)
-        assert e.min_capture_sample() == min(e.a.next_k, e.b.next_k) <= i + 1
-        assert all(d.sample >= e.min_capture_sample() - 1 for d in found)
+        assert all(d.sample >= low for d in e.push(g))        # the spool may have dropped what is older
+        low = e.min_capture_sample()
+        assert low == min(e.a.next_k, e.b.next_k) <= i + 1
+    assert all(d.sample >= low for d in e.finish())

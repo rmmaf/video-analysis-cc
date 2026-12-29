@@ -14,10 +14,10 @@ from PIL import Image
 import explain
 from test_dedup import AH, AW, EDITED, OFF, P, QUERY, run, selecting, ticking, with_webcam
 from test_union import A as PAGE_A, B as PAGE_B, D as PAGE_D
-from test_union import (backoff, beside_webcam, decisions, earlier_first, listing, mark, merged, moved_reference,
-                        screens, smaller_pending)
+from test_union import (backoff, beside_webcam, decisions, earlier_first, fed, listing, mark, merged,
+                        moved_reference, screens, smaller_pending)
 from va import ALGO_VERSION
-from va.dedup import CHANGE, effective_frame_params, frame_params_for_output
+from va.dedup import frame_params_for_output
 from va.union import MOVING_MAX, Engines
 
 
@@ -44,10 +44,7 @@ def union_document(e: Engines, **changes) -> dict:
 
 def played(frames: list, params: dict) -> Engines:
     """The two runs over a stream, finished and merged."""
-    e = Engines(params, (AW, AH), picture=frames.__getitem__)
-    for g in frames:
-        e.push(g)
-    e.finish()
+    e = fed(Engines(params, (AW, AH), picture=frames.__getitem__), frames)
     e.merge()
     return e
 
@@ -113,6 +110,13 @@ def sections(out: str) -> dict[str, list[str]]:
 
 def union_lines(lines: list[str]) -> list[str]:
     return [ln[len("  union: "):] for ln in lines if ln.startswith("  union: ")]
+
+
+def stub(a, b, **kw):
+    """Two drawn timelines merged, and what _union_notes reads of the engines."""
+    m, _pic = merged(a, b, **kw)
+    return m, SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
+                              b=SimpleNamespace(decisions=decisions(b), inspect={}))
 
 
 @pytest.fixture
@@ -259,30 +263,18 @@ def test_an_ignored_sample_while_an_added_frame_is_up_says_so(explained):
                                                            "k210": []}
 
 
-def largest_ignored(rows: list, n: int) -> list[str]:
-    """The picks of --top-ignored: the largest differences that are no change, 3 samples or more apart."""
-    picked: list[int] = []
-    for r in sorted((r for r in rows if r[11] != CHANGE and r[-1] > 0), key=lambda r: (-r[-1], r[0])):
-        if len(picked) < n and all(abs(r[0] - k) >= 3 for k in picked):
-            picked.append(r[0])
-    return [f"k{k}" for k in picked]
-
-
 def test_top_ignored_leaves_out_the_samples_at_which_an_added_frame_is_up(explained):
     """The first run ignored them, and the list shows them: they are no miss. Without the union they are, and the
     picks are those of the run alone."""
     stream, e = scene(moved_reference)
     alone = run(stream, P)
-    every = largest_ignored(alone.rows, 10)
-    under = [k for k in every if 150 <= int(k[1:]) < 190]
-    assert under and len(every) > len(under)
-    picks = largest_ignored([r for r in alone.rows if not 150 <= r[0] < 190], 10)
+    before = [f"k{k}" for k in range(100, 122, 3)]         # the added frame is up from 150 to 189
     out = explained(union_document(e), stream, "--top-ignored", "10")
-    assert "warning:" not in out and "union:" not in out and list(sections(out)) == picks
+    assert "warning:" not in out and "union:" not in out and list(sections(out)) == before
     out = explained(document(alone, {**P, "union": False}), stream, "--top-ignored", "10")
-    assert "warning:" not in out and "union:" not in out and list(sections(out)) == every
+    assert "warning:" not in out and "union:" not in out and list(sections(out)) == before + ["k150", "k153"]
     out = explained(document(alone, {**P, "union": False}), stream, "--top-ignored", "2")
-    assert list(sections(out)) == every[:2]
+    assert list(sections(out)) == before[:2]
 
 
 def test_top_ignored_keeps_the_samples_under_the_return_to_a_picture_of_the_first_run(explained):
@@ -290,12 +282,7 @@ def test_top_ignored_keeps_the_samples_under_the_return_to_a_picture_of_the_firs
     is in no frame: it is what the option looks for. Only the samples under the added picture are left out."""
     stream, e = scene(a_pointer_after_the_menu)
     assert listing(e.merged) == "a@2[0] a@122[120] b@152[150] b@155[153]=F2 a@187[185]"
-    rows = run(stream, P).rows
-    under = [r[0] for r in rows if 153 <= r[0] < 185 and r[11] != CHANGE and r[-1] > 0]
-    assert under == list(range(165, 175))
-    picks = largest_ignored([r for r in rows if not 150 <= r[0] < 153], 30)
-    assert {f"k{k}" for k in under} & set(picks)
-    assert picks != largest_ignored([r for r in rows if not 150 <= r[0] < 185], 30)
+    picks = [f"k{k}" for k in (*range(100, 122, 3), 165, 168, 171, 174)]       # the pointer is there from 165 to 174
     assert list(sections(explained(union_document(e), stream, "--top-ignored", "30"))) == picks
 
 
@@ -326,6 +313,11 @@ def test_a_frame_of_the_plain_run_refused_as_a_camera_view_is_told_as_one(explai
         f"the screen (a camera view from 0.2), webcams 0.00 (from 0.5)"]
 
 
+LEFT_OUT = ("not on the list: a screen that the plain run had seen before, and the first run has a frame of that "
+            "moment, the frame before it on the list shows that screen already, or no earlier frame of the list stands "
+            "for the one that it repeats; moving area ")
+
+
 @pytest.mark.parametrize("draw, kw, sample, starts, ends", [
     (smaller_pending, {"off": 182, "new_page": 182}, 152,
      "frame 2 of the plain run (settled) -> not on the list: F0003 is the picture of the same moment", "moment"),
@@ -333,9 +325,7 @@ def test_a_frame_of_the_plain_run_refused_as_a_camera_view_is_told_as_one(explai
      "frame 2 of the plain run (settled) -> not on the list: nothing new against F0003; moving area ",
      "against the picture of the first run before it: cursor, after it: same"),
     (a_page_that_comes_back, {}, 42,
-     "frame 3 of the plain run (settled) -> not on the list: a screen that the plain run had seen before, and the "
-     "first run has a frame of that moment, the frame before it on the list shows that screen already, or no "
-     "earlier frame of the list stands for the one that it repeats; moving area ", "webcams 0.00 (from 0.5)"),
+     "frame 3 of the plain run (settled) -> " + LEFT_OUT, "webcams 0.00 (from 0.5)"),
 ], ids=["answered", "nothing new", "a revisit of both runs"])
 def test_a_frame_of_the_plain_run_that_is_not_on_the_list_says_why(explained, draw, kw, sample, starts, ends):
     stream, e = scene(draw, **kw)
@@ -381,13 +371,10 @@ def test_without_revisits_the_return_and_the_closing_camera_view_are_told_with_t
             ([PAGE_A, PAGE_B, (40, "C", 38, None), (50, "CAM", 48, None), PAGE_D], [{"k0": 48, "k1": 76, "frac": 0.6}],
              "frame 4 of the plain run (settled) -> F0004: a camera view that ends an added state; it has its own "
              "image; ")):
-        m, _pic = merged(a, b, hot=hot, revisit=False)
+        m, eng = stub(a, b, hot=hot, revisit=False)
         assert [d.same_as for d in m.decisions] == [None] * 5
-        eng = SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
-                              b=SimpleNamespace(decisions=decisions(b), inspect={}))
         assert union_lines(explain._union_notes(eng, b[3][0]))[-1].startswith(want)
-        m, _pic = merged(a, b, hot=hot)                              # with revisits: no image of its own
-        eng.merged = m
+        m, eng = stub(a, b, hot=hot)                                 # with revisits: no image of its own
         assert m.decisions[3].same_as == 2 and "its own image" not in "".join(explain._union_notes(eng, b[3][0]))
 
 
@@ -409,10 +396,8 @@ def test_a_frame_compared_with_a_revisit_that_gave_way_says_that_it_is_not_on_th
     of the same number (3, at 20: F0003 stands for it) is not about that one."""
     a = [PAGE_A, PAGE_B, (39, "C", 38, 0), PAGE_D]
     b = [PAGE_A, (10, "E", 8, None), PAGE_B, (40, "C", 38, None), PAGE_D]
-    m, _pic = merged(a, b)
+    m, eng = stub(a, b)
     assert listing(m) == "a@2[0] b@10[8] a@20[18] b@40[38] a@80[78]" and [d.sample for d in m.dropped] == [39]
-    eng = SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
-                          b=SimpleNamespace(decisions=decisions(b), inspect={}))
     assert union_lines(explain._union_notes(eng, 80))[0] == (
         "compared with sample 39, the frame before it in its own run (not on the list); F0004 comes before it on the "
         "list")
@@ -428,27 +413,15 @@ def test_a_frame_compared_with_a_frame_that_a_picture_of_another_sample_answers_
     list; the first run's picture of that moment stands for it."""
     a = [PAGE_A, PAGE_B, PAGE_D]
     b = [PAGE_A, (21, "B", 19, None), (40, "C", 38, None), PAGE_D]
-    m, _pic = merged(a, b)
+    m, eng = stub(a, b)
     assert listing(m) == "a@2[0] a@20[18] b@40[38] a@80[78]"
-    eng = SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
-                          b=SimpleNamespace(decisions=decisions(b), inspect={}))
     assert union_lines(explain._union_notes(eng, 40))[1] == (
         "compared with sample 21, the frame before it in its own run (F0002 stands for it on the list); F0002 comes "
         "before it on the list")
 
 
-LEFT_OUT = ("not on the list: a screen that the plain run had seen before, and the first run has a frame of that "
-            "moment, the frame before it on the list shows that screen already, or no earlier frame of the list stands "
-            "for the one that it repeats; moving area ")
-
-
 def test_a_revisit_of_the_plain_run_that_is_left_out_has_one_of_the_three_reasons_of_its_line():
     """On drawn timelines, one for each reason that the line gives."""
-    def stub(a, b):
-        m, _pic = merged(a, b)
-        return m, SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
-                                  b=SimpleNamespace(decisions=decisions(b), inspect={}))
-
     # the first run has a frame of that moment: the plain run goes back from an added state, and that frame ends it
     m, eng = stub([PAGE_A, PAGE_B, (52, "E", 51, None), PAGE_D],
                   [PAGE_A, PAGE_B, (40, "C", 38, None), (50, "B", 48, 1), (62, "X", 60, None), PAGE_D])
@@ -480,10 +453,8 @@ def test_a_revisit_of_the_plain_run_that_is_left_out_has_one_of_the_three_reason
 def test_an_added_frame_at_the_sample_of_a_revisit_that_gave_way_says_what_the_first_run_took_it_for():
     a = [PAGE_A, PAGE_B, (40, "C", 38, 0), PAGE_D]
     b = [PAGE_A, PAGE_B, (40, "C", 38, None), PAGE_D]
-    m, _pic = merged(a, b)
+    m, eng = stub(a, b)
     assert listing(m) == "a@2[0] a@20[18] b@40[38] a@80[78]" and [d.sample for d in m.dropped] == [40]
-    eng = SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
-                          b=SimpleNamespace(decisions=decisions(b), inspect={}))
     assert union_lines(explain._union_notes(eng, 40))[0] == (
         "explained by the plain run (block_compare off), which kept this frame; the run with the block comparison "
         "took this sample for F0001 again, a revisit that gave way to this picture")

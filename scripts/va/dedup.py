@@ -131,8 +131,6 @@ def static_mask_from_regions(regions: list, aw: int, ah: int) -> np.ndarray | No
     return m
 
 
-# --- connected components ------------------------------------------------------------------
-
 def timeline_spans(p: dict, sample_fps: float) -> list[tuple[int, int, list[float]]]:
     """``ignore_timeline`` on the sampling grid: (k0, k1, region) for each entry that holds a sample. The region
     is ignored at the samples k0 <= k < k1."""
@@ -145,6 +143,8 @@ def timeline_spans(p: dict, sample_fps: float) -> list[tuple[int, int, list[floa
             out.append((k0, k1, region))
     return out
 
+
+# --- connected components ------------------------------------------------------------------
 
 def label8(mask: np.ndarray) -> tuple[np.ndarray, int]:
     """8-connected component labels of a 2-D bool array: (int32 labels 1..n, n).
@@ -969,7 +969,6 @@ class Analyzer:
         self.decisions: list[Decision] = []
         self.record_rows = record_rows
         self.rows: list[list[Any]] = []
-        self.frame_tags: dict[int, str] = {}   # captured sample -> "F0012" or "F0012=F0003"
         self.hot_segments: list[dict] = []
         self.hot_at: dict[int, str] = {}       # captured sample -> the hot mask there (pack_cells), where it has a cell
         self.masked_blocks: list[dict] = []    # what was seen in the masked blocks, per kept frame that has ended
@@ -1569,7 +1568,6 @@ class Analyzer:
         d = Decision(n=n, sample=c, start_sample=start, kind=kind, same_as=same_as, frac=frac,
                      bbox=tuple(float(v) for v in bbox), blobs=blobs, hot_frac=round(hot_frac, 4), committed_at=k)
         self.decisions.append(d)
-        self.frame_tags[c] = f"F{n:04d}" + (f"=F{same_as:04d}" if same_as else "")
         if self._hot_cells.any():              # every commit captures the sample that it decides: its mask
             self.hot_at[c] = pack_cells(self._hot_cells)
         if same_as is not None:

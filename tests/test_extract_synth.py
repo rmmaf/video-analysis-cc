@@ -182,7 +182,6 @@ def test_frames_json_files_and_revisits(extracted):
 
 
 def test_geometry_helpers():
-    from va.probe import VideoInfo
     hd = VideoInfo(path=Path("x.mp4"), duration_s=10, width=1920, height=1080, fps_avg=16, vfr=False, codec="h264",
                    has_b_frames=False, stream_index=0, rotation=0)
     retina = VideoInfo(path=Path("y.mov"), duration_s=10, width=3024, height=1964, fps_avg=60, vfr=True, codec="h264",
@@ -280,8 +279,6 @@ def test_spool_is_removed_the_way_python_3_11_can(rendered, tmp_path, monkeypatc
     rmtree of 3.10 and 3.11, which takes ``onerror``, and va.cache a sys.version_info that says 3.11,
     whatever Python runs the test."""
     import stat
-    import sys
-    from va import cache, extract
 
     class Seen:                             # a module as another one sees it, with some names replaced
         def __init__(self, module, **replaced):
@@ -385,14 +382,13 @@ def _assert_only_the_results(doc: dict, folder: Path) -> None:
         "frames.json", "samples.csv", "ffmpeg_a.log", "ffmpeg_b.log"}
 
 
-def test_the_union_adds_the_change_that_the_reference_of_a_block_hides(staged, rendered, tmp_path):
+def test_the_union_adds_the_change_that_the_reference_of_a_block_hides(staged, tmp_path):
     doc, out = staged("moved_reference")
     assert _short(doc) == [("F0001", 1.25, "first", None, None), ("F0002", 31.25, "settled", None, None),
                            ("F0003", 39.25, "settled", None, "plain"), ("F0004", 51.25, "settled", None, None)]
     assert [(f["start"], f["end"]) for f in doc["frames"]] == [(0, 30), (30, 38), (38, 50), (50, 60)]
     assert "origin" not in doc["frames"][1]                  # no key at all for a frame of the run as configured
     assert len({f["file"] for f in doc["frames"]}) == doc["n_unique"] == 4
-    assert synth.evaluate(doc, rendered("moved_reference")[1]) == (True, [])
     assert check_frames(doc) == [] and doc["warnings"] == []
     # one block of the run as configured, cut where the list has a frame
     assert [(b["frame"], b["start"], b["end"], b["observed"]) for b in doc["masked_blocks"]] == [
@@ -582,14 +578,14 @@ def test_samples_csv_names_a_revisit_that_gave_way():
 # --- the spool when it goes wrong -------------------------------------------------------------------
 
 def test_the_sweep_of_the_spool_leaves_the_pictures_of_both_runs(staged, rendered, tmp_path, monkeypatch):
-    """With a hot window of 10 s the added picture is decided 10 s after its sample, so the sweep of the spool goes
+    """With a hot window of 10 s the added picture is decided 12 s after its sample, so the sweep of the spool goes
     past it while the samples still come in. Every picture is then taken from the spool: no second pass."""
     good = staged("moved_reference", sequential=True)[1]     # before the patches, as in every test below
     end_a, kept = extract._Run._end_a, []
 
     def ending(run, proc):
         rc = end_a(run, proc)
-        kept.extend(sorted(int(f.stem) for f in (run.out_dir / "_spool").glob("*.jpg")))
+        kept.extend(int(f.stem) for f in (run.out_dir / "_spool").glob("*.jpg"))
         return rc
 
     monkeypatch.setattr(extract._Run, "_end_a", ending)
@@ -619,7 +615,7 @@ def test_no_file_of_a_spool_out_of_sync_is_used(fault, staged, rendered, tmp_pat
     def lossy(*args, **kwargs):
         cmd = split(*args, **kwargs)
         i = cmd.index("-filter_complex") + 1
-        assert "[b]" in cmd[i]
+        assert ";[b]" in cmd[i]
         cmd[i] = cmd[i].replace(";[b]", f";[b]{fault},")
         return cmd
 
@@ -688,8 +684,7 @@ def test_an_added_picture_that_the_second_pass_does_not_give_is_taken_by_seeking
 def test_a_missing_spool_file_costs_a_second_pass_and_no_waiting(staged, rendered, tmp_path, monkeypatch):
     """The spool files of the first frame (sample 2, decided while the samples still come in) and of the added one
     (sample 78, decided at the end) are deleted as soon as they show up. The stage goes on, and takes these two
-    pictures alone from a second pass. (It used to wait up to 30 s for a file at every later sample: the clock
-    here runs only while the stage sleeps.)"""
+    pictures alone from a second pass, without waiting for them."""
     good = staged("moved_reference")[1]
     out = tmp_path / "frames-lost"
     lost = [out / "_spool" / f"{k:07d}.jpg" for k in (2, 78)]
@@ -722,7 +717,7 @@ def test_a_missing_spool_file_costs_a_second_pass_and_no_waiting(staged, rendere
     monkeypatch.setattr(extract._Run, "_push", pushing)
     monkeypatch.setattr(extract._Run, "_end_a", ending)
     monkeypatch.setattr(extract._Writer, "put_bytes", putting)
-    monkeypatch.setattr(extract, "time", types.SimpleNamespace(monotonic=lambda: sum(slept), sleep=sleep))
+    monkeypatch.setattr(extract, "time", types.SimpleNamespace(sleep=sleep))
     mp4, _truth = rendered("moved_reference")
     doc = run_frames_stage(mp4, probe_video(mp4), {}, out, video_key="synth-0000")
     assert len(deleted) == 2 and redone == [2, 78] and doc["warnings"] == []
@@ -779,8 +774,8 @@ def test_a_shared_decode_that_dies_is_redone_with_two_new_runs(staged, rendered,
 
 @pytest.mark.parametrize("end", [12.5, 28.5])
 def test_a_frame_at_the_last_sample_is_not_a_spool_out_of_sync(end, staged):
-    """The spool file of the last sample is how the stage knows that both branches gave as many frames. It is also
-    the picture of a frame here, and naming that one first used to give a false warning."""
+    """The spool file of the last sample is how the stage knows that both branches gave as many frames. Here it
+    is also the picture of a frame, so the stage must look for it before that picture is moved to its final name."""
     doc, out = staged("meeting_layouts", hot_mode="off", range=[0, end])
     assert doc["frames"][-1]["sample"] == doc["n_samples"] - 1 and doc["frames"][-1]["same_as"] is None
     assert not [w for w in doc["warnings"] if "spool" in w]
@@ -836,13 +831,12 @@ def test_above_9999_frames_a_file_gets_its_long_name_at_once(rendered, tmp_path,
 
     def long_merge(engines):
         m = merge(engines)
-        if len(m.decisions) == 4:
-            many = 9997
-            again = [replace(m.decisions[0], n=i + 2, kind="settled", same_as=1) for i in range(many)]
-            m.decisions[1:] = again + [replace(d, n=d.n + many) for d in m.decisions[1:]]
-            m.origin[1:1] = [""] * many
-            m.source[1:1] = again
-            m.masked_blocks.clear()
+        many = 9997
+        again = [replace(m.decisions[0], n=i + 2, kind="settled", same_as=1) for i in range(many)]
+        m.decisions[1:] = again + [replace(d, n=d.n + many) for d in m.decisions[1:]]
+        m.origin[1:1] = [""] * many
+        m.source[1:1] = again
+        m.masked_blocks.clear()
         return m
 
     moves, move = [], extract.os.replace

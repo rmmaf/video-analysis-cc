@@ -23,8 +23,9 @@
   false says nothing of it. The four lists of one recording:
   --grid "block_compare=false,true;union=false,true" (without the block comparison the union changes
   nothing, so two of the four are the same list).
-- The engine runs once for each set of the parameters that it reads: combinations that differ in the
-  union, or in what is written and warned about, share their runs, and so does the plain run of the union.
+- The engine runs once for each set of the parameters that it reads: combinations that differ only in
+  the union, or in what is written and warned about, share their runs, and the plain run of the union is
+  also the run of the same combination with block_compare=false.
 
 Prints one line per combination (frames, unique, kinds, frames/min, busiest minute, truth or
 baseline scores) and writes all results as JSON with --json-out.
@@ -138,11 +139,12 @@ def engine_key(p: dict) -> str:
     """The parameters that a run of the engine reads. Two sets with the same key give the same run."""
     skip = NOT_ENGINE if p["block_compare"] else NOT_ENGINE + ("block_",)
     read = {k: v for k, v in p.items() if not k.startswith(skip)}
-    return json.dumps({**read, "block_compare": bool(p["block_compare"])}, sort_keys=True)
+    return json.dumps({**read, "block_compare": p["block_compare"]}, sort_keys=True)
 
 
-def run_engine(done: dict, key: str, p: dict, size: tuple[int, int], gray, static) -> tuple[union.Run, float]:
-    """One run of the engine over the stream, once for each ``key`` -> its lists and the seconds that it took now.
+def run_engine(done: dict, key: tuple, p: dict, size: tuple[int, int], gray, static) -> tuple[union.Run, float]:
+    """One run of the engine over the stream, made once for each ``key`` -> its lists and the seconds that this call
+    spent on it (0.0 for a run that was made before).
     The lists are kept, not the Analyzer: that one holds its window of samples and the screens that it has seen."""
     if key in done:
         return done[key], 0.0
@@ -186,7 +188,7 @@ def main(argv=None) -> int:
     baseline, btag = load_baseline(a.baseline) if a.baseline else (None, "")
     results = []
     streams: dict[str, object] = {}
-    runs: dict[str, union.Run] = {}
+    runs: dict[tuple, union.Run] = {}
     print(f"{as_posix(src)}  {info.width}x{info.height} {info.fps_avg} fps  {info.duration_s:.1f} s  "
           f"{len(combos)} combination(s)" + (f"  baseline: {btag}" if baseline else ""))
     for combo in combos:
@@ -206,17 +208,16 @@ def main(argv=None) -> int:
         static = global_mask(gray, p, aw, ah) if mode == "global" else None
         on = union.is_active(p)
         t1 = time.perf_counter()
-        where = [skey, mode]
-        ra, t_a = run_engine(runs, json.dumps(where + [engine_key(p)]), p, (aw, ah), gray, static)
+        ra, t_a = run_engine(runs, (skey, mode, engine_key(p)), p, (aw, ah), gray, static)
         if on:
             pb = {**p, "block_compare": False}
-            rb, t_b = run_engine(runs, json.dumps(where + [engine_key(pb)]), pb, (aw, ah), gray, static)
+            rb, t_b = run_engine(runs, (skey, mode, engine_key(pb)), pb, (aw, ah), gray, static)
             # an Analyzer that is given no sample: the merge reads its masks and its comparator
-            m = union.merge(ra, rb, gray.__getitem__,
-                            engine=Analyzer(p, (aw, ah), static_mask=static, record_rows=False))
+            merged = union.merge(ra, rb, gray.__getitem__,
+                                 engine=Analyzer(p, (aw, ah), static_mask=static, record_rows=False))
         else:
-            rb, t_b, m = None, 0.0, union.plain(ra)
-        decisions = m.decisions
+            rb, t_b, merged = None, 0.0, union.plain(ra)
+        decisions = merged.decisions
         t_an = time.perf_counter() - t1
         r0, r1 = frame_range_ms(info, p)
         S = float(p["sample_fps"])
@@ -233,11 +234,11 @@ def main(argv=None) -> int:
         line = (f"{json.dumps(combo, ensure_ascii=False):40s} {mode:8s} n={res['n_frames']:4d} uniq={res['n_unique']:4d} "
                 f"fpm={res['frames_per_min']:5.1f} max={res['max_per_min']:3d} {res['kinds']}")
         if on:
-            new = [(d, c) for d, o, c in zip(decisions, m.origin, res["captured"]) if o]
+            new = [(d, c) for d, o, c in zip(decisions, merged.origin, res["captured"]) if o]
             res["added_by_union"] = {"images": sum(1 for d, _c in new if d.same_as is None),
                                      "revisits": sum(1 for d, _c in new if d.same_as is not None),
                                      "captured": [c for _d, c in new], "n_plain": len(rb.decisions),
-                                     "dropped": len(m.dropped)}
+                                     "dropped": len(merged.dropped)}
             line += f" | union +{res['added_by_union']['images']} img +{res['added_by_union']['revisits']} rev"
         elif p["union"]:
             why = "no block_compare" if not p["block_compare"] else f"hot_mode {mode}"

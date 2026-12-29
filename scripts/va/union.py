@@ -83,7 +83,8 @@ class Merged:
 
     ``decisions`` are numbered from 1 in the order of their capture: ``n``, ``same_as`` and ``start_sample`` are
     those of this list, the first frame is its only ``first`` (with the change of a first frame, the whole screen,
-    when its own run had a frame before it), and every other field is the one of the run that kept the frame.
+    when its own run had a frame before it; a ``first`` that comes later on the list is ``settled``), and every
+    other field is the one of the run that kept the frame.
     ``outcomes`` has one record for each frame of B, in B's order: ``n`` and ``sample`` in B,
     ``outcome`` (``answered`` | ``camera`` | ``same`` | ``revisit``: not on the list; ``added``: on it with its
     picture; ``returns`` | ``closes``: on it as a revisit, or with its own picture under ``--no-revisit``),
@@ -120,7 +121,7 @@ class Run:
 
 def is_active(p: dict) -> bool:
     """Can the union add a frame with these parameters? Without the block comparison both runs are the same run."""
-    return bool(p.get("union")) and bool(p.get("block_compare")) and p.get("hot_mode") == "windowed"
+    return p["union"] and p["block_compare"] and p["hot_mode"] == "windowed"
 
 
 def plain(an: Analyzer | Run) -> Merged:
@@ -204,14 +205,12 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
     entries = {f.sample: _Entry(f) for f in fa}
     order = list(ka)                              # the samples of the entries, sorted
     shows: dict[int, tuple[str, int]] = {}        # number of a frame of B -> the entry that shows its screen
-    added: dict[int, _Frame] = {}                 # sample -> the frame of B that is on the list there
     stands_for: dict[int, set[int]] = {}          # number of a frame of B -> the frames of A of that moment or screen
     gone: dict[int, Decision] = {}                # the revisits of A that gave way to an added picture, by number
     outcomes: list[dict] = []
 
     def put(k: int, e: _Entry) -> None:
-        if k not in entries:
-            bisect.insort(order, k)
+        bisect.insort(order, k)
         entries[k] = e
 
     def on_screen(k: int) -> _Entry:              # the entry before sample k (the first one when there is none)
@@ -252,13 +251,10 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
     def add_revisit(m: _Frame, key: tuple[str, int]) -> bool:
         """m goes on the list as the picture of entry ``key`` again, unless a frame is there already, the list
         shows that picture there, or that picture comes later on the list."""
-        on = on_screen(m.sample)
-        if m.sample in entries or (on.same_as or on.f.key) == key:
+        on, pic = on_screen(m.sample), frame[key]
+        if m.sample in entries or frame[on.same_as or on.f.key].img == pic.img or pic.sample >= m.sample:
             return False
-        if (on.same_as is None and on.f.img == frame[key].img) or frame[key].sample >= m.sample:
-            return False
-        put(m.sample, _Entry(m, m.start, key))
-        added[m.sample] = m
+        put(m.sample, _Entry(m, same_as=key))
         return True
 
     def close_added(m: _Frame, note: dict) -> None:
@@ -283,10 +279,13 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
                 note["outcome"] = "camera"
                 close_added(m, note)
             elif not near:
-                key, p = shows.get(m.d.same_as), before(k)     # None: no picture of the list stood for its original
+                # key: the entry that stood for its original (None: no picture of the list did). The picture that A
+                # shows takes its place on "same", and on "cursor" too unless the original was added: an added
+                # picture may differ from that of A by a cursor-sized mark alone, which its return must keep
+                key, p = shows.get(m.d.same_as), before(k)
                 v = against(m, p)
-                if v == SAME or (v == CURSOR and (key is None or key[0] == "a")):     # an added picture that came
-                    key = p.shown                                                     # back keeps its mark
+                if v == SAME or (v == CURSOR and (key is None or key[0] == "a")):
+                    key = p.shown
                 if key is not None and add_revisit(m, key):
                     note["outcome"] = "returns"
             continue
@@ -298,7 +297,7 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
             continue
         if not shared(m, note):
             note["outcome"] = "camera"
-            if near:                                  # there A's word stands: an older screen
+            if near:                                  # only revisits of A: the picture that A went back to stands for m
                 shows[m.d.n] = nearest(near, k).shown
             close_added(m, note)
             continue
@@ -317,28 +316,25 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
                 note["outcome"] = "returns"
             continue
         for p in near:                                # revisits of A: no image is lost
-            if abs(p.sample - k) <= settle and p.sample in entries and entries[p.sample].f.src == "a":
+            if abs(p.sample - k) <= settle:
                 gone[p.d.n] = entries.pop(p.sample).f.d
                 order.remove(p.sample)
-        put(k, _Entry(m, m.start))
+        put(k, _Entry(m))
         shows[m.d.n] = m.key
-        added[k] = m
         note["outcome"] = "added"
 
-    # where the frame of A after an added one starts
-    pos = {m.d.n: i for i, m in enumerate(fb)}
+    # where a frame of A that comes right after a frame of B starts
     for x, y in zip(order, order[1:]):
-        e = entries[y]
-        if x not in added or e.f.src != "a":
+        m, e = entries[x].f, entries[y]
+        if m.src != "b" or e.f.src != "a":
             continue
-        m = added[x]
-        nxt = fb[pos[m.d.n] + 1] if pos[m.d.n] + 1 < len(fb) else None
+        nxt = fb[m.d.n] if m.d.n < len(fb) else None      # the frame of B after m: the numbers count from 1
         if nxt is not None and e.f.d.n in stands_for[nxt.d.n] and nxt.sample < e.f.start \
                 and against(nxt, e.f) != CHANGE:
             e.start = nxt.start                       # B captured that screen before A's own start
         elif e.f.start <= x and m.end <= e.f.sample:
-            e.start = m.end                           # A dated its change from before the added capture: the added
-                                                      # state lasts as long as B saw it
+            e.start = m.end                           # A dated its change from the capture of m or before: m stays on
+                                                      # the list as long as B saw its screen
 
     # the list: numbers, intervals, who owns each picture
     es = [entries[k] for k in order]
@@ -383,12 +379,10 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
                 touched, spans = touched or cut != spans, cut
         for s, e in spans:
             pieces = []
-            for i in range(max(0, bisect.bisect_right(starts, s) - 1), len(starts)):
+            for i in range(bisect.bisect_right(starts, s) - 1, len(starts)):
                 if starts[i] >= e:
                     break
-                ps, pe = max(s, starts[i]), min(e, ends[i])
-                if pe > ps:
-                    pieces.append((i + 1, ps, pe))
+                pieces.append((i + 1, max(s, starts[i]), min(e, ends[i])))
             for n, ps, pe in pieces:
                 if (touched or len(pieces) > 1) and pe - ps <= settle:
                     continue
@@ -398,7 +392,7 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
 
 
 def merge(a: Analyzer | Run, b: Analyzer | Run, picture: Callable[[int], np.ndarray], *,
-          engine: Analyzer | None = None, moving_max: float = MOVING_MAX, webcam_max: float = WEBCAM_MAX) -> Merged:
+          engine: Analyzer | None = None) -> Merged:
     """Merge two finished runs over the same samples: ``a`` as configured, ``b`` with ``block_compare`` off.
     ``picture(k)`` is the gray analysis sample k, for every sample at which B kept a frame or A took a picture.
     The runs can be given as their lists (``Run``): then ``engine`` is an Analyzer with the parameters of run A,
@@ -429,8 +423,7 @@ def merge(a: Analyzer | Run, b: Analyzer | Run, picture: Callable[[int], np.ndar
 
     return merge_lists(a.decisions, b.decisions, a.n, settle=eng.settle_pairs,
                        motion=max(1, int(round(float(p["motion_interval_s"]) * eng.S))), hot=b.hot_segments,
-                       blocks=a.masked_blocks, verdict=verdict, webcam_area=webcam_area, moving_max=moving_max,
-                       webcam_max=webcam_max, revisit=bool(p["revisit"]))
+                       blocks=a.masked_blocks, verdict=verdict, webcam_area=webcam_area, revisit=bool(p["revisit"]))
 
 
 class Engines:
@@ -440,16 +433,15 @@ class Engines:
 
     ``picture(k)`` gives the gray sample k when the caller has the whole stream (explain.py). Without it the
     samples that the merge may compare (the frames of B and the pictures of A) are held here until the merge, in
-    memory and deflated: about 60 KB for a screen of 640x360, 32 MB for the one of 29 recordings that held the
-    most. Nothing is written to disk, so the merge cannot fail where the stage itself still can go on."""
+    memory and deflated: about 60 KB a sample at 640x360, and 32 MB in all for the one of 29 recordings that
+    held the most. Nothing is written to disk: a full disk must not make the merge fail, because the stage can
+    still redo its images after one."""
 
     def __init__(self, params: dict, analysis_size: tuple[int, int] | list[int], *,
-                 static_mask: np.ndarray | None = None, record_rows: bool = True,
-                 picture: Callable[[int], np.ndarray] | None = None):
+                 record_rows: bool = True, picture: Callable[[int], np.ndarray] | None = None):
         p = effective_frame_params(params)
-        self.a = Analyzer(p, analysis_size, static_mask=static_mask, record_rows=record_rows)
-        self.b = Analyzer({**p, "block_compare": False}, analysis_size, static_mask=static_mask,
-                          record_rows=False) if is_active(p) else None
+        self.a = Analyzer(p, analysis_size, record_rows=record_rows)
+        self.b = Analyzer({**p, "block_compare": False}, analysis_size, record_rows=False) if is_active(p) else None
         self._picture = picture
         self._held: dict[int, bytes] | None = {} if self.b is not None and picture is None else None
         self.merged: Merged | None = None
