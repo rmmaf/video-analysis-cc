@@ -8,7 +8,7 @@ absolute paths, times in seconds with 3 decimals (integer ms internally).
 
 Optional keys: ``typing.NotRequired`` came with Python 3.11, and the skill's minimum is 3.10. A key that
 may be absent is therefore declared in a class of its own with ``total=False``: a base class when the key
-comes first in the JSON (``_OptionalSchema``), a subclass when it comes last (``FrameEntry``,
+comes first in the JSON (``_OptionalSchema``), a subclass when it comes last (``FrameEntry``, ``FramesDoc``,
 ``WorkflowOptions``). tests/test_min_python.py pins every key, its position and whether it is required.
 """
 import math
@@ -21,13 +21,16 @@ from .common import cue_id, frame_filename, frame_id, s_to_ms
 
 __all__ = [
     "BatchDoc", "BatchFrame", "BatchIndexEntry", "BatchesDoc", "Cue", "CuesDoc", "FrameChange",
-    "FrameEntry", "FramesDoc", "PrepareError", "PrepareOutput", "PrepareVideo", "PrepareWebcam", "SummaryDoc",
+    "FrameEntry", "FramesDoc", "MaskedBlock", "PrepareError", "PrepareOutput", "PrepareVideo", "PrepareWebcam", "SummaryDoc",
     "TimelineDoc", "WorkflowArgs", "WorkflowOptions", "WorkflowVideo",
-    "CUE_STYLES", "FRAME_KINDS",
+    "CUE_STYLES", "FRAME_KINDS", "MASKED_OBSERVED",
     "check_contiguity", "check_cues", "check_frames", "check_workflow_args", "is_abs_posix",
 ]
 
 FRAME_KINDS = ("first", "settled", "motion", "heartbeat", "final")
+# highlight: the text of the image on another background; content: a text that neither the last screens kept so far
+# (revisit_frames of them) nor the image of the next frame shows
+MASKED_OBSERVED = ("highlight", "content")
 CUE_STYLES = ("whisperx", "teams", "plain", "mixed")
 
 
@@ -46,7 +49,8 @@ class VideoMeta(TypedDict):
 
 
 class FrameChange(TypedDict):
-    frac: float            # changed fraction of the active area vs the previous kept frame
+    frac: float            # changed fraction of the active area (of the whole screen for a frame that a masked block
+                           # made) vs the previous kept frame
     bbox: list[float]      # [x, y, w, h] fractions
     blobs: int
 
@@ -79,6 +83,18 @@ class HotSegment(TypedDict):
     cells: str             # base64 packbits of the 80x45 cell mask
 
 
+class MaskedBlock(TypedDict):
+    """A region that the hot mask left out of the comparison, and what was noted in it while a frame was on the
+    screen. Only what stayed for the settle time is noted. As a rule a webcam, a speaking ring, an icon or a clock
+    gets no entry (reference/parameters.md, "Known limits"). A text that is back at a version that one of the last
+    revisit_frames screens kept shows gets none either."""
+    frame: str             # the frame on the screen; a block that lasts longer can have an entry in each one
+    start: float           # from the first to the last moment noted, inside the frame
+    end: float
+    bbox: list[float]      # [x, y, w, h] fractions
+    observed: str          # MASKED_OBSERVED; "content" when both were noted
+
+
 class Density(TypedDict):
     frames_per_min: float
     max_per_min: int
@@ -90,7 +106,7 @@ class SuggestedIgnore(TypedDict):
     explains: float
 
 
-class FramesDoc(TypedDict):
+class _FramesDocRequired(TypedDict):
     schema: str            # "va.frames/1"
     algo_version: str
     video: VideoMeta
@@ -107,6 +123,10 @@ class FramesDoc(TypedDict):
     density: Density
     suggested_ignore: list[SuggestedIgnore]
     warnings: list[str]
+
+
+class FramesDoc(_FramesDocRequired, total=False):
+    masked_blocks: list[MaskedBlock]     # optional: written since dedup-1.3
 
 
 # --- cues.json -------------------------------------------------------------------------------
@@ -607,6 +627,35 @@ def check_frames(doc: Any) -> list[str]:
         errors.append(f"n_unique: {doc['n_unique']!r} != {unique} frames without same_as")
     if "warnings" in doc and not (isinstance(doc["warnings"], list) and all(isinstance(w, str) for w in doc["warnings"])):
         errors.append("warnings: expected a list of strings")
+    if "masked_blocks" in doc:
+        errors += _check_masked_blocks(doc["masked_blocks"], frames)
+    return errors
+
+
+def _check_masked_blocks(blocks: Any, frames: list) -> list[str]:
+    if not isinstance(blocks, list):
+        return ["masked_blocks: expected a list"]
+    errors: list[str] = []
+    span = {f.get("id"): (f.get("start"), f.get("end")) for f in frames if isinstance(f, dict)}
+    for i, b in enumerate(blocks):
+        where = f"masked_blocks[{i}]"
+        if not isinstance(b, dict):
+            errors.append(f"{where}: expected an object")
+            continue
+        errors += _missing(b, _required(MaskedBlock), where)
+        s, e, bbox = b.get("start"), b.get("end"), b.get("bbox")
+        if b.get("observed") not in MASKED_OBSERVED:
+            errors.append(f"{where}: observed {b.get('observed')!r} not in {MASKED_OBSERVED}")
+        if not (isinstance(bbox, list) and len(bbox) == 4 and all(_num(v) and 0 <= v <= 1 for v in bbox)):
+            errors.append(f"{where}: bbox must be [x, y, w, h] fractions")
+        if not (_num(s) and _num(e) and s_to_ms(s) < s_to_ms(e)):
+            errors.append(f"{where}: expected start < end, got {s!r} and {e!r}")
+        elif b.get("frame") not in span:
+            errors.append(f"{where}: frame {b.get('frame')!r} is not in frames")
+        else:
+            f0, f1 = span[b["frame"]]
+            if _num(f0) and _num(f1) and not s_to_ms(f0) <= s_to_ms(s) < s_to_ms(e) <= s_to_ms(f1):
+                errors.append(f"{where}: {s}–{e} is outside {b['frame']} ({f0}–{f1})")
     return errors
 
 

@@ -52,9 +52,10 @@ FROZEN = {
     "HotSegment": ("start end frac bbox cells", ""),
     "Density": ("frames_per_min max_per_min max_window", ""),
     "SuggestedIgnore": ("region explains", ""),
+    "MaskedBlock": ("frame start end bbox observed", ""),
     "FramesDoc": ("schema algo_version video range sample_fps n_samples analysis_size output_size frames_dir params "
-                  "frames n_unique hot_segments density suggested_ignore warnings",
-                  ""),
+                  "frames n_unique hot_segments density suggested_ignore warnings masked_blocks",
+                  "masked_blocks"),
     "VttInfo": ("path sha1 style language", ""),
     "CueStats": ("raw kept merged_dupes merged_rolling split_long extended_fast dropped_empty overlaps nonmonotonic",
                  ""),
