@@ -28,8 +28,8 @@ __all__ = [
 ]
 
 FRAME_KINDS = ("first", "settled", "motion", "heartbeat", "final")
-# highlight: the text of the image on another background; content: a text that neither a frame kept so far nor the
-# image of the next frame shows
+# highlight: the text of the image on another background; content: a text that neither the last screens kept so far
+# (revisit_frames of them) nor the image of the next frame shows
 MASKED_OBSERVED = ("highlight", "content")
 CUE_STYLES = ("whisperx", "teams", "plain", "mixed")
 
@@ -49,7 +49,8 @@ class VideoMeta(TypedDict):
 
 
 class FrameChange(TypedDict):
-    frac: float            # changed fraction of the active area vs the previous kept frame
+    frac: float            # changed fraction of the active area (of the whole screen for a frame that a masked block
+                           # made) vs the previous kept frame
     bbox: list[float]      # [x, y, w, h] fractions
     blobs: int
 
@@ -85,8 +86,8 @@ class HotSegment(TypedDict):
 class MaskedBlock(TypedDict):
     """A region that the hot mask left out of the comparison, and what was noted in it while a frame was on the
     screen. Only what stayed for the settle time is noted. As a rule a webcam, a speaking ring, an icon or a clock
-    gets no entry (reference/parameters.md, "Known limits"). A text that is back at a version that an earlier image
-    shows gets none either."""
+    gets no entry (reference/parameters.md, "Known limits"). A text that is back at a version that one of the last
+    revisit_frames screens kept shows gets none either."""
     frame: str             # the frame on the screen; a block that lasts longer can have an entry in each one
     start: float           # from the first to the last moment noted, inside the frame
     end: float

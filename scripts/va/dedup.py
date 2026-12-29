@@ -52,8 +52,8 @@ Refinements over the spec text, all found on the synthetic scenarios or the real
 - masked blocks (``block_compare``): a text that is selected and unselected again and again recurs as a
   speaker ring does, so it is masked, and an edit made there waited for the mask to go away, or was lost
   when the page changed first. The mask stays. Each such block is also compared with the last kept frame
-  and, when its letters are others, with the screens already kept. A selection, a ring and a version
-  already seen give nothing; new letters that stay for the settle time give a frame. A text is other
+  and, when its letters are others, with the last ``revisit_frames`` screens kept. A selection, a ring and a version
+  that one of them shows give nothing; new letters that stay for the settle time give a frame. A text is other
   letters also where the last kept frame has a photo in its place. A photo that takes the place of a text
   is no letters and gives no frame. The revisit test looks at these blocks as well: a screen
   that differs only there came out as "= F0001", with no image. There a text and a photo in its place are
@@ -582,7 +582,7 @@ class Block:
     new_k: int | None = None                      # letters that no kept frame shows: since when they have not changed ...
     new_img: np.ndarray | None = None             # ... and the frame of that sample
     # each such text since the last kept frame, oldest first: (first sample, frame, the block as it was then: a
-    # copy with its box, px and verdict only), and (sample, None, None) where the block stopped showing one; the
+    # copy with its cells, box, px and verdict only), and (sample, None, None) where the block stopped showing one; the
     # last BLOCK_TEXTS of them
     texts: list[tuple[int, np.ndarray | None, Block | None]] = field(default_factory=list)
     # since when it has letters that no kept frame shows, whichever they are (``new_k`` restarts with each text)
@@ -772,7 +772,8 @@ class BlockComparator:
         """Whether the px of a component leave the middle of its box alone, as a ring or the border of a tile does
         and a text does not: none of them is in the middle quarter of its height and of its width. The side of a
         box with a short text in its corner is not hollow either: a straight line over three quarters of the height
-        of that box or more, with px on two sides of the middle only (a ring, whole or cut, has no such line)."""
+        of that box or more, with px on two sides of the middle only (a whole ring, or one cut to a half, has no such
+        line; one of which only a corner is left can have it)."""
         h, w = m.shape
         a, b = 3 * h // 8, 3 * w // 8
         if h < 9 or w < 9 or m[a:h - a, b:w - b].any():
