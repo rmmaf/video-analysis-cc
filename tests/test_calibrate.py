@@ -104,7 +104,7 @@ def words(v):
 
 @lru_cache(maxsize=4)          # a scene is 50 MB of screens: not all of them until the end
 def drawn(scene):
-    """The screens of a scene of test_union.py, drawn once, and the parameters that it needs."""
+    """The screens of a scene of test_union.py and the parameters that it needs, kept for the next tests."""
     return scene()
 
 
@@ -297,7 +297,7 @@ def test_the_merge_reads_the_pictures_of_a_cached_stream(replay):
 def test_each_merge_gets_the_runs_the_samples_and_the_parameters_of_its_combination(replay, monkeypatch, args, first):
     """What the merge asks its Analyzer for (the comparator, the masks, the times) follows the parameters, so one
     that was made for another combination, or with the defaults, answers for another engine. And a picture that is
-    one sample off is often the same picture: the lists of the drawn scenes do not show it."""
+    one sample off is often the same picture: most lists of the drawn scenes do not show it."""
     frames, calls = drawn(moved_reference)[0], []
 
     def spying(a, b, picture, *, engine, merge=union.merge):

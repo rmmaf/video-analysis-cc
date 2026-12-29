@@ -403,8 +403,9 @@ def test_the_moving_area_at_the_capture_refuses_a_camera_view(hot_frac, added):
                          ids=["after the capture", "over the capture", "ends at the capture", "4 s after",
                               "4.5 s after", "after the state ended"])
 def test_the_moving_area_is_read_from_the_capture_on_while_the_state_is_up(k0, k1, added):
-    """The mask of the first samples after a layout cut is still empty: what counts is the largest hot segment
-    of the plain run in the motion time after the capture, while its frame is on the screen."""
+    """The mask can still be empty in the first samples of a new layout (several layout cuts in a row, or a view that
+    moves too much for a cut to be found): what counts is the largest hot segment of the plain run in the motion time
+    after the capture, while its frame is on the screen."""
     end = 46 if k0 == 46 else 70
     m, _pic = merged([A, B, D], [A, B, C, (72, "X", end, None, "settled", 0.9), D], hot=[{"k0": k0, "k1": k1, "frac": 0.5}])
     assert (40 in [d.sample for d in m.decisions]) is added
@@ -889,7 +890,8 @@ def test_the_union_is_on_only_where_the_two_runs_can_differ(p, active):
 # 1. a frame that the block makes is A's new reference for the whole screen. Small changes around the block that
 #    neither run has seen yet (each the size of a pointer) are in it, so the next one is a pointer against A's
 #    reference and a change against B's, and a smaller pending change settles less easily;
-# 2. beside a webcam of the ignore_timeline A reads the pairs without the webcam, and more of the screen gets hot.
+# 2. beside a webcam of the ignore_timeline A reads the pairs without the webcam, and other places get hot: a text
+#    beside it does in A only (beside_webcam), small marks that blink do in B only (earlier_first).
 
 MARKS = ((350, 206), (350, 230), (350, 254), (350, 278))       # free places of editor(), 24 px apart
 CAM = (420, 230, 630, 350)
@@ -962,8 +964,9 @@ def backoff(n=260, off=136):
 
 def beside_webcam(n=260, shows=((120, 140, 1),), every_3s=False):
     """A webcam of the timeline whose picture is another one twice every 3 s, and a text that is selected for half
-    a second then (``every_3s``: selected for 3 s, unselected for 3 s). A reads the screen without the webcam, and
-    the text gets hot. B does not, and sees the picture that opens over the text from ``shows``."""
+    a second then (``every_3s``: another picture once every 3 s, the text selected for 3 s, unselected for 3 s). A
+    reads the screen without the webcam, and the text gets hot. B does not, and sees the picture that opens over the
+    text from ``shows``."""
     out = screens(n, sel=lambda i: 4 * (i // 6 % 2 if every_3s else int(i % 6 == 3)), page=lambda i: int(i >= 200))
     for i, g in enumerate(out):
         for a, b, seed in shows:
@@ -979,8 +982,9 @@ def beside_webcam(n=260, shows=((120, 140, 1),), every_3s=False):
 
 
 def earlier_first(n=200):
-    """A noisy webcam of the timeline and eight marks that blink: beside the webcam A reads the pairs without it,
-    the marks are hot later than in B, and A's first frame waits for them. The page changes at sample 5."""
+    """A noisy webcam of the timeline and eight marks that blink: beside the webcam A reads the pairs without it, the
+    marks never get hot there (in B they are from the start), so A's screen does not settle and its first frame is a
+    motion frame, 4 s after the start. The page changes at sample 5."""
     def page(seed):
         rng, g = np.random.default_rng(seed), np.full((AH, AW), 235, np.uint8)
         for y in range(20, 340, 16):

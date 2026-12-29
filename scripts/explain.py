@@ -112,15 +112,16 @@ def _union_notes(eng: Engines, k: int) -> list[str]:
         if m.origin[i]:
             seen = eng.a.inspect.get(k)
             says = "" if seen is None else f": {seen['R'].cls} px={seen['R'].px} blobs={seen['R'].blobs}"
-            # a revisit of run A within the settle time gave way to this picture (va/union.py)
+            # the revisits of run A within the settle time: each gave way to a picture of the plain run, the first
+            # one that was added that near, which need not be this one (va/union.py)
             gave = {x.sample: frame_id(where["", x.same_as] + 1, total) for x in m.dropped
                     if abs(x.sample - k) <= eng.a.settle_pairs}
-            did = (f"took this sample for {gave[k]} again, a revisit that gave way to this picture" if k in gave
-                   else "kept nothing at this sample")
+            did = (f"took this sample for {gave[k]} again, a revisit that gave way to a picture of the plain run"
+                   if k in gave else "kept nothing at this sample")
             out.append(f"  union: explained by the plain run (block_compare off), which kept this frame; the run with "
                        f"the block comparison {did}{says}")
             out += [f"  union: the revisit of {orig} that the run with the block comparison kept at sample {s} gave "
-                    f"way to this picture" for s, orig in sorted(gave.items()) if s != k]
+                    f"way to a picture of the plain run" for s, orig in sorted(gave.items()) if s != k]
         j = where.get((m.origin[i], src.n - 1))
         if j is None and src.n > 1:              # the other run took a frame at that sample: the same picture
             j = next((x.n - 1 for x in m.decisions if x.sample == own.decisions[src.n - 2].sample), None)

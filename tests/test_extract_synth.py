@@ -636,7 +636,7 @@ def test_no_file_of_a_spool_out_of_sync_is_used(fault, staged, rendered, tmp_pat
     mp4, _truth = rendered("moved_reference")
     out = tmp_path / "frames-shift"
     doc = run_frames_stage(mp4, probe_video(mp4), {}, out, video_key="synth-0000")
-    assert {62, 78} <= set(wrong)                        # the fault is real: used as they were, two would be wrong
+    assert {62, 78} <= set(wrong)                        # the fault is real: used as they were, these would be wrong
     assert passes == [(False, {})]                       # spool gone, no file named yet
     assert doc["warnings"] == [OUT_OF_SYNC]
     assert _jpegs(out) == _jpegs(good[1]) and _short(doc) == _short(good[0])
@@ -791,7 +791,10 @@ def test_nothing_temporary_is_left_in_the_folder(params, staged):
 
 def test_an_added_picture_over_the_size_limit_is_encoded_again_too(staged):
     doc, out = staged("masked_by_webcam", jpeg_reencode_above=2000)
-    assert _short(doc) == _short(staged("masked_by_webcam")[0])
+    normal, normal_out = staged("masked_by_webcam")
+    quality = effective_frame_params({})["jpeg_reencode_quality"]
+    assert _short(doc) == _short(normal)
+    assert _jpegs(out) == {name: extract._reencode(data, quality) for name, data in _jpegs(normal_out).items()}
     assert all(f["reencoded"] is True and f["bytes"] == (out / f["file"]).stat().st_size for f in doc["frames"])
     _assert_only_the_results(doc, out)
 
@@ -811,7 +814,7 @@ def test_the_last_progress_event_counts_the_frames_of_the_list(name, staged, ren
                            progress=seen.append)
     *during, last = [e["frames"] for e in seen]
     assert len(during) == doc["n_samples"] and during == sorted(during)
-    assert during[0] == 0 and during[-1] <= alone < last == len(doc["frames"]) == 4
+    assert during[0] == 0 < during[-1] <= alone < last == len(doc["frames"]) == 4
     assert seen[-1]["done_s"] == seen[-1]["total_s"]
 
 

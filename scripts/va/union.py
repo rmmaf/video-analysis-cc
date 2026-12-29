@@ -49,9 +49,9 @@ one, a return, or such a camera view) starts:
   captured its own frame no earlier than that end;
 - else where A dated it, and not before the sample after the capture of that frame of B.
 
-Masked blocks are A's. A ``content`` record loses the time in which an added picture stands on the list. Records
-are cut at the frame boundaries of the list, and a piece that such a cut leaves and that is not longer than the
-settle time is dropped, as a run that short is in the engine.
+Masked blocks are A's. A ``content`` record loses the time of the frames of B that have a picture of their own on the
+list (a revisit takes nothing from it). Records are cut at the frame boundaries of the list, and a piece that such a
+cut leaves and that is not longer than the settle time is dropped, as a run that short is in the engine.
 
 Times are samples: a frame is captured at ``sample``, starts at ``start_sample`` (0 for the first frame of a run)
 and ends where the next frame of its run starts. The settle time is the engine's ``settle_pairs``, the motion time

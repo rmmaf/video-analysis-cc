@@ -425,9 +425,10 @@ same) and the comparator finds no change between the two. Otherwise later than i
 its run, when A dated its change from the capture of that frame or before and captured its own frame no earlier
 than that end. In every other case where A dated it, and not before the sample after the capture of that frame of B.
 
-**Masked blocks** are those of A. A `content` entry loses the time in which an added picture is on the list, because
-that picture shows what was there. The entries are cut at the frames of the merged list, and a piece that such a cut
-leaves and that is not longer than the settling time is dropped.
+**Masked blocks** are those of A. A `content` entry loses the time of the frames of B that have a picture of their
+own on the list (a revisit takes nothing from it), because such a picture shows what was there. The entries are cut
+at the frames of the merged list, and a piece that such a cut leaves and that is not longer than the settling time
+is dropped.
 
 **What the files say.**
 - `frames.json`: a frame added from B has `"origin": "plain"`, and a frame of A has no `origin`. `kind`, `change` and

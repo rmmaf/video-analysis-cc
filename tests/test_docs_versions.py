@@ -52,19 +52,13 @@ def test_the_versions_table_has_a_row_for_every_version_of_the_code():
     assert not missing, missing
 
 
-def engine_switches() -> dict[str, str]:
-    """Option -> frame parameter, for each option of the manual group that turns off a default of the engine:
-    ``--no-x`` for a parameter ``x`` that is on by default."""
+def engine_switches() -> list[str]:
+    """The options of the manual group that turn off a default of the engine: ``--no-x`` for a parameter ``x``
+    that is on by default."""
     group = [g for g in prepare.build_parser()._action_groups if "manual use" in (g.title or "")]
     assert len(group) == 1, [g.title for g in group]
-    out = {}
-    for action in group[0]._group_actions:
-        for option in action.option_strings:
-            if option.startswith("--no-"):
-                key = option[len("--no-"):].replace("-", "_")
-                if va.DEDUP_DEFAULTS.get(key) is True:
-                    out[option] = key
-    return out
+    return [option for action in group[0]._group_actions for option in action.option_strings
+            if option.startswith("--no-") and va.DEDUP_DEFAULTS.get(option[len("--no-"):].replace("-", "_")) is True]
 
 
 def names(text: str, word: str) -> bool:

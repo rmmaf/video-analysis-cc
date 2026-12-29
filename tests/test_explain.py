@@ -117,7 +117,7 @@ def stub(a, b, **kw):
     """Two drawn timelines merged, and what _union_notes reads of the engines."""
     m, _pic = merged(a, b, **kw)
     return m, SimpleNamespace(merged=m, a=SimpleNamespace(decisions=decisions(a), inspect={}, settle_pairs=2),
-                              b=SimpleNamespace(decisions=decisions(b), inspect={}))
+                              b=SimpleNamespace(decisions=decisions(b)))
 
 
 @pytest.fixture
@@ -406,7 +406,8 @@ def test_a_frame_compared_with_a_revisit_that_gave_way_says_that_it_is_not_on_th
     assert union_lines(explain._union_notes(eng, 40))[:2] == [
         "explained by the plain run (block_compare off), which kept this frame; the run with the block comparison "
         "kept nothing at this sample",
-        "the revisit of F0001 that the run with the block comparison kept at sample 39 gave way to this picture"]
+        "the revisit of F0001 that the run with the block comparison kept at sample 39 gave way to a picture of the "
+        "plain run"]
 
 
 def test_a_frame_compared_with_a_frame_that_a_picture_of_another_sample_answers_names_that_picture():
@@ -458,7 +459,7 @@ def test_an_added_frame_at_the_sample_of_a_revisit_that_gave_way_says_what_the_f
     assert listing(m) == "a@2[0] a@20[18] b@40[38] a@80[78]" and [d.sample for d in m.dropped] == [40]
     assert union_lines(explain._union_notes(eng, 40))[0] == (
         "explained by the plain run (block_compare off), which kept this frame; the run with the block comparison "
-        "took this sample for F0001 again, a revisit that gave way to this picture")
+        "took this sample for F0001 again, a revisit that gave way to a picture of the plain run")
 
 
 # --- the replay against the document ---------------------------------------------------------------

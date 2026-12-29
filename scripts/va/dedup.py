@@ -1600,17 +1600,16 @@ class Analyzer:
                         "bbox": s["bbox"], "cells": s["cells"]})
         return out
 
-    def masked_blocks_s(self, range_start_ms: int, range_end_ms: int, records: list[dict] | None = None) -> list[dict]:
-        """``masked_blocks`` (or ``records`` in their place: the ones of a merged list, va/union.py) in seconds of
-        the video and fractions of the frame. An entry that starts where the range ends would have no length and is
-        left out: one of the last sample alone, when the time of that sample, rounded to ms, is the end of the
-        range. ``_end_frame`` makes none that short; the check keeps what the contract asks for (start < end)
-        whatever the entries are."""
+    def masked_blocks_s(self, range_start_ms: int, range_end_ms: int, records: list[dict]) -> list[dict]:
+        """``records`` (``masked_blocks``, or those of a merged list: va/union.py) in seconds of the video and
+        fractions of the frame. An entry that starts where the range ends would have no length and is left out: one
+        of the last sample alone, when the time of that sample, rounded to ms, is the end of the range.
+        ``_end_frame`` makes none that short; the check keeps what the contract asks for (start < end) whatever the
+        entries are."""
         return [{"n": r["n"], "start": round((range_start_ms + self.ms(r["k0"])) / 1000.0, 3),
                  "end": round(min(range_end_ms, range_start_ms + self.ms(r["k1"])) / 1000.0, 3),
                  "bbox": list(self._bbox_frac(r["box"])),
-                 "observed": "content" if r["cls"] == LETTERS else "highlight"}
-                for r in (self.masked_blocks if records is None else records)
+                 "observed": "content" if r["cls"] == LETTERS else "highlight"} for r in records
                 if range_start_ms + self.ms(r["k0"]) < range_end_ms]
 
 
