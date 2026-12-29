@@ -18,8 +18,8 @@ ignored sample it is R at that sample. --top-ignored N picks the largest diffs c
 cursor/same (likely false negatives); --smallest N the kept frames with the smallest change
 (likely false positives).
 
-A frames.json of an older version lacks the switches that came later; the replay takes them as off, as
-that version had them (no comparison of the masked blocks before dedup-1.3).
+A frames.json of an older version lacks the switches that were added later. The replay turns them off,
+because that version ran without them (no comparison of the masked blocks before dedup-1.3).
 """
 import sys
 
@@ -122,7 +122,7 @@ def _panel(item: dict, an: Analyzer, out_path: Path, title: str) -> list[str]:
                           outline=(60, 200, 90), width=2)
             where = f" at x={v.bbox[0]}..{v.bbox[2]} y={v.bbox[1]}..{v.bbox[3]} px={v.px}"
         lines.append(f"  masked block x={x0}..{x1} y={y0}..{y1}: {v.cls}{where}")
-    left = ins.get("left_out")
+    left = ins["left_out"]
     if left is not None:
         g = cmp.cell
         lab, n = label8(left)

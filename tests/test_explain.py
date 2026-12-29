@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import explain
-from test_dedup import AH, AW, EDITED, OFF, P, QUERY, run, selecting
+from test_dedup import AH, AW, EDITED, OFF, P, QUERY, run, selecting, ticking
 from va import ALGO_VERSION
 from va.dedup import frame_params_for_output
 
@@ -38,9 +38,9 @@ def explained(monkeypatch, tmp_path, capsys):
     return run_it
 
 
-def test_a_frames_json_of_before_the_masked_blocks_is_replayed_without_them(explained, tmp_path):
-    """The text is selected again and again and edited under its mask: today's engine keeps the edit, the one of
-    before dedup-1.3 did not. A frames.json of that engine has no ``block_compare``; replayed with today's default
+def test_the_replay_uses_the_switches_that_the_frames_json_was_written_with(explained, tmp_path):
+    """The text is selected again and again and edited under its mask: today's engine keeps the edit, an engine
+    older than dedup-1.3 did not. A frames.json of that engine has no ``block_compare``; replayed with today's default
     it would get a frame that it does not have, and masked blocks that its engine never looked at."""
     stream = selecting(200, text=lambda i: EDITED if i >= 120 else QUERY)
     before, today = run(stream, OFF), run(stream, P)
@@ -54,3 +54,15 @@ def test_a_frames_json_of_before_the_masked_blocks_is_replayed_without_them(expl
     assert "warning" not in out and "masked block x=" in out and ": letters at " in out
     out = explained(document(before, P), stream, "--sample", "122")       # a list that the replay does not give
     assert out.startswith("warning: the replay kept 2 frames, frames.json has 1")
+
+
+def test_a_masked_block_is_printed_with_its_verdict_and_the_cells_left_out(explained):
+    """A clock ticks in the text that is selected again and again: its cell and the ones around it are left out of the
+    block. With nothing selected the block is the same as in the image, and there is no place of a change to print."""
+    stream = ticking(selecting(80), 312, 152)
+    out = explained(document(run(stream, P), P), stream, "--sample", "60", "--sample", "66")
+    same, left_out, selected, left_out_again = [ln for ln in out.splitlines()
+                                                if ln.startswith(("  masked block ", "  left out "))]
+    assert same == "  masked block x=184..336 y=136..192: same"
+    assert selected.startswith("  masked block x=184..336 y=136..192: highlight at x=196..326 y=147..179 px=")
+    assert left_out == left_out_again and left_out.endswith(": x=312..336 y=144..168")

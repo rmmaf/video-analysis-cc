@@ -1709,7 +1709,7 @@ def test_resume_rebuilds_an_older_run_without_the_switches_that_came_later(sb, c
         (doc,) = (sb.home / "cache").glob("*/frames-*/frames.json")
         return read_json(doc)["params"].get("block_compare", "absent")
 
-    assert rebuilt(None) is False                                    # a run of before the switch
+    assert rebuilt(None) is False                                    # a run made before the switch existed
     assert rebuilt(True) is True and rebuilt(False) is False         # a run that has it: as it says
 
 
