@@ -57,7 +57,8 @@ def scene(draw, **kw) -> tuple[list, Engines]:
 
 
 def beside_a_large_webcam():
-    """moved_reference beside a webcam that is not in the timeline and moves a fifth of the screen."""
+    """moved_reference beside a webcam that is not in the timeline. It covers 14% of the screen; with the text that the
+    scene selects every 3 s, the hot mask of the plain run is a fifth of the screen: a camera view."""
     frames, params = moved_reference()
     return with_webcam(frames, (424, 200, 632, 352)), params
 

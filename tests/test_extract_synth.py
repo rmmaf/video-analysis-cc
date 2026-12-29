@@ -444,8 +444,8 @@ def test_without_the_union_the_list_is_the_one_without_the_added_frames(name, st
     assert not ok and f"event at {truth['added'][0]} s not detected" in msgs
     csv_text = (out / "samples.csv").read_text(encoding="utf-8")
     assert "plain_" not in csv_text and "union_drop" not in csv_text
-    # what the first run saw of each sample is the same with the second one beside it: only the words and the
-    # numbers of the added frames differ
+    # what the first run saw of each sample is the same with the second one beside it: only the words of the added
+    # frames and the frame numbers (from the first added frame on) differ
     seen = [[{k: v for k, v in r.items() if k not in ("event", "frame")} for r in _rows(o)] for o in (both_out, out)]
     assert seen[0] == seen[1]
     assert both["hot_segments"] == alone["hot_segments"] and both["warnings"] == alone["warnings"]

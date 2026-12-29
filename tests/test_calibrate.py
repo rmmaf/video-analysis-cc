@@ -341,17 +341,16 @@ def test_the_times_of_a_sweep_are_those_of_the_engine():
         assert [calibrate.sample_ms(k, fps) for k in range(500)] == [an.ms(k) for k in range(500)]
 
 
-@pytest.mark.parametrize("args, recall, missed, extra", [
-    ((), 1.0, [], []), (("--set", "union=false"), 0.75, [75.0], []),
-    (("--set", "block_compare=false"), 0.75, [60.0], []),
+@pytest.mark.parametrize("args, recall, missed", [
+    ((), 1.0, []), (("--set", "union=false"), 0.75, [75.0]), (("--set", "block_compare=false"), 0.75, [60.0]),
 ], ids=["union", "without the union", "plain run"])
-def test_the_scores_are_those_of_the_merged_list(replay, tmp_path, args, recall, missed, extra):
+def test_the_scores_are_those_of_the_merged_list(replay, tmp_path, args, recall, missed):
     """Four events: the first screen, the edit, the short state, the new page. Only the union has them all."""
     truth, baseline = tmp_path / "truth.json", tmp_path / "baseline.json"
     truth.write_text(json.dumps({"tol": 0.4, "events": [0.0, 60.0, 75.0, 95.0]}), encoding="utf-8")
     baseline.write_text("[0.0, 60.0, 75.0, 95.0]", encoding="utf-8")
     [res] = replay(drawn(moved_reference)[0], "--truth", str(truth), "--baseline", str(baseline), *args)
-    assert res["truth"] == {"missed": missed, "extra": extra, "recall": recall}
+    assert res["truth"] == {"missed": missed, "extra": [], "recall": recall}
     assert res["baseline"] == {"recall": recall, "missed": missed, "n": 4}
     assert (f" | truth recall={recall:.2f} missed={missed} extra=0 | baseline recall={recall:.3f} "
             f"missed={len(missed)}") in replay.lines[0]

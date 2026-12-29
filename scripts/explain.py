@@ -134,10 +134,9 @@ def _union_notes(eng: Engines, k: int) -> list[str]:
                 was = (f"compared with sample {own.decisions[src.n - 2].sample}, the frame before it in its own run "
                        f"({at})")
             out.append(f"  union: {was}; {frame_id(i, total)} comes before it on the list")
-        start = 0 if src.n == 1 else src.start_sample
-        if i and start != d.start_sample:
+        if i and src.start_sample != d.start_sample:
             out.append(f"  union: starts at sample {d.start_sample} on the list; its own run dates it from sample "
-                       f"{start}")
+                       f"{src.start_sample}")
         if src.kind != d.kind:
             out.append(f"  union: kind {d.kind} on the list, {src.kind} in its own run")
     for o in m.outcomes:

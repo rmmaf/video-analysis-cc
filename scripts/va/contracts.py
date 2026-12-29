@@ -74,7 +74,8 @@ class _FrameEntryRequired(TypedDict):
 
 class FrameEntry(_FrameEntryRequired, total=False):
     origin: str            # optional, FRAME_ORIGINS: a frame that the union added (params.union). Its kind, change
-                           # and hot_frac are the ones that it has in the run that kept it
+                           # and hot_frac are the ones that it has in the run that kept it, except that the first
+                           # frame of the list, and only it, is "first" (with the whole screen as its change)
     reencoded: bool        # optional: true on a frame re-encoded by the size safety net
 
 

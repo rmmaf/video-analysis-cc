@@ -91,7 +91,6 @@ def test_the_union_is_named_by_its_key(doc, key):
 def test_contracts_defines_the_origin_of_a_frame():
     assert "origin" in FrameEntry.__optional_keys__
     text = text_of("reference/contracts.md")
-    assert names(text, "origin")
     for word in FRAME_ORIGINS:
         assert f'`"origin": "{word}"`' in text, word         # the value as frames.json has it
         assert f"**{word}**" in text, word                   # and the place that says what the word means

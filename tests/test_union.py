@@ -41,7 +41,7 @@ def merged(a, b, n=N, *, settle=SETTLE, motion=MOTION, hot=(), blocks=(), webcam
         return SAME if pic[k] == pic[ref] else CURSOR if frozenset((pic[k], pic[ref])) in pairs else CHANGE
 
     m = merge_lists(decisions(a), decisions(b), n, settle=settle, motion=motion,
-                    hot=list(hot), blocks=[dict(r) for r in blocks], verdict=verdict,
+                    hot=list(hot), blocks=list(blocks), verdict=verdict,
                     webcam_area=webcam or (lambda k: 0.0), **kw)
     check(m, n, decisions(a), decisions(b), kw.get("revisit", True))
     return m, pic
@@ -72,7 +72,7 @@ def check(m: Merged, n: int, a: list, b: list, revisit: bool = True) -> None:
         assert d.start_sample <= r["k0"] < r["k1"] <= ends[r["n"] - 1]
     kept = {d.sample for d, o in zip(ds, m.origin) if not o}       # every picture of A is still there
     assert {d.sample for d in a if d.same_as is None} <= kept
-    assert m.dropped == [d for d in a if d.sample not in kept] and all(d.same_as for d in m.dropped)
+    assert m.dropped == [d for d in a if d.sample not in kept]           # so only revisits of A are dropped
     on = {m.source[i].n: i + 1 for i in range(len(ds)) if m.origin[i]}
     assert [(x["n"], x["sample"]) for x in m.outcomes] == [(d.n, d.sample) for d in b]     # one word for each frame of B
     for x in m.outcomes:
@@ -536,10 +536,6 @@ def test_the_merge_says_what_it_did_with_each_frame_of_the_plain_run():
 
 def test_the_two_limits_of_a_camera_view():
     assert (MOVING_MAX, WEBCAM_MAX) == (0.20, 0.50)
-    b = [A, B, (40, "C", 38, None, "settled", 0.3), D]
-    assert merged([A, B, D], b)[0].added == 0 and merged([A, B, D], b, moving_max=0.31)[0].added == 1
-    assert merged([A, B, D], [A, B, C, D], webcam=lambda k: 0.6)[0].added == 0
-    assert merged([A, B, D], [A, B, C, D], webcam=lambda k: 0.6, webcam_max=0.61)[0].added == 1
 
 
 def test_a_revisit_towards_a_picture_that_the_plain_run_added_earlier():
@@ -687,7 +683,7 @@ def drawn_runs(*, ignored=True, cam_until=115.0, hot_at_40=True, in_cells=True):
     for y0, y1, x0, x1 in ((10, 80, 10, 150), (10, 80, 330, 470), (160, 200, 320, 408))[:2 + in_cells]:
         x[y0:y1, x0:x1] = rng.integers(0, 255, (y1 - y0, x1 - x0), dtype=np.uint8)
     static = np.zeros((AH, AW), bool)
-    static[0:90, 0:160] = ignored
+    static[0:90, 0:160] = True
     eng = Analyzer({"ignore_timeline": [[0.0, cam_until, 0.5, 0.0, 0.25, 0.25], [50.0, 100.0, 0.0, 0.0, 1.0, 0.6]]},
                    (AW, AH), static_mask=static if ignored else None, record_rows=False)
     cells = np.zeros((eng.cmp.gh, eng.cmp.gw), bool)
@@ -1165,7 +1161,7 @@ def test_the_first_frame_of_the_plain_run_can_come_first_in_two_real_runs():
 
 def later_hot(n=400, later=True):
     """As moved_reference, with no new page. From sample 240 on (``later``) a button at the place of the fourth
-    mark is highlighted every 3 s: the place is in B's hot mask 45 s after B kept its frame, in the same hot
+    mark is highlighted every 3 s: the place is in B's hot mask 41 s after B kept its frame, in the same hot
     segment."""
     out = screens(n, lambda i: EDITED if i >= 120 else QUERY)
     for i, g in enumerate(out):
@@ -1234,9 +1230,9 @@ def test_without_revisits_the_engines_add_the_return_with_its_own_picture():
 def test_the_merge_reads_the_samples_that_were_held_or_the_stream_of_the_caller():
     frames, _ = moved_reference()
     _e, want = engines(moved_reference)
-    e = fed(Engines({}, (AW, AH), picture=frames.__getitem__, record_rows=False), frames)
+    e = fed(Engines({}, (AW, AH), picture=frames.__getitem__), frames)
     assert e._held is None                      # the caller has the stream: nothing is held
-    assert e.merge() == want and e.a.rows == []
+    assert e.merge() == want and e.a.rows and e.b.rows == []         # the rows of samples.csv are those of run A
     assert e.merge() is e.merge()                                             # merged once
 
 

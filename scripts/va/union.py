@@ -1,5 +1,6 @@
 """Two runs of the engine over the same samples, merged into one list of frames (design-deterministic.md
-section 3.7). Pure functions on sample indices: no I/O, no clock.
+section 3.7). ``merge_lists`` is the rule, on sample indices alone; ``merge`` gives it the comparator and the
+pictures; ``Engines`` feeds the two runs and holds the pictures that the merge needs. No I/O, no clock.
 
 Run A is the engine as configured, with ``block_compare``: it keeps an edit that is made under a mask. A frame that
 a masked block makes also becomes the reference of the whole screen, and beside a webcam of the ``ignore_timeline``
@@ -188,8 +189,7 @@ def _frames(src: str, decisions: list[Decision], n_samples: int) -> list[_Frame]
 
 def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle: int, motion: int,
                 hot: list[dict], blocks: list[dict], verdict: Callable[[int, int], str],
-                webcam_area: Callable[[int], float], moving_max: float = MOVING_MAX,
-                webcam_max: float = WEBCAM_MAX, revisit: bool = True) -> Merged:
+                webcam_area: Callable[[int], float], revisit: bool = True) -> Merged:
     """The merge, on lists. ``a`` and ``b``: the decisions of the two runs; ``hot``: B's hot segments
     (``k0``, ``k1``, ``frac``); ``blocks``: A's masked blocks; ``verdict(k, ref)``: same | cursor | change of the
     screen at sample k against the picture taken at sample ``ref``, over the px that B compared at k (asked for the
@@ -243,7 +243,7 @@ def merge_lists(a: list[Decision], b: list[Decision], n_samples: int, *, settle:
 
     def shared(m: _Frame, note: dict) -> bool:    # a shared screen, not a camera view (question 2)
         note["moving"], note["webcam"] = round(moving(m), 4), round(webcam_area(m.sample), 4)
-        return m.d.kind != "heartbeat" and note["moving"] < moving_max and note["webcam"] < webcam_max
+        return m.d.kind != "heartbeat" and note["moving"] < MOVING_MAX and note["webcam"] < WEBCAM_MAX
 
     def against(m: _Frame, p: _Frame | None) -> str | None:       # None: A has no picture there
         return None if p is None else verdict(m.sample, p.img)
@@ -438,9 +438,9 @@ class Engines:
     still redo its images after one."""
 
     def __init__(self, params: dict, analysis_size: tuple[int, int] | list[int], *,
-                 record_rows: bool = True, picture: Callable[[int], np.ndarray] | None = None):
+                 picture: Callable[[int], np.ndarray] | None = None):
         p = effective_frame_params(params)
-        self.a = Analyzer(p, analysis_size, record_rows=record_rows)
+        self.a = Analyzer(p, analysis_size)
         self.b = Analyzer({**p, "block_compare": False}, analysis_size, record_rows=False) if is_active(p) else None
         self._picture = picture
         self._held: dict[int, bytes] | None = {} if self.b is not None and picture is None else None

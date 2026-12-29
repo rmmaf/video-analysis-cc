@@ -209,12 +209,11 @@ def main(argv=None) -> int:
         on = union.is_active(p)
         t1 = time.perf_counter()
         ra, t_a = run_engine(runs, (skey, mode, engine_key(p)), p, (aw, ah), gray, static)
-        if on:
+        if on:                                    # hot mode windowed: there is no static mask
             pb = {**p, "block_compare": False}
-            rb, t_b = run_engine(runs, (skey, mode, engine_key(pb)), pb, (aw, ah), gray, static)
+            rb, t_b = run_engine(runs, (skey, mode, engine_key(pb)), pb, (aw, ah), gray, None)
             # an Analyzer that is given no sample: the merge reads its masks and its comparator
-            merged = union.merge(ra, rb, gray.__getitem__,
-                                 engine=Analyzer(p, (aw, ah), static_mask=static, record_rows=False))
+            merged = union.merge(ra, rb, gray.__getitem__, engine=Analyzer(p, (aw, ah), record_rows=False))
         else:
             rb, t_b, merged = None, 0.0, union.plain(ra)
         decisions = merged.decisions
