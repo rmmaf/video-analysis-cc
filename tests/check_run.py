@@ -17,8 +17,8 @@ Checks (one line each: PASS, WARN or FAIL; only FAIL fails the run):
               scripts/va/render.py: the image line is only the absolute path, with "/", of a .jpg, plus
               " (revisit of Fxxxx)" when the header ends in "· = Fxxxx"; an in-batch revisit
               ("· = Fxxxx (same screen, above)") has no image line; no path repeats in the batch; a
-              "Masked:" line stands between the image line and the speech; there is a "Contact sheet:"
-              line, which never counts as an image
+              "Masked:" line stands after the image line (after the header in an in-batch revisit) and
+              before the speech; there is a "Contact sheet:" line, which never counts as an image
   ledger      exists; "Integrated through batch: NNN of BBB" with BBB = number of batches and NNN = last-1
               (or last) with batches, or from 000 to last with plan (the INIT writes 000; without the NEXT,
               nobody rewrites the ledger); words (budget 1,500); plan table (header with "batches")

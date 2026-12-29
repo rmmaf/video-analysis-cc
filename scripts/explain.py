@@ -27,9 +27,9 @@ is not the one before it on the list, and where its own run dated it when the li
 --top-ignored leaves out the samples at which a picture that the union added is up: what the first run
 ignored there, it ignored against another screen than the one that the list shows.
 
-A frames.json of an older version lacks the parameters that came later; the replay takes them as that
-version had them (no block comparison before dedup-1.3, no union before dedup-1.4). When the replay is
-not the list of frames.json, a warning names the first frame that differs.
+A frames.json of an older version lacks the switches that were added later. The replay turns them off,
+because that version ran without them (no block comparison before dedup-1.3, no union before
+dedup-1.4). When the replay is not the list of frames.json, a warning names the first frame that differs.
 """
 import sys
 
@@ -228,7 +228,7 @@ def _panel(item: dict, an: Analyzer, out_path: Path, title: str, notes: list[str
                           outline=(60, 200, 90), width=2)
             where = f" at x={v.bbox[0]}..{v.bbox[2]} y={v.bbox[1]}..{v.bbox[3]} px={v.px}"
         lines.append(f"  masked block x={x0}..{x1} y={y0}..{y1}: {v.cls}{where}")
-    left = ins.get("left_out")
+    left = ins["left_out"]
     if left is not None:
         g = cmp.cell
         lab, n = label8(left)

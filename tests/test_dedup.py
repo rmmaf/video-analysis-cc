@@ -12,6 +12,7 @@ from va import DEDUP_DEFAULTS, OUTPUT_DEFAULTS, SENSITIVITY_PRESETS
 from va.dedup import (CHANGE, CURSOR, HIGHLIGHT, LETTERS, OTHER, SAME, Analyzer, Block, BlockComparator, Comparator,
                       HotTracker, density_report, effective_frame_params, frame_params_for_output, label8,
                       match_events, pack_cells, static_mask_from_regions, suggest_ignore, unpack_cells)
+from va.frame_params import stored_frame_params
 
 AW, AH = 640, 360
 P = effective_frame_params({})
@@ -588,10 +589,15 @@ QUERY = ("SELECT REGION, SUM(TOTAL)", "FROM SALES AS S", "JOIN TARGET T ON T.ID 
 EDITED = QUERY[:2] + ("JOIN BUDGET B ON B.ID = S.ID", "WHERE S.MONTH BETWEEN 7 AND 9") + QUERY[4:]
 WORDS = ("LOADED", "SKIPPED", "WAITING", "RETRIED", "MERGED", "CLOSED", "OPENED", "SORTED", "COPIED", "MOVED", "CHECKED")
 LOG = tuple(f"{WORDS[n * n % 11]} {WORDS[(n // 11 + 3 * n) % 11]} {n * 37 % 997:03d}" for n in range(400))
+# a log that goes on, a line at a time. With a new version every 3 s, the last one that a test uses gets the 8th frame
+# in a row of its block, which waits from then on
+VERSIONS = tuple(LOG[v:v + 5] for v in range(10))
+GONE = VERSIONS[9][:2] + (LOG[45],) + VERSIONS[9][3:]     # the last version with another third line
 DARK, LIGHT = (30, 200, 75, 200), (250, 40, 190, 40)     # background, text, and both of them where it is selected
 INVERTED = (250, 40, 60, 250)
 FAINT = (30, 200, 50, 200)                                # a highlight of 20 gray levels: weak px, none of them strong
-RENAMED = ("SELECT REGION, AVG(PRICE)",) + QUERY[1:]      # other words in the first line
+# two texts that are QUERY with other words in the first line
+RENAMED = ("SELECT REGION, AVG(PRICE)",) + QUERY[1:]
 SPLIT = ("SELECT BRANCH, MAX(SCORE)",) + QUERY[1:]
 OFF = effective_frame_params({"block_compare": False})
 NO_MASK = effective_frame_params({"hot_mode": "off"})
@@ -601,7 +607,8 @@ TEXT_BOX = (196, 147, 326, 189)                           # where editor() puts 
 @lru_cache(maxsize=None)
 def editor(text=QUERY, sel=0, theme=DARK, page=0, panel=False, ring=False, icon=False):
     """A code editor, 640x360: a menu, ``text`` with its first ``sel`` lines selected, a list on the right that is
-    another one on each ``page``, a small panel that opens under it and a participant with a speaking ring."""
+    another one on each ``page``, and the initials of a participant. With ``panel`` a small panel is open under the
+    text; with ``ring`` or ``icon`` the participant has a speaking ring or a small icon."""
     bg, fg, sel_bg, sel_fg = theme
     g = np.full((AH, AW), bg, np.uint8)
     for i in range(20):
@@ -649,6 +656,16 @@ def outside(an):
     return [r for r in records(an) if not starts[r[0] - 1] <= r[1] < r[2] <= starts[r[0]]]
 
 
+def watched(frames, *samples):
+    """run(frames), with what explain.py asks about ``samples`` in ``Analyzer.inspect``."""
+    an = Analyzer(P, (AW, AH))
+    an.watch = set(samples)
+    for f in frames:
+        an.push(f)
+    an.finish()
+    return an
+
+
 def trembling(frames, x, y, during=None):
     """A white pointer on the frames of ``during`` (all of them, if None), some px to the right and back all the
     time: at 2 fps it is never where it was two samples before."""
@@ -681,9 +698,8 @@ def flashing(n, on, text=lambda i: QUERY, lines=4):
                          ids=["0.5 s", "1 s", "1.5 s"])
 def test_a_highlight_is_noted_when_it_stays_for_the_settle_time(on, record):
     """A selection that is gone within the settle time is as short as the states that the settle rule lets go:
-    with no mask at all it makes no frame either. Such a highlight is not noted (on 29 recordings 14 of the 18
-    entries that this took out were no selection of text: ``tests/data/calibration.md``, section 10). One that
-    stays for three samples is, as letters are."""
+    with no mask at all it makes no frame either, and it is not noted (measured: ``tests/data/calibration.md``,
+    section 10). One that stays for three samples is noted."""
     frames = flashing(240, on)
     an = run(frames)
     assert kinds(an) == kinds(run(frames, OFF)) == [FIRST]
@@ -797,12 +813,25 @@ def test_a_screen_with_another_text_under_the_mask_is_not_a_revisit():
     assert kinds(run(same)) == kinds(run(same, OFF)) == [FIRST, (102, "settled", None), (162, "settled", 1)]
 
 
+def edit_after_faint(i):
+    """Sample i: SPLIT with its first line in a faint highlight, then QUERY selected again and again, edited at 132,
+    and another page from 137 on."""
+    return (editor(SPLIT, 1, FAINT) if i < 12 else
+            editor(RENAMED if i >= 132 else QUERY, 4 * blink(i), page=int(i >= 137)))
+
+
+def back_after_faint(i, words):
+    """Sample i: SPLIT with its first line in a faint highlight, then selected again and again, with a panel from 100
+    on, and from 168 on the screen without the panel, with the text ``words``."""
+    return (editor(SPLIT, 1, FAINT) if i < 12 else
+            editor(words if i >= 168 else SPLIT, 4 * blink(i), panel=100 <= i < 168))
+
+
 def test_a_screen_with_other_words_under_a_faint_highlight_is_not_a_revisit():
     """As above, with a first screen that has the first line of the text in a faint highlight. With other words in
     that line, the two screens differ by a soft change, which the comparison of two frames takes for nothing."""
     def frames(text):
-        return [editor(SPLIT, 1, FAINT) if i < 12 else editor(text if i >= 168 else SPLIT, 4 * blink(i),
-                                                              panel=100 <= i < 168) for i in range(260)]
+        return [back_after_faint(i, text) for i in range(260)]
     assert kinds(run(frames(RENAMED))) == [FIRST, (102, "settled", None), (170, "settled", None)]
     assert kinds(run(frames(RENAMED), OFF)) == [FIRST, (102, "settled", None), (170, "settled", 1)]
     assert kinds(run(frames(SPLIT))) == [FIRST, (102, "settled", None), (170, "settled", 1)]     # the same words
@@ -813,11 +842,7 @@ def test_an_edit_is_not_in_a_kept_screen_that_has_other_words_under_a_faint_high
     after it. The edit comes while the text is not selected, and another page before it is selected again: for
     the comparison of two frames the edited text and the first screen are one (a soft change), and the edit
     would be in no image."""
-    def frame(i):
-        if i < 12:
-            return editor(SPLIT, 1, FAINT)
-        return editor(RENAMED if i >= 132 else QUERY, 4 * blink(i), page=int(i >= 137))
-    frames = [frame(i) for i in range(260)]
+    frames = [edit_after_faint(i) for i in range(260)]
     assert Comparator(P, AW, AH).classify(frames[132], frames[2]).cls == SAME
     an = run(frames)
     assert kinds(an) == [FIRST, (20, "settled", None), (134, "settled", None), (139, "settled", None)]
@@ -834,18 +859,13 @@ def test_a_pointer_over_the_text_does_not_hide_other_words_under_a_faint_highlig
         at = first if i < 12 else later
         return pointer(g, *at, 255) if at else g
 
-    def edit(i):
-        g = editor(SPLIT, 1, FAINT) if i < 12 else editor(RENAMED if i >= 132 else QUERY, 4 * blink(i), page=int(i >= 137))
-        return with_pointer(g, i)
-
-    def back(i, words):
-        g = editor(SPLIT, 1, FAINT) if i < 12 else editor(words if i >= 168 else SPLIT, 4 * blink(i), panel=100 <= i < 168)
-        return with_pointer(g, i)
-    frames = [edit(i) for i in range(260)]
+    def back(words):
+        return [with_pointer(back_after_faint(i, words), i) for i in range(260)]
+    frames = [with_pointer(edit_after_faint(i), i) for i in range(260)]
     assert Comparator(P, AW, AH).classify(frames[132], frames[2]).cls == CURSOR
     assert kinds(run(frames)) == [FIRST, (20, "settled", None), (134, "settled", None), (139, "settled", None)]
-    assert kinds(run([back(i, RENAMED) for i in range(260)]))[-1] == (170, "settled", None)   # no revisit of the first
-    assert kinds(run([back(i, SPLIT) for i in range(260)]))[-1] == (170, "settled", 1)        # the same words: one
+    assert kinds(run(back(RENAMED)))[-1] == (170, "settled", None)       # no revisit of the first
+    assert kinds(run(back(SPLIT)))[-1] == (170, "settled", 1)            # the same words: one
 
 
 def test_what_passes_for_a_cursor_is_no_other_text_in_a_kept_screen():
@@ -860,9 +880,10 @@ def test_what_passes_for_a_cursor_is_no_other_text_in_a_kept_screen():
     pairs = [(edited, plain)]
     pairs += [(pointer(plain, *p, 255), pointer(plain, *q, 255))
               for p, q in (((239, 151), (252, 160)), ((271, 168), (257, 160)), ((252, 158), (265, 167)))]
-    # each half of the rule by itself: under a faint highlight the px of the cursor are none of the letters (the
-    # two characters), and with no soft change in the block a cursor is not looked into (them and a pointer), nor
-    # with a soft change that is no larger than a cursor (a faint dot of 6x6 px, a faint patch of 20x10 px)
+    # the two halves of the rule, one at a time. The px that pass for a cursor are never letters: the two characters,
+    # with a faint highlight on another line. And letters are looked for next to a cursor only when the block also has
+    # a soft change larger than one: not for the two characters and a pointer alone, nor with a faint dot of 6x6 px or
+    # a faint patch of 20x10 px besides
     dot, patch = pointer(plain, 278, 150, 255), pointer(plain, 278, 150, 255)
     dot[182:188, 329:335] += 20
     patch[178:188, 300:320] += 20
@@ -890,7 +911,8 @@ def with_photo(g):
 
 def test_an_edit_is_not_a_revisit_of_a_screen_with_a_photo_in_its_place():
     """The first screen has a photo where the text comes 10 s later. Outside the mask it is the screen of the edit,
-    and it has no other letters to tell the two apart: the edit came out as "= F0001", in no image."""
+    and it has no other letters to tell the two apart: the edit must not be taken for that screen ("= F0001"),
+    or it would be in no image."""
     start = [with_photo(editor())] * 20 + [editor()] * 100
     frames = start + selecting(200, lambda i: EDITED if i >= 80 else QUERY)
     assert kinds(run(frames)) == [FIRST, (22, "settled", None), (202, "settled", None)]
@@ -905,7 +927,9 @@ def test_an_edit_is_not_a_revisit_of_a_screen_with_a_photo_in_its_place():
 
 
 def test_a_text_that_takes_the_place_of_a_photo_under_the_mask_gets_its_own_frame():
-    frames = [with_photo(editor())] * 100 + selecting(200)     # selected from 3 s on: the mask is there before it
+    # the text appears at 50 s and is selected from 53 s on: the hot window looks 30 s ahead, so the mask is there
+    # before the text
+    frames = [with_photo(editor())] * 100 + selecting(200)
     an = run(frames)
     assert kinds(an) == [FIRST, (102, "settled", None)] and an.decisions[1].start_sample == 100
     assert kinds(run(frames, OFF)) == [FIRST]
@@ -913,7 +937,7 @@ def test_a_text_that_takes_the_place_of_a_photo_under_the_mask_gets_its_own_fram
 
 def test_a_frame_of_what_no_kept_screen_shows_is_not_a_revisit():
     """The text goes away under the mask. The first screen, with a photo in that place, does not show the empty
-    place, and there are no letters to tell the two apart: the frame of the block came out as "= F0001"."""
+    place, and there are no letters to tell the two apart: the frame of the block must not be "= F0001"."""
     start = [with_photo(editor())] * 20 + [editor()] * 100
     frames = start + selecting(200, lambda i: () if i >= 80 else QUERY)
     assert kinds(run(frames)) == [FIRST, (22, "settled", None), (202, "settled", None)]
@@ -936,13 +960,14 @@ def test_an_edit_next_to_a_change_around_it_makes_one_frame():
     # the panel opens 0.5 s after the edit: the frame of the panel shows the edit too
     frames = selecting(260, lambda i: EDITED if i >= 120 else QUERY, panel=lambda i: i >= 121)
     assert kinds(run(frames)) == [FIRST, (123, "settled", None)]
-    # a list that scrolls next to it from 50 to 60 s: the frames are those of the scroll, and the one at its end
-    # shows the edit. While the screen around a block changes, the block gives no frame and has nothing to say
-    for end in (20, 60):
+    # a list scrolls next to it from 50 s on, for 10 s or for 30 s: the frames are those of the scroll, and the one at
+    # its end, or a motion frame before that, shows the edit. While the screen around a block changes, the block
+    # gives no frame and nothing is noted
+    for end, second in ((20, (121, "settled", None)), (60, (122, "motion", None))):
         frames = selecting(260, lambda i: EDITED if i >= 110 else QUERY, page=lambda i: min(end, max(0, i - 99)))
         an = run(frames)
         assert kinds(an) == kinds(run(frames, OFF)) and {r[3] for r in records(an)} == {HIGHLIGHT}
-        assert kinds(an)[1:3] == [(106, "motion", None), (121, "settled", None) if end == 20 else (122, "motion", None)]
+        assert kinds(an)[1:3] == [(106, "motion", None), second]
 
 
 def test_the_frame_of_a_block_does_not_put_off_the_frame_of_a_change_around_it():
@@ -1057,12 +1082,12 @@ def test_letters_that_the_next_image_shows_are_not_noted_as_text_in_no_image():
 
 
 def test_letters_that_came_and_went_before_they_came_to_stay_are_not_noted_either():
-    # the log has had its 8 frames in a row and its block waits. A version is there for 1.5 s, the text goes back
-    # to the one of the last frame, and that version comes back to stay: the next image shows it
-    versions, other, blip = [LOG[v:v + 5] for v in range(9)], LOG[40:45], LOG[60:65]
+    # a version is there for 1.5 s, the text goes back to the one of the last frame, and that version comes back to
+    # stay: the next image shows it
+    other, blip = LOG[40:45], LOG[60:65]
 
     def text(i, back):
-        return versions[i // 6] if i < 54 else other if i < 57 or i >= back else versions[8]
+        return VERSIONS[i // 6] if i < 54 else other if i < 57 or i >= back else VERSIONS[8]
 
     an = run([editor(text(i, 80)) for i in range(200)])
     assert [(d.start_sample, d.sample) for d in an.decisions][-2:] == [(48, 50), (80, 82)]
@@ -1078,16 +1103,16 @@ def test_letters_that_came_and_went_before_they_came_to_stay_are_not_noted_eithe
 
 
 def test_a_text_that_only_a_revisit_has_again_stays_noted():
-    # the log has had its 8 frames in a row and its block waits. A version is there for 1.5 s and goes: noted. From
-    # sample 110 the text is another one at every sample: the block has cells of high duty and is not compared any
-    # more. The list goes back to the page of the first frame at a sample that has that version again, in a place
-    # that nothing compares now: the frame is the first screen again, and the image of that screen has another text
-    versions, other, blip = [LOG[v:v + 5] for v in range(10)], LOG[40:45], LOG[60:65]
+    # a version is there for 1.5 s and goes: noted. From sample 110 the text is another one at every sample: the
+    # block has cells of high duty and is not compared any more. The list goes back to the page of the first frame at
+    # a sample that has that version again, in a place that nothing compares now: the frame is the first screen again,
+    # and the image of that screen has another text
+    other, blip = LOG[40:45], LOG[60:65]
 
     def text(i):
         if i < 60:
-            return versions[i // 6]
-        return other if i < 63 or (i >= 110 and i % 2 == 0) else versions[9] if i < 110 else blip
+            return VERSIONS[i // 6]
+        return other if i < 63 or (i >= 110 and i % 2 == 0) else VERSIONS[9] if i < 110 else blip
 
     an = run([editor(text(i), page=int(i < 6 or i >= 150)) for i in range(270)])
     assert kinds(an)[-2:] == [(56, "settled", None), (152, "settled", 1)]
@@ -1095,13 +1120,15 @@ def test_a_text_that_only_a_revisit_has_again_stays_noted():
 
 
 def test_the_texts_of_a_block_are_looked_for_where_the_block_was():
-    # a bar above the text goes on and off for good, and one between the two until sample 34: one component of the
-    # mask with the text, then two, of which the one of the bar above is the first and keeps the notes. The version
-    # that was there for 1.5 s is in no image. The next image has the bar above as it was then, and another text
-    versions, other = [LOG[v:v + 5] for v in range(10)], LOG[40:45]
+    # a bar above the text blinks all the time, and a second one, between that bar and the text, until sample 34. The
+    # two bars and the text are one component of the mask, which splits only after the version that is there for 1.5 s
+    # is gone: the part with the first bar, not the one with the text, keeps the notes. That version is in no image:
+    # the next one has the first bar as it was then, and another text
+    other = LOG[40:45]
 
     def frame(i):
-        g = editor(versions[i // 6] if i < 60 else other if i < 63 else versions[9], page=int(i < 6) + 2 * (i >= 200)).copy()
+        g = editor(VERSIONS[i // 6] if i < 60 else other if i < 63 else VERSIONS[9],
+                   page=int(i < 6) + 2 * (i >= 200)).copy()
         if (i + 4) // 6 % 2:
             g[100:104, 196:326] = 150
         if (min(i, 34) + 2) // 6 % 2:
@@ -1121,10 +1148,10 @@ def test_a_bar_in_the_block_does_not_hide_that_the_next_image_shows_the_text(spl
     # version that was there for 1.5 s comes back with the next page, so the next image shows it and nothing is left
     # to note, although that image has the bar in its other state (the two images differ in the block as it was,
     # but by no letters, and where the letters of that version were they are the same)
-    versions, other = [LOG[v:v + 5] for v in range(10)], LOG[40:45]
+    other = LOG[40:45]
 
     def frame(i):
-        g = editor(versions[i // 6] if i < 60 else other if i < 63 or i >= 196 else versions[9],
+        g = editor(VERSIONS[i // 6] if i < 60 else other if i < 63 or i >= 196 else VERSIONS[9],
                    page=int(i < 6) + 2 * (i >= 196)).copy()
         if (i + 4) // 6 % 2:
             g[228:232, 196:326] = 150
@@ -1143,25 +1170,21 @@ def test_other_letters_in_the_block_mean_that_the_next_image_does_not_show_the_t
     # a version that differs from the last kept frame in its third line only is there for 1.5 s. The next image, of
     # another page, has that very line in the same place between four other lines: the text as it was is in no
     # image, and stays noted (the place of its letters alone would look the same)
-    versions = [LOG[v:v + 5] for v in range(10)]
-    gone = versions[9][:2] + (LOG[45],) + versions[9][3:]
     later = LOG[70:72] + (LOG[45],) + LOG[73:75]
-    an = run([editor(versions[i // 6] if i < 60 else gone if i < 63 else versions[9] if i < 196 else later,
+    an = run([editor(VERSIONS[i // 6] if i < 60 else GONE if i < 63 else VERSIONS[9] if i < 196 else later,
                      page=int(i < 6) + 2 * (i >= 196)) for i in range(276)])
     assert kinds(an)[-2:] == [(56, "settled", None), (198, "settled", None)]
     assert records(an) == [(10, 60, 63, LETTERS)] and outside(an) == []
 
 
-@pytest.mark.parametrize("words, noted", [((LOG[70],), [(10, 60, 63, LETTERS)]), ((), [])],
+@pytest.mark.parametrize("line, noted", [(LOG[70], [(10, 60, 63, LETTERS)]), (GONE[0], [])],
                          ids=["other words", "the same words"])
-def test_other_words_under_a_faint_highlight_mean_that_the_next_image_does_not_show_the_text(words, noted):
+def test_other_words_under_a_faint_highlight_mean_that_the_next_image_does_not_show_the_text(line, noted):
     # a version is there for 1.5 s. The next image, of another page, has it with its first line in a faint
     # highlight: it shows that text, unless the line has other words (for two frames a soft change, like the
     # highlight alone)
-    versions = [LOG[v:v + 5] for v in range(10)]
-    gone = versions[9][:2] + (LOG[45],) + versions[9][3:]
-    later = editor((words + gone)[:1] + gone[1:], 1, FAINT, page=2)
-    an = run([editor(versions[i // 6] if i < 60 else gone if i < 63 else versions[9], page=int(i < 6)) if i < 196
+    later = editor((line,) + GONE[1:], 1, FAINT, page=2)
+    an = run([editor(VERSIONS[i // 6] if i < 60 else GONE if i < 63 else VERSIONS[9], page=int(i < 6)) if i < 196
               else later for i in range(276)])
     assert kinds(an)[-2:] == [(56, "settled", None), (198, "settled", None)]
     assert records(an) == noted and outside(an) == []
@@ -1171,19 +1194,13 @@ def test_a_text_is_looked_for_in_the_px_of_then(monkeypatch):
     # a version that differs from the last kept frame in one line is there for 1.5 s and never comes back: noted.
     # Then the text is selected again and again, and from sample 100 a pointer trembles on that line: its cells are
     # left out of what the block compares from then on. The version is still looked for with the px that the block
-    # had when it showed it (without that line the next image, of another page, seemed to show it)
-    versions = [LOG[v:v + 5] for v in range(10)]
-    gone = versions[9][:2] + (LOG[45],) + versions[9][3:]
+    # had when it showed it (without that line the next image, of another page, would seem to show it)
     then, shows = [], Analyzer._shows
     monkeypatch.setattr(Analyzer, "_shows", lambda self, img, text, b: then.append((self, b)) or shows(self, img, text, b))
-
-    def frame(i, pointer_from):
-        g = editor(versions[i // 6] if i < 60 else gone if i < 63 else versions[9], 5 * (i // 6 % 2) if i >= 66 else 0,
-                   page=int(i < 6) + 2 * (i >= 230))
-        return pointer(g, 215 + (0, 3, 5, 2)[i % 4], 163, 255) if i >= pointer_from else g
-
-    for pointer_from in (10 ** 9, 100):
-        an = run([frame(i, pointer_from) for i in range(310)])
+    frames = [editor(VERSIONS[i // 6] if i < 60 else GONE if i < 63 else VERSIONS[9], 5 * blink(i) if i >= 66 else 0,
+                     page=int(i < 6) + 2 * (i >= 230)) for i in range(310)]
+    for scene in (frames, trembling(frames, 215, 163, during=range(100, 310))):
+        an = run(scene)
         assert records(an) == [(10, 60, 228, LETTERS), (11, 234, 310, HIGHLIGHT)] and outside(an) == []
     # what is remembered is a copy of the block with its px and its verdict, and nothing else of what the block
     # knows (the block itself would keep every frame of its texts alive after it is gone)
@@ -1192,23 +1209,25 @@ def test_a_text_is_looked_for_in_the_px_of_then(monkeypatch):
 
 
 def test_the_backoff_of_a_place_outlives_a_new_page():
-    # another screen every 20 s, with the panel always in the same place
+    # another screen every 20 s, with the log that never stops always in the same place
     an = run([editor(LOG[i // 6:i // 6 + 5], page=i // 40, theme=(DARK, LIGHT)[i // 40 % 2]) for i in range(480)])
     assert len(an.hot.cuts) == 11
     by_block = [r[0] / 2 for r in an.rows if "commit_block" in r[18]]
     assert 8 <= len(by_block) <= 12 and by_block[-1] < 100     # not 6 or 7 more on each page
 
 
-def test_a_block_with_a_webcam_is_not_compared():
-    rng = np.random.default_rng(5)
-    frames = []
-    for i in range(240):
-        g = editor(EDITED if i >= 120 else QUERY, 4 * blink(i)).copy()
-        g[150:190, 250:330] = rng.integers(0, 255, (40, 80), dtype=np.uint8)
-        frames.append(g)
-    an = run(frames)
-    assert kinds(an) == kinds(run(frames, OFF)) and an.masked_blocks == [] and an.blocks == []
-    assert max(an.hot_fracs) > 0
+def test_the_backoff_of_a_place_outlives_the_time_without_a_mask_between_two_pages():
+    """A log that never stops, and five pages. The second and the fourth last 4 s, too short for a mask: the block
+    is gone there, and comes back in the same place on the next page with the count that it had last."""
+    cuts = [60, 68, 100, 108]
+    page = [sum(i >= c for c in cuts) for i in range(180)]
+    an = run([editor(LOG[i // 5:i // 5 + 5], page=n, theme=(DARK, LIGHT)[n % 2]) for i, n in enumerate(page)])
+    assert an.hot.cuts == cuts and [bool(h) for h in an.hot_fracs] == [n % 2 == 0 for n in page]
+    by_block = [r[0] for r in an.rows if "commit_block" in r[18]]
+    assert by_block[:8] == list(range(7, 43, 5))               # block_burst frames, one for each text
+    # then one when 4 s, 8 s and 16 s have gone by since the last kept frame: the count goes on from the first page
+    # to the third, and from there to the fifth
+    assert by_block[8:] == [52, 87, 142]
 
 
 def with_webcam(frames, box, calm=False, caret=False):
@@ -1230,6 +1249,33 @@ def with_webcam(frames, box, calm=False, caret=False):
     return out
 
 
+def with_timeline(box, **kw):
+    """The params with ``box`` (x0, y0, x1, y1), in px, as a region of ignore_timeline for 200 s."""
+    x0, y0, x1, y1 = box
+    region = [x0 / AW, y0 / AH, (x1 - x0) / AW, (y1 - y0) / AH]
+    return effective_frame_params({"ignore_timeline": [[0.0, 200.0, *region]], **kw})
+
+
+def test_a_block_with_a_webcam_is_not_compared():
+    frames = with_webcam(selecting(240, lambda i: EDITED if i >= 120 else QUERY), (250, 150, 330, 190))
+    an = run(frames)
+    assert kinds(an) == kinds(run(frames, OFF)) and an.masked_blocks == [] and an.blocks == []
+    assert max(an.hot_fracs) > 0
+
+
+def test_a_block_that_a_webcam_interrupts_has_one_entry_in_the_frame():
+    """A webcam opens on the text from 75 to 100 s. The hot window looks 30 s to both sides, so the block is not
+    compared for longer than that. Two lines are selected again and again before it, and four after it."""
+    rng = np.random.default_rng(1)
+    frames = [editor(sel=(2 if i < 200 else 4) * blink(i)).copy() for i in range(420)]
+    for g in frames[150:200]:
+        g[148:162, 210:300] = rng.integers(0, 255, (14, 90), dtype=np.uint8)
+    an = watched(frames, 50, 170, 300)
+    assert [len(an.inspect[k]["blocks"]) for k in (50, 170, 300)] == [1, 0, 1]
+    assert kinds(an) == [FIRST] and records(an) == [(1, 6, 420, HIGHLIGHT)]
+    assert an.masked_blocks[0]["box"] == (196, 147, 326, 179)  # around the four lines: the entry of the two grew
+
+
 @pytest.mark.parametrize("box, kw", [((336, 150, 416, 190), {}), ((336, 150, 416, 190), {"calm": True}),
                                      ((10, 300, 110, 350), {"caret": True})],
                          ids=["next to the text", "calm, next to the text", "far away, with a caret in the text"])
@@ -1241,15 +1287,14 @@ def test_a_webcam_of_the_timeline_comes_first(box, kw):
     compared, the edit gets its frame, and nothing is noted on the webcam."""
     frames = with_webcam(selecting(260, lambda i: EDITED if i >= 120 else QUERY), box, **kw)
     x0, y0, x1, y1 = box
-    span = [[0.0, 200.0, x0 / AW, y0 / AH, (x1 - x0) / AW, (y1 - y0) / AH]]
     alone = run(frames)
     assert kinds(alone) == [FIRST] and alone.masked_blocks == []           # not compared: the edit waits
-    an = run(frames, effective_frame_params({"ignore_timeline": span}))
+    an = run(frames, with_timeline(box))
     assert kinds(an) == [FIRST, (122, "settled", None)]
     assert records(an) == [(1, 6, 120, HIGHLIGHT), (2, 126, 252, HIGHLIGHT)] and outside(an) == []
     assert all(inside(r["box"], TEXT_BOX) for r in an.masked_blocks)
     assert all(b.box[2] <= x0 or b.box[0] >= x1 or b.box[3] <= y0 or b.box[1] >= y1 for b in an._all_blocks)
-    off = run(frames, effective_frame_params({"ignore_timeline": span, "block_compare": False}))
+    off = run(frames, with_timeline(box, block_compare=False))
     assert kinds(off) == [FIRST] and off.hot_fracs == alone.hot_fracs      # the same hot mask, with or without it
 
 
@@ -1257,15 +1302,13 @@ def test_the_webcam_is_read_first_only_with_the_masked_blocks():
     """What the hot tracker is given for a pair in which a webcam of ignore_timeline is another picture and a caret
     goes off in the text. With block_compare the rest of the screen is read without the webcam: the pair is not on
     the fast path of the comparator, and the caret, which is cursor-like, is no activity. With block_compare false
-    the pair is read whole, as before dedup-1.3: on the fast path every px that changed counts, the caret too."""
+    the pair is read whole: on the fast path every px that changed counts, the caret too."""
     box = (10, 300, 110, 350)
     prev, cur = with_webcam([editor(QUERY, 0)] * 2, box, caret=True)
-    x0, y0, x1, y1 = box
-    span = [[0.0, 200.0, x0 / AW, y0 / AH, (x1 - x0) / AW, (y1 - y0) / AH]]
     caret = np.zeros((AH // 8, AW // 8), bool)
     caret[148 // 8:-(-156 // 8), 302 // 8:-(-304 // 8)] = True
     for on in (True, False):
-        an = Analyzer(effective_frame_params({"ignore_timeline": span, "block_compare": on}), (AW, AH))
+        an = Analyzer(with_timeline(box, block_compare=on), (AW, AH))
         whole = an.cmp.pair_cells(cur, prev, an.static_active, an.n_static_active)
         assert whole[0][caret].all() and not whole[4].any()                    # the fast path: nothing is a cursor
         cells, e, local, small, cursor = an._pair(1, cur, prev)
@@ -1306,12 +1349,9 @@ def labelled(n, dy, moving, edit=140):
 def test_a_text_right_next_to_a_webcam_of_the_timeline_is_a_block(dy, moving):
     """A label right under a webcam, in the cells next to its region. The hot mask spreads from the webcam over
     those cells, but the blocks are those of the mask that the rest of the screen has by itself: the label is a
-    block, as it is without the webcam, and its edit gets its frame. What only the webcam keeps hot is none.
-    (Taking the cells around the webcam out of the blocks with it lost that edit: the label was hot and in no
-    block, and it was so next to a picture that does not move too.)"""
+    block, as it is without the webcam, and its edit gets its frame. What only the webcam keeps hot is no block."""
     frames, bare, (x0, y0, x1, y1) = labelled(280, dy, moving)
-    span = [[0.0, 200.0, x0 / AW, y0 / AH, (x1 - x0) / AW, (y1 - y0) / AH]]
-    an, alone = run(frames, effective_frame_params({"ignore_timeline": span})), run(bare)
+    an, alone = run(frames, with_timeline((x0, y0, x1, y1))), run(bare)
     assert kinds(an) == kinds(alone) == [FIRST, (142, "settled", None)]
     assert records(an) == records(alone) == [(1, 6, 132, HIGHLIGHT), (2, 144, 280, HIGHLIGHT)] and outside(an) == []
     assert [b.box for b in an._all_blocks] == [b.box for b in alone._all_blocks]
@@ -1328,8 +1368,7 @@ def test_the_edge_of_a_webcam_that_its_region_leaves_out(short, compared):
     pic = (336, 144, 456, 232)
     frames = with_webcam(selecting(260, lambda i: EDITED if i >= 120 else QUERY), pic)
     x0, y0, x1, y1 = pic[0] + short, pic[1] + short, pic[2] - short, pic[3] - short
-    an = run(frames, effective_frame_params({"ignore_timeline": [[0.0, 200.0, x0 / AW, y0 / AH, (x1 - x0) / AW,
-                                                                  (y1 - y0) / AH]]}))
+    an = run(frames, with_timeline((x0, y0, x1, y1)))
     if not compared:
         assert kinds(an) == [FIRST] and an.masked_blocks == []
         return
@@ -1370,23 +1409,26 @@ def test_a_clock_alone_is_no_block():
     assert kinds(an) == [FIRST] and max(an.hot_fracs) > 0 and an.blocks == [] and an.masked_blocks == []
 
 
+def test_a_clock_far_from_the_text_takes_nothing_out_of_its_block():
+    an = watched(ticking(selecting(200), 300, 320), 100)
+    assert kinds(an) == [FIRST] and an.hot.ticker.any() and len(an._all_blocks) == 2
+    [b] = an.blocks                                            # the clock alone is no block
+    assert b.out is None and inside(b.box, TEXT_BOX, slack=16)
+    assert an.inspect[100]["left_out"] is None
+
+
 def test_a_pointer_that_trembles_away_from_any_text_gives_nothing():
     """The fill of its mask reaches a cell more than the cells left out: that corner is compared, and never shows
     anything but the pointer."""
     an = run(trembling([editor()] * 240, 300, 230))
-    assert kinds(an) == [FIRST] and an.masked_blocks == [] and an.hot.ticker.any() and not an.hot.busy.any()
+    assert kinds(an) == [FIRST] and an.masked_blocks == [] and an.hot.ticker.any() and not an.hot.high_duty.any()
     assert [int(b.active.sum()) for b in an.blocks] == [64]
 
 
 def test_a_watched_sample_tells_which_cells_its_blocks_leave_out():
     """explain.py draws them: an edit is not seen there."""
     for frames, cells in ((ticking(selecting(200), 312, 152), 9), (selecting(200), 0)):
-        an = Analyzer(P, (AW, AH))
-        an.watch = {100}
-        for f in frames:
-            an.push(f)
-        an.finish()
-        ins = an.inspect[100]
+        ins = watched(frames, 100).inspect[100]
         assert [box for box, _verdict in ins["blocks"]] == [(184, 136, 336, 192)]
         if cells:
             assert ins["left_out"].sum() == cells and ins["left_out"][18:21, 39:42].all()
@@ -1400,7 +1442,7 @@ def test_a_pointer_over_the_block_does_not_change_what_is_seen():
     an = run([moving(i, g) for i, g in enumerate(selecting(240))])
     assert kinds(an) == [FIRST] and {r[3] for r in records(an)} == {HIGHLIGHT}
     an = run([moving(i, g) for i, g in enumerate(selecting(240, lambda i: EDITED if i >= 120 else QUERY))])
-    assert kinds(an)[:2] == [FIRST, (122, "settled", None)] and len(an.decisions) == 2
+    assert kinds(an) == [FIRST, (122, "settled", None)]
 
 
 def test_a_pointer_that_trembles_next_to_the_text_does_not_hide_its_edit():
@@ -1411,7 +1453,7 @@ def test_a_pointer_that_trembles_next_to_the_text_does_not_hide_its_edit():
     assert an.decisions[1].start_sample == 120 and {r[3] for r in records(an)} == {HIGHLIGHT}
     assert all(inside(r["box"], TEXT_BOX, slack=1) for r in an.masked_blocks)          # the pointer is in none
     assert kinds(run(frames, OFF)) == [FIRST, (202, "settled", None)]
-    assert an.hot.ticker.any() and not an.hot.busy.any()
+    assert an.hot.ticker.any() and not an.hot.high_duty.any()
 
 
 @pytest.mark.parametrize("margin", [0, 1, 2])
@@ -1441,7 +1483,8 @@ def test_a_block_is_judged_again_when_a_ticker_comes_or_goes():
         an.finish()
         return an, ks
 
-    # the pointer comes 0.5 s after the edit, which is not under it: the edit goes on waiting, and is saved in time
+    # the pointer comes at 137, but the hot window looks 30 s ahead: its cells are left out from 121 on, 0.5 s after
+    # the edit, which is not under it. The edit goes on waiting, and is saved in time
     frames = trembling(selecting(260, lambda i: EDITED if i >= 120 else QUERY), 300, 168, during=range(137, 260))
     an, ks = run_and_watch(frames)
     assert ks[0] == 121 and kinds(an) == [FIRST, (122, "settled", None)] and an.decisions[1].start_sample == 120
@@ -1488,10 +1531,9 @@ def test_masked_blocks_stay_inside_their_frames():
     frames = selecting(300, lambda i: EDITED if i >= 120 else QUERY, page=lambda i: int(i >= 200))
     an = run(frames)
     out = an.masked_blocks_s(10_000, 160_000)
-    starts = [d.start_sample for d in an.decisions] + [300]
     assert [b["n"] for b in out] == [1, 2, 3] and {b["observed"] for b in out} == {"highlight"}
+    assert outside(an) == []
     for b, r in zip(out, an.masked_blocks):
-        assert starts[b["n"] - 1] <= r["k0"] < r["k1"] <= starts[b["n"]]
         assert b["start"] == 10 + r["k0"] / 2 and b["end"] == 10 + r["k1"] / 2
         x, y, w, h = b["bbox"]
         assert inside((x * AW, y * AH, (x + w) * AW, (y + h) * AH), TEXT_BOX, slack=1)
@@ -1503,7 +1545,7 @@ def test_masked_blocks_stay_inside_their_frames():
     (153, 157, [(153, 159, "settled")], 153),                  # 1.5 s of it: the frame ends inside the selection
     (160, 164, [(160, 166, "settled")], 156),                  # selected again at 162, when the next frame has begun
     (160, 165, [(160, 166, "motion")], 156),
-    (160, 172, [(160, 166, "motion"), (167, 174, "settled")], 156),    # nor is 168-171 of the frame of 160 to 167
+    (160, 172, [(160, 166, "motion"), (167, 174, "settled")], 156),    # unselected at 168: the frame of 160 is over
 ])
 def test_a_record_stops_where_the_next_frame_starts_even_if_the_mask_goes_away_later(scroll, file, kept, last):
     """The list scrolls from ``scroll`` on, a change around the text that is pending, and at ``file`` another file
@@ -1528,7 +1570,7 @@ def test_other_letters_count_for_the_time_they_were_there_before_the_next_frame_
 def test_a_block_taken_between_the_edit_of_another_one_and_its_frame_stays_in_the_frame_before():
     """Two texts are selected in turns and nothing changes around them. The lower one is edited at 161, which makes
     a frame at 163 that starts at 161. The upper one is taken at 162, between the two: a webcam opens on it at 203,
-    and the hot window, which looks 30 s ahead, has its cells busy from 162 on."""
+    and the hot window, which looks 30 s ahead, has its cells at a high duty from 162 on."""
     rng = np.random.default_rng(5)
     frames = []
     for i in range(300):
@@ -1564,7 +1606,7 @@ def test_nothing_is_noted_while_a_change_around_the_block_is_pending():
 def test_a_name_that_alternates_between_two_known_ones_gives_no_record():
     """The tile of who speaks, in a meeting: initials and a name, another participant's every 3 s. The first swap
     gives a frame; from then on both are in a kept frame, and what a kept frame shows is not a text that changed."""
-    def tile(i):
+    def speaking(i):
         g = editor().copy()
         if blink(i):
             g[60:100, 560:624] = DARK[0]
@@ -1572,7 +1614,7 @@ def test_a_name_that_alternates_between_two_known_ones_gives_no_record():
         pixel_text(g, 556, 100, "GUEST FOUR" if blink(i) else "GUEST ONE", DARK[1])
         return g
 
-    an = run([tile(i) for i in range(200)])
+    an = run([speaking(i) for i in range(200)])
     assert kinds(an) == [FIRST, (8, "settled", None)] and an.masked_blocks == []
 
 
@@ -1622,13 +1664,10 @@ def test_without_the_comparison_there_are_no_blocks():
 
 # --- masked blocks: the comparison ------------------------------------------------------------------
 
-def _block(box=(192, 144, 336, 192)):
-    x0, y0, x1, y1 = box
-    return Block(cells=np.zeros((45, 80), bool), box=box, active=np.ones((y1 - y0, x1 - x0), bool))
-
-
 def compare(cur, ref, box=(192, 144, 336, 192), **kw):
-    return BlockComparator(P, Comparator(P, AW, AH)).classify(cur, ref, _block(box), **kw)
+    x0, y0, x1, y1 = box
+    b = Block(cells=np.zeros((45, 80), bool), box=box, active=np.ones((y1 - y0, x1 - x0), bool))
+    return BlockComparator(P, Comparator(P, AW, AH)).classify(cur, ref, b, **kw)
 
 
 @pytest.mark.parametrize("theme", [DARK, LIGHT, INVERTED], ids=["dark", "light", "inverted letters"])
@@ -1664,9 +1703,11 @@ def test_block_comparison_finds_other_words_under_a_faint_highlight_when_asked_t
                  (pointer(other, 240, 160, 255), pointer(plain, 300, 165, 255))):
         assert frames.classify(a, b).cls == CURSOR                               # a pointer in one of the two, in both
         assert compare(a, b).cls == SAME and compare(a, b, soft=True).cls == LETTERS
-    few = editor((QUERY[0][:-4] + "WZQX",) + QUERY[1:], 1, FAINT)                # four characters: the letters are
-    speck = few.copy()                                                           # px of the soft change; one such
-    speck[182, 330] += 20                                                        # change is enough, beside a speck
+    # four other characters: their px are part of the soft change, not of the cursor. ``speck`` has a second soft
+    # change, of one px: it is enough that one of them is larger than a cursor
+    few = editor((QUERY[0][:-4] + "WZQX",) + QUERY[1:], 1, FAINT)
+    speck = few.copy()
+    speck[182, 330] += 20
     for a, b in ((few, pointer(plain, 300, 168, 255)), (pointer(plain, 230, 175, 255), few),
                  (speck, pointer(plain, 300, 168, 255))):
         assert frames.classify(a, b).cls == CURSOR
@@ -1678,7 +1719,7 @@ def test_block_comparison_finds_other_words_under_a_faint_highlight_when_asked_t
     for a, b in ((faint, plain), (plain, faint), (pointer(faint, 240, 160), plain), (plain, plain)):
         assert compare(a, b).cls == compare(a, b, soft=True).cls == SAME         # the highlight alone, a pointer
     one = editor(QUERY[:3] + ("WHERE S.MONTH = 9",) + QUERY[4:])                 # and what passes for a cursor
-    assert compare(one, plain, soft=True).cls == compare(editor(sel=1, theme=FAINT), one, soft=True).cls == SAME
+    assert compare(one, plain, soft=True).cls == compare(faint, one, soft=True).cls == SAME
     for a, b in ((editor(sel=4), plain), (editor(EDITED, 2), editor(QUERY, 3))):                 # a change: as ever
         assert compare(a, b, soft=True) == compare(a, b)
 
@@ -1716,9 +1757,10 @@ def test_block_comparison_leaves_a_ring_of_two_lines_alone():
 
 
 def test_block_comparison_asks_more_only_of_a_hollow_component():
-    """What tells a text from the top of that ring would cost short texts: in an empty place a text must go up and
-    down more often than four lines do, 7 times, and "DESC" does not. So it is asked only of a component that
-    leaves the middle of its box alone, as a ring or a border does."""
+    """``_differ_as_texts``, which tells a text from the top of a ring of two lines, is asked only of a component that
+    leaves the middle of its box alone, as a ring or a border does. Asked of every component it would lose short
+    texts: against an empty place the rows must go up and down 8 times (the four lines of a ring make 7), and
+    "DESC" makes 7."""
     def last(line):
         return editor(QUERY[:4] + (line,))
     assert compare(last("UNION"), last("FETCH")).cls == LETTERS
@@ -1735,14 +1777,15 @@ def test_block_comparison_keeps_a_short_text_at_the_end_of_a_line_that_appears_w
     """The side of a box with a short text in its corner: the px of the two leave the middle of their box alone, as
     a ring does, but they are a straight line with all the rest at one end of it."""
     empty = editor(())
-    for x, y in ((200, 149), (219, 182)):         # the left side and the text at its top, the right side and the
-        box = empty.copy()                         # text at its bottom
+    # the left side with the text at its top, then the right side with the text at its bottom
+    for x, y in ((200, 149), (219, 182)):
+        box = empty.copy()
         box[146:190, x] = 120
         pixel_text(box, 204, y, "128", 200)
         assert compare(box, empty).cls == compare(empty, box).cls == LETTERS
     flag, ring = np.zeros((40, 12), bool), np.zeros((24, 24), bool)
     flag[:, 0], flag[3:8], ring[2:22, 2:22], ring[5:19, 5:19] = True, True, True, False
-    assert not BlockComparator._is_hollow(flag) and BlockComparator._is_hollow(ring)
+    assert not BlockComparator._is_hollow(flag)
     ring[:, 14:] = False                           # a ring cut by the edge of the block is hollow all the same
     assert BlockComparator._is_hollow(ring[2:22, 2:14])
 
@@ -1758,9 +1801,9 @@ def test_hot_tracker_tells_what_keeps_a_cell_hot():
         t.add_pair(p, cells, 0.001, duty, recur | both if now else z, tick | both if p % 10 < 2 else tick)
         if p == 100:
             m = t.mask_for(p - t.H - t.m).copy()
-            busy, ticker = t.busy.reshape(45, 80).copy(), t.ticker.reshape(45, 80).copy()
+            high_duty, ticker = t.high_duty.reshape(45, 80).copy(), t.ticker.reshape(45, 80).copy()
     assert m[20, 40] and m[5, 5] and m[40, 70] and m[30, 10]
-    assert busy[5, 5] and busy.sum() == 1                      # a high duty; a block with such a cell is not compared
+    assert high_duty[5, 5] and high_duty.sum() == 1            # a webcam; a block with such a cell is not compared
     assert ticker[40, 70] and ticker.sum() == 1                # a clock; where a pointer passes by is no ticker
 
 
@@ -1847,13 +1890,11 @@ def test_match_events():
 
 
 def test_params_read_back_from_an_older_document_have_the_later_switches_off():
-    """A frames.json or a run.json of before the masked blocks were compared has no ``block_compare``: its frames
-    were made without it, and today's default would make other ones."""
-    from va.frame_params import stored_frame_params
+    """A frames.json or a run.json of an older version has no key for a switch that came later (``block_compare`` in
+    dedup-1.3, ``union`` in dedup-1.4): its frames were made without it, and today's default would make other ones."""
     old = {k: v for k, v in frame_params_for_output(P).items() if not k.startswith("block_") and k != "union"}
-    assert effective_frame_params(stored_frame_params(old)) == {**OFF, "union": False} and "block_compare" not in old
+    assert effective_frame_params(stored_frame_params(old)) == {**OFF, "union": False}
     assert stored_frame_params(P) == P and stored_frame_params(OFF) == OFF        # a switch that is there stays
-    assert stored_frame_params(None) == {"block_compare": False, "union": False}
     before_the_union = {k: v for k, v in frame_params_for_output(P).items() if k != "union"}     # dedup-1.3
     assert effective_frame_params(stored_frame_params(before_the_union)) == {**P, "union": False}
 

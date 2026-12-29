@@ -13,10 +13,10 @@ Pieces
   components dropped); e_r = active cells / all cells (used for layout cuts).
 - ``HotTracker``: windowed hot mask (+-hot_window_s, split at layout cuts; criteria duty_local,
   duty_all, recurrence of small activity and ticker, with hysteresis; dilation, fill of compact
-  components). ``busy`` = the cells with a high duty (a webcam, a video), ``ticker`` = the cells that the
+  components). ``high_duty`` = the cells with a high duty (a webcam, a video), ``ticker`` = the cells that the
   ticker criterion keeps hot (a clock, a pointer that trembles).
 - ``BlockComparator.classify(cur, ref, block)``: same | highlight | letters | other, for a masked
-  block (a component of the hot mask without a busy cell), over the px that it compares.
+  block (a component of the hot mask without a cell of high duty), over the px that it compares.
 - ``Analyzer``: the state machine of section 3.4, and what it follows in the masked blocks.
 - ``density_report`` / ``suggest_ignore``: section 3.5.
 
@@ -55,7 +55,7 @@ Refinements over the spec text, all found on the synthetic scenarios or the real
   and, when its letters are others, with the screens already kept. A selection, a ring and a version
   already seen give nothing; new letters that stay for the settle time give a frame. A text is other
   letters also where the last kept frame has a photo in its place. A photo that takes the place of a text
-  is no letters and gives no frame, as before. The revisit test looks at these blocks as well: a screen
+  is no letters and gives no frame. The revisit test looks at these blocks as well: a screen
   that differs only there came out as "= F0001", with no image. There a text and a photo in its place are
   two screens, whichever of them is the new one. A frame kept while a block has letters that no kept screen
   shows, and that its image still has, is not a revisit.
@@ -64,22 +64,21 @@ Refinements over the spec text, all found on the synthetic scenarios or the real
   the text of its image on another background, or a text that no kept frame shows, each once it has stayed for
   the settle time. A frame ends where the next one starts, which is known only when that one is committed: its
   entries are written then, without the texts that the image of that next frame shows, and what a block looked
-  like after that start is in none (it was compared with the image before).
-  A block with a cell of high duty (a webcam in it) is not compared. A webcam of ``ignore_timeline`` comes
-  first: the blocks are those of the mask that the rest of the screen would have without it
-  (``Analyzer._rest_cells``). No block has a cell of it, what only the webcam keeps hot around itself is
-  none, and a text right next to it is a block of its own. A block with a ticker is compared: the cells that
-  the ticker criterion keeps hot (a clock in the text, a pointer that trembles next to it) and
-  ``block_tick_margin`` cells around them are left out, and the rest is compared as before. A clock alone
-  that the ticker criterion sees leaves nothing to compare and is no block. When those cells change, the
-  block is judged again at once, and an edit that was waiting for its settle time goes on waiting. An edit
-  inside them is seen when the ticker ends (about 20 s after the pointer stops), if the block is still there
-  and no frame was kept since the edit: a frame kept meanwhile has the edit in its image, or in none when it
-  is a revisit (the cells left out are not asked), and the block is then compared with that screen. A
-  pointer, a caret that blinks or a clock still takes its whole block out of the comparison when, in 30% or
-  more of the sample pairs of the window, it changes in a pair that is on the fast path of the comparator (a
-  webcam elsewhere that moves a lot and is not in ``ignore_timeline``): every changed px counts as activity
-  there, and its cells get a high duty.
+  like after that start is in none of them (it was compared with the image before).
+  A block with a cell of high duty (a webcam in it) is not compared. With a webcam of ``ignore_timeline`` on the
+  screen, the blocks are those of the mask that the rest of the screen would have without it
+  (``Analyzer._rest_cells``), so a text right next to it is a block of its own. In a block with a ticker (a clock
+  in the text, a pointer that trembles next to it) the cells that the ticker criterion keeps hot and
+  ``block_tick_margin`` cells around them are left out, and the rest is compared; when nothing is left (a clock
+  alone) there is no block.
+  Two limits. An edit inside the cells left out is seen only when the ticker ends (about 20 s after the pointer
+  stops), if the block is still there and no frame was kept since the edit. A frame kept meanwhile shows the edit
+  in its image; a revisit has no image of its own, and after one the edit is in an image only if a later frame
+  still shows it. And a pointer, a caret that blinks or a clock takes its whole block out of the comparison when,
+  in 30% or more of the sample pairs of the window (60% when more than ``local_max`` of the screen is active in
+  those pairs), it changes in a pair that is on the fast path of the comparator (a webcam elsewhere that moves a
+  lot and is not in ``ignore_timeline``): every changed px counts as activity there, and its cells get a high
+  duty.
   The backoff of the frames of a change around a block counts from the last frame that no block made.
 - ``ignore_timeline`` ([start, end, x, y, w, h], seconds of the video) adds a region to the
   comparison masks only for the samples in [start, end): a webcam window that exists only in one
@@ -87,12 +86,10 @@ Refinements over the spec text, all found on the synthetic scenarios or the real
   area is compared again after the layout changes (a fixed ignore region hid it for good). It
   only adds to the hot mask: the pair activity that feeds the hot tracker still sees the webcam
   (measured on a real call, masking it there too uncovered the name labels and speaking rings
-  around the tiles, which the webcam's hot mask was covering: 19 more small frames). But with
-  ``block_compare`` that webcam comes first (``Analyzer._pair``): outside its own cells the pair
-  activity is that of the screen without it, so that whether a pair is large, local or small, and
-  what counts as a cursor in it, does not depend on how much the webcam moves; and it is no part
-  of a masked block. A text next to it then gets hot as it does on a screen without a webcam, and
-  is compared as a block.
+  around the tiles, which the webcam's hot mask was covering: 19 more small frames). With
+  ``block_compare`` the pair activity outside the webcam's own cells is read without it
+  (``Analyzer._pair``; only the e of the layout cuts stays that of the whole screen), so a text
+  next to it gets hot, and is compared as a block, as on a screen without a webcam.
 
 Everything is deterministic: integer pixel counts, fixed iteration orders, no randomness.
 """
@@ -242,7 +239,7 @@ class Classified:
     weak: int = 0                # raw weak px in the active area
     strong: int = 0              # raw strong px in the active area
     blobs: int = 0               # non-noise components (0 on the fast path)
-    frac: float = 0.0            # px / active px
+    frac: float = 0.0            # px / active px (a masked block: px / all px of the frame)
     bbox: tuple[int, int, int, int] | None = None   # x0, y0, x1, y1 (exclusive), analysis px
     fast: bool = False           # decided by the fast path (big change)
     comps: dict | None = None    # per-component arrays (detail=True), for explain.py and BlockComparator
@@ -486,7 +483,7 @@ class HotTracker:
         self._pend: deque = deque()
         self.state = np.zeros(self.nc, bool)
         self.ticker = np.zeros(self.nc, bool)   # cells that the ticker rule keeps hot: a clock, a pointer that trembles
-        self.busy = np.zeros(self.nc, bool)     # cells with a high duty: a webcam, a video
+        self.high_duty = np.zeros(self.nc, bool)     # a webcam, a video
         self._raw_prev: np.ndarray | None = None
         self._proc_prev = np.zeros((cmp.gh, cmp.gw), bool)
         self.version = 0                     # bumped whenever the processed mask changes
@@ -537,7 +534,7 @@ class HotTracker:
         if n < self.min_pairs:
             self.state[:] = False
             self.ticker[:] = False
-            self.busy = np.zeros(self.nc, bool)
+            self.high_duty = np.zeros(self.nc, bool)
         else:
             s = self.cum[hi % self.R].astype(np.int64) - self.cum[(lo - 1) % self.R]
             loc, alll, small, tick = s[0], s[1], s[2], s[3]
@@ -548,7 +545,7 @@ class HotTracker:
             keep = duty | (small * per_min >= self.keep[2]) | ticks
             self.state = on | (self.state & keep)
             self.ticker = (tick >= self.on[3] * n) | (self.ticker & ticks)
-            self.busy = duty
+            self.high_duty = duty
         raw = self.state
         if self._raw_prev is not None and np.array_equal(raw, self._raw_prev):
             return self._proc_prev
@@ -581,7 +578,7 @@ class HotTracker:
 
 # --- masked blocks -------------------------------------------------------------------------
 
-BLOCK_TEXTS = 8        # how many times that a text which no kept frame shows came or went a block remembers
+BLOCK_TEXTS = 8        # entries kept in Block.texts: the last times that a text shown by no kept frame came or went
 
 
 @dataclass(eq=False)
@@ -601,10 +598,11 @@ class Block:
     # copy with its box, px and verdict only), and (sample, None, None) where the block stopped showing one; the
     # last BLOCK_TEXTS of them
     texts: list[tuple[int, np.ndarray | None, Block | None]] = field(default_factory=list)
-    away_k: int | None = None                     # since when the letters are not those of the last kept frame
+    # since when it has letters that no kept frame shows, whichever they are (``new_k`` restarts with each text)
+    away_k: int | None = None
     notes: dict[str, list[list[int]]] = field(default_factory=dict)   # class -> runs [first k, last k, x0, y0, x1, y1]
     saved: int = 0                                # frames it gave in a row, without a calm period in between
-    new_ms: int = 0                               # last sample with letters that no kept frame shows
+    new_ms: int = 0                               # time (ms) of the last sample with letters that no kept frame shows
 
 
 class BlockComparator:
@@ -619,11 +617,11 @@ class BlockComparator:
 
     Only text counts as letters. A row of text goes up and down many times, on a background of one or two gray
     levels: a ring of one line, a tile border or a progress bar has no such row, and a webcam has no such
-    background. A ring of two lines has such rows at its top and at its bottom: it is hollow, and what the other
-    image shows there tells it from a text (``_is_hollow``, ``_differ_as_texts``; the side of a box with a short
-    text at one end is not hollow). For letters, the image that has
-    the text needs that background, and the other one may have a photo in that place (``classify`` says which of
-    them may): a text against a photo is letters, a photo against another one or against an empty place is not."""
+    background. A ring of two lines has such rows at its top and at its bottom, so a hollow component is also asked
+    whether the two images differ there as texts do (``_is_hollow``, ``_differ_as_texts``). For letters, the image
+    that has the text needs that background, and the other one may have a photo in that place (``classify`` says
+    which of them may): a text against a photo is letters, a photo against another one or against an empty place is
+    not."""
 
     FLAT_TOL = 6                 # gray levels around a mode that belong to it (codec noise)
     GAP = 4                      # px between two changed px of a row that still are the same stretch of text
@@ -661,7 +659,7 @@ class BlockComparator:
         best = ends[:, :n].copy()
         for j in range(1, w):
             np.minimum(best, ends[:, j:j + n], out=best)
-        best[np.isinf(best)] = 0.0                                   # a box narrower than the window
+        best[np.isinf(best)] = 0.0                                   # a frame narrower than the window: no fit
         return np.minimum(np.sqrt(best) / w * self.gain, 255.0).astype(np.uint8)[:, x0 - xa:x1 - xa]
 
     def is_flat(self, img: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> bool:
@@ -679,30 +677,35 @@ class BlockComparator:
         h[max(0, i - tol):i + tol + 1] = 0
         return (int(n[i]) + int(np.convolve(h, ones, "same").max())) / max(1, a.size)
 
-    def _has_strokes(self, img: np.ndarray, m: np.ndarray, strokes: float, density: float) -> bool:
-        """Whether two rows of ``img`` in a row (the least that a small font has at 360 px of height) go up and
-        down at least ``strokes`` times, and ``density`` times per px, along the px of ``m`` (gaps of up to GAP px
-        included)."""
-        h, w = m.shape
+    @staticmethod
+    def _nearest(m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """For each place of ``m``, the column of the nearest px of ``m`` in its row: the last one up to that place and
+        the first one from it on (far outside the row when there is none)."""
+        w = m.shape[1]
         x = np.arange(w)
-        before = np.maximum.accumulate(np.where(m, x, -w - 99), axis=1)
-        after = np.minimum.accumulate(np.where(m, x, 2 * w + 99)[:, ::-1], axis=1)[:, ::-1]
+        return (np.maximum.accumulate(np.where(m, x, -w - 99), axis=1),
+                np.minimum.accumulate(np.where(m, x, 2 * w + 99)[:, ::-1], axis=1)[:, ::-1])
+
+    def _has_strokes(self, img: np.ndarray, m: np.ndarray, strokes: float, density: float) -> bool:
+        """Whether two consecutive rows of ``img`` (the least that a small font has at 360 px of height) go up and
+        down at least ``strokes`` times over the px of ``m`` (gaps of up to GAP px included), and ``density`` times
+        per px of the distance from the first px of ``m`` in the row to the last one."""
+        before, after = self._nearest(m)
         inside = after - before <= self.GAP + 1
         d = np.diff(img.astype(np.int16), axis=1)
         ys, xs = np.nonzero((np.abs(d) >= self.step) & inside[:, 1:] & inside[:, :-1])
         up = d[ys, xs] > 0
-        turns = np.bincount(ys[1:][(ys[1:] == ys[:-1]) & (up[1:] != up[:-1])], minlength=h)
+        turns = np.bincount(ys[1:][(ys[1:] == ys[:-1]) & (up[1:] != up[:-1])], minlength=len(m))
         rows = (turns >= strokes) & (turns >= density * (before[:, -1] - after[:, 0] + 1))
         return bool((rows[1:] & rows[:-1]).any())
 
     def _stretches(self, m: np.ndarray) -> tuple:
         """The stretches of the rows of ``m``: runs of its px, gaps of up to GAP px included. Gives the steps (a px
         and the next one) that lie in a stretch, the number of the stretch of each px that has one, the length of
-        each stretch, and the pairs of stretches of two rows running that share px: the upper ones, the lower ones."""
+        each stretch, and the pairs of stretches of two consecutive rows that share px: the upper ones, the lower
+        ones."""
         h, w = m.shape
-        x = np.arange(w)
-        before = np.maximum.accumulate(np.where(m, x, -w - 99), axis=1)
-        after = np.minimum.accumulate(np.where(m, x, 2 * w + 99)[:, ::-1], axis=1)[:, ::-1]
+        before, after = self._nearest(m)
         inside = np.zeros((h + 2, w + 2), bool)                      # with a margin of 1 px: nothing is out of it
         inside[1:-1, 1:-1] = after - before <= self.GAP + 1
         first = inside[1:-1, 1:-1] & ~inside[1:-1, :-2]
@@ -740,7 +743,7 @@ class BlockComparator:
         Rows of strokes are not enough for that: the top of a ring drawn with two lines has them too (a row
         crosses the lines four times there, and the photo or the initials inside the ring add theirs).
 
-        It is seen in two rows running, in stretches that share px, where one image goes up and down
+        It is seen in two consecutive rows, in stretches that share px, where one image goes up and down
         ``block_strokes`` times and ``block_stroke_density`` times per px. Two texts: each image goes up and down
         ``block_strokes`` times over px that changed, in the two rows together (the image without the ring does
         not: what it shows there did not change). A text and an empty place: the difference of the images goes
@@ -758,8 +761,9 @@ class BlockComparator:
                  times: float = 1.0, photo: str = "") -> bool:
         """Whether component ``i`` of ``c`` (found in ``box``) covers text in one of the images, on a flat
         background in both. ``photo`` lets one of them have a photo in that place instead: "ref" the second one
-        (the text is in ``cur``), "any" either of them. For letters (``times`` 1), in a component that is hollow as
-        a ring is, the two images must also differ there as texts do."""
+        (the text is in ``cur``), "any" either of them. ``times`` asks for that many times ``block_strokes``, at a
+        density that many times lower: 1 for letters, 2 for a highlight. For letters, in a component that is hollow
+        as a ring is, the two images must also differ there as texts do."""
         x0, y0 = box[0] + int(c["x0"][i]), box[1] + int(c["y0"][i])
         x1, y1 = box[0] + int(c["x1"][i]), box[1] + int(c["y1"][i])
         is_flat = [self.is_flat(img, x0, y0, x1, y1) for img in (cur, ref)]
@@ -797,27 +801,26 @@ class BlockComparator:
         photo. A photo in ``cur`` where ``ref`` has a text is other: it is no text to keep. With ``either`` it is
         letters as well: asked whether two screens are one, the answer cannot depend on their order.
 
-        What the comparison of two frames takes for nothing or for a cursor is the same here. With ``soft`` the
-        letters are looked for in what it takes for nothing too, and the answer is letters or the same: a
-        highlight of low contrast and the other letters under it are one component with few strong px, a soft
-        change. A pointer somewhere in the block does not hide such a change (the answer of the two frames is
-        then "cursor"): the letters are looked for when the block also has a soft change larger than a cursor,
-        and not in the px of the cursor itself. A cursor alone stays nothing. It is for asking whether an image
-        shows the text of another one. Asked whether the block changed, a soft change is none, as in the rest of
-        the screen."""
+        What the comparison of two frames takes for nothing or for a cursor is the same here. ``soft`` is for asking
+        whether an image shows the text of another one: where that comparison finds no change, letters are looked for
+        anyway, and the answer is then letters or same (a change is answered as without ``soft``). A highlight of low
+        contrast and the other letters under it are one component with few strong px, which counts as noise. Where
+        that comparison finds a cursor, letters are looked for only if the block also has a soft change larger than a
+        cursor, and not in the px of the cursor. Without ``soft`` (has the block changed?) a soft change is no
+        change, as in the rest of the screen."""
         cmp, (x0, y0, x1, y1) = self.cmp, b.box
         cc, rr = cur[y0:y1, x0:x1], ref[y0:y1, x0:x1]
         first = cmp.classify(cc, rr, b.active, cmp.npx, detail=soft)
         low = soft and first.cls != CHANGE and first.weak > 0
         ptr = first.comps if low and first.cls == CURSOR else None
-        if ptr is not None:                    # a cursor: only when the block also has a soft change larger than one
+        if ptr is not None:                    # a cursor alone stays nothing
             size = ptr["x1"] - ptr["x0"], ptr["y1"] - ptr["y0"], ptr["px"]
             low = bool((ptr["noise"] & ~cmp.cursor_like(*size)).any())
         if first.cls != CHANGE and not low:
             return Classified(SAME)
         left = self.residual(cur, ref, b.box)
         m = (left > cmp.t_lo) & b.active
-        if ptr is not None:                    # and what the two frames took for the cursor is none of the letters
+        if ptr is not None:
             own = ptr["cursor"][ptr["lab"] - 1]
             m[ptr["ys"][own], ptr["xs"][own]] = False
         c = cmp.components(m, m)               # no strong px asked for: the fit already took the soft changes out
@@ -833,7 +836,7 @@ class BlockComparator:
         n_left = np.bincount(c["lab"], weights=left[c["ys"], c["xs"]] > cmp.t_lo, minlength=c["n"] + 1)[1:]
         even = ~c["noise"] & ~c["cursor"] & (n_left <= self.highlight_left * c["px"])
         for i in np.flatnonzero(even).tolist():
-            even[i] = self._is_text(cur, ref, b.box, c, i, 2.0)
+            even[i] = self._is_text(cur, ref, b.box, c, i, times=2.0)
         return self._result(HIGHLIGHT, c, even, b.box) if even.any() else Classified(OTHER)
 
     def _result(self, cls: str, c: dict, sel: np.ndarray, box: tuple[int, int, int, int]) -> Classified:
@@ -896,7 +899,7 @@ class Analyzer:
             (k0, k1, static_mask_from_regions([region], self.aw, self.ah))
             for k0, k1, region in timeline_spans(p, self.S)]
         self._span_masks: dict[tuple[int, ...], tuple] = {}
-        self._span_cut: dict[tuple[int, ...], tuple[np.ndarray, np.ndarray]] = {}
+        self._span_cell_masks: dict[tuple[int, ...], tuple[np.ndarray, np.ndarray]] = {}    # see _span_cells
         self.windowed = p["hot_mode"] == "windowed"
         self.hot = HotTracker(p, self.cmp, self.S) if self.windowed else None
         self.lookahead = (self.hot.H + self.hot.m) if self.windowed else 0
@@ -934,8 +937,7 @@ class Analyzer:
         self._recent: dict[int, Classified] = {}
         self._hot_key: tuple[int, tuple[int, ...]] | None = None   # (hot version, timeline spans)
         self._hot_cells = np.zeros((self.cmp.gh, self.cmp.gw), bool)
-        # masked blocks: every component of the hot mask, and those without a cell of high duty now (what the
-        # recurrence rule keeps hot, with or without a ticker in it)
+        # masked blocks
         self.blocks_on = self.windowed and bool(p["block_compare"])
         self.bcmp = BlockComparator(p, self.cmp)
         self.block_tick_margin = max(0, int(p["block_tick_margin"]))
@@ -943,14 +945,17 @@ class Analyzer:
         self.block_burst = int(p["block_burst"])
         self.block_max_ms = float(p["block_max_interval_s"]) * 1000
         self.block_calm_ms = float(p["hot_window_s"]) * 1000
-        self.blocks: list[Block] = []
-        self._all_blocks: list[Block] = []
+        self.blocks: list[Block] = []          # those compared now: no cell of high duty, and some px left to compare
+        self._all_blocks: list[Block] = []     # every component of the hot mask (with a webcam: of _rest_cells)
         self._gone_blocks: list[Block] = []    # the ones that a layout cut (or a merge) took, for their backoff
         # of the blocks closed since the last kept frame: their notes, and the texts that no kept frame shows
         self._frame_notes: list[tuple[dict[str, list[list[int]]],
                                       list[tuple[int, np.ndarray | None, Block | None]]]] = []
-        self._block_key: tuple | None = None               # what the blocks were made of: _hot_key, or with a webcam
-        self._rest_key: tuple | None = None                # ... of the timeline the spans and the cells (_rest_cells)
+        # what the blocks were made of: _hot_key, or the spans and the cells of _rest_cells while a webcam of the
+        # timeline is on the screen
+        self._block_key: tuple | None = None
+        # the last mask of _rest_cells, and what it was made of: the spans, the cells it starts from, the hot version
+        self._rest_key: tuple | None = None
         self._rest = self._hot_cells
         # busy cells (active in >= busy_min of the previous busy_pairs pairs: a webcam) are left
         # out of the "small" components, so a ring touching a webcam tile is judged on its own
@@ -1048,20 +1053,21 @@ class Analyzer:
     def _pair(self, r: int, cur: np.ndarray, prev: np.ndarray) -> tuple:
         """What the hot tracker gets for the pair of samples r - 1 and r: the active cells, their share e, those
         of them that count as local and as small activity, and the cells with something cursor-like.
-        A webcam of ignore_timeline stays in it: the tracker keeps seeing it, so the hot mask still covers its
-        neighbourhood (name labels, speaking rings). But with the masked blocks on (``block_compare``) the webcam
-        comes first: the rest of the screen is read without it, as if it were not there. Read with it, a pair is
-        big whenever the webcam moves a lot (the fast path of the comparator, on which the px of a pointer or a
-        caret count too) and is neither local nor small, so that what goes on next to a webcam was not read as it
-        is without one. Without a webcam, a text that is typed or selected again and again gets hot and is compared
-        as a block; next to a webcam it now does the same. Only e, which finds the layout cuts, stays that of the
-        whole screen. With ``block_compare`` false nothing is read apart: a text that got hot would only wait."""
+
+        With ``block_compare``, while a webcam of ignore_timeline is on the screen, the cells outside it are read a
+        second time without it. A webcam that moves a lot makes the whole pair big (the fast path of the comparator,
+        on which the px of a pointer or a caret count too), and a big pair may be neither local nor small: a text
+        next to the webcam that is typed or selected again and again might then not get hot, as it does without a
+        webcam, and would not be compared as a block. The cells of the webcam keep the reading of the whole screen,
+        so the hot mask still covers its neighbourhood (name labels, speaking rings). The share e, which finds the
+        layout cuts, stays that of the whole screen too. With ``block_compare`` false nothing is read apart: a text
+        that got hot would only wait."""
         busy = self._hist.sum(axis=0, dtype=np.int16) >= self.busy_min
         cells, e, local, counts, cursor = self.cmp.pair_cells(cur, prev, self.static_active, self.n_static_active)
         small = self.cmp.small_activity(cells & ~busy, counts)
-        key, _ignored, active, n_active = self._static(r) if self.blocks_on else ((), None, None, 0)
-        if key:
-            cam = self._span_cells(key)[0]                    # with a px of a webcam: read with it, as before
+        key, _ignored, active, n_active = self._static(r)
+        if key and self.blocks_on:
+            cam = self._span_cells(key)[0]                    # with a px of a webcam: they keep the first reading
             rest, _e, rest_local, rest_counts, rest_cursor = self.cmp.pair_cells(cur, prev, active, n_active)
             rest_small = self.cmp.small_activity(rest & ~busy, rest_counts)
             cells, local = np.where(cam, cells, rest), np.where(cam, local, rest_local)
@@ -1072,7 +1078,7 @@ class Analyzer:
     def _span_cells(self, key: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
         """The cells of the webcams of the ignore_timeline spans ``key`` (those with a px of their regions), and
         the cells right next to them."""
-        hit = self._span_cut.get(key)
+        hit = self._span_cell_masks.get(key)
         if hit is None:
             g = self.cmp.cell
             m = np.zeros((self.ah, self.aw), bool)
@@ -1080,9 +1086,9 @@ class Analyzer:
                 m |= self.spans[i][2]
             cam = m.reshape(self.cmp.gh, g, self.cmp.gw, g).any(axis=(1, 3))
             hit = (cam, _dilate8(cam) & ~cam)
-            if len(self._span_cut) >= 32:
-                self._span_cut.clear()
-            self._span_cut[key] = hit
+            if len(self._span_cell_masks) >= 32:
+                self._span_cell_masks.clear()
+            self._span_cell_masks[key] = hit
         return hit
 
     def _static(self, k: int) -> tuple[tuple[int, ...], np.ndarray | None, np.ndarray | None, int]:
@@ -1180,24 +1186,25 @@ class Analyzer:
             active &= ~ignored[y0:y1, x0:x1]
         return active
 
-    def _rest_cells(self, key: tuple[int, ...], busy: np.ndarray) -> np.ndarray:
+    def _rest_cells(self, key: tuple[int, ...], high_duty: np.ndarray) -> np.ndarray:
         """The cells that blocks are made of while the webcams of the ignore_timeline spans ``key`` are on the
-        screen. A webcam comes first: the blocks are those of the hot mask that the rest of the screen would have
-        without it, so that no block has a cell of a webcam, what only the webcam keeps hot around itself is none
-        (the mask spreads), and a text right next to it is one like any other.
-        The region can be some px short of the picture. The cells next to a webcam that have a high duty are then
-        its edge: they are left out too, and turn no block off. Not when the high duty goes on beyond them: a
-        picture much larger than its region is what it is without the timeline, and a block with such cells is not
-        compared."""
+        screen: the hot mask that the rest of the screen would have without them. No block has a cell of a webcam,
+        and what only a webcam keeps hot around itself (the mask spreads) is no block.
+
+        The region of a webcam can be some px smaller than its picture. Cells of high duty right next to the region
+        are then the edge of the picture: they are left out too, and do not stop a block from being compared. When
+        the high duty goes on beyond those cells, the picture is much larger than its region: the cells stay in, and
+        a block that has them is not compared."""
         cam, ring = self._span_cells(key)
         own = self.hot.state.reshape(cam.shape) & ~cam
-        edge = busy & ring
+        edge = high_duty & ring
         if edge.any():
-            lab, _n = label8(busy & ~cam)
+            lab, _n = label8(high_duty & ~cam)
             edge &= ~np.isin(lab, lab[~ring & ~cam])
             own &= ~edge
-        if (key, own.tobytes(), self.hot.version) != self._rest_key:
-            self._rest_key = (key, own.tobytes(), self.hot.version)
+        stamp = (key, own.tobytes(), self.hot.version)
+        if self._rest_key != stamp:
+            self._rest_key = stamp
             self._rest = self.hot._post(own) & self._hot_cells & ~cam
         return self._rest & ~edge if edge.any() else self._rest
 
@@ -1206,14 +1213,14 @@ class Analyzer:
         of ignore_timeline on the screen, the components of ``_rest_cells``). The recurrence
         rule keeps them hot, and the ticker rule may keep some of their cells hot too (a clock in the text, a
         pointer that trembles next to it): those cells and ``block_tick_margin`` cells around them are left out of
-        what the block compares, and a block with nothing left is none (a clock alone).
+        what the block compares, and when nothing is left there is no block (a clock alone).
         A block keeps what is known about it while its cells mostly stay the same, and its backoff also when a
         layout cut ends it and the mask comes back in the same place (live captions under the slides)."""
         key, ignored, _active, _n = self._static(k)
-        busy = self.hot.busy.reshape(self.cmp.gh, self.cmp.gw)
+        high_duty = self.hot.high_duty.reshape(self.cmp.gh, self.cmp.gw)
         stamp, of = self._hot_key, self._hot_cells
         if key:
-            of = self._rest_cells(key, busy)
+            of = self._rest_cells(key, high_duty)
             stamp = (key, of.tobytes())
         if self._block_key != stamp:
             self._block_key = stamp
@@ -1255,7 +1262,7 @@ class Analyzer:
             b.out = out
             b.active = self._block_px(b.cells if out is None else b.cells & ~out, b.box, ignored)
             b.seen = b.verdict = None
-        now = [b for b in self._all_blocks if not (b.cells & busy).any() and b.active.any()]
+        now = [b for b in self._all_blocks if not (b.cells & high_duty).any() and b.active.any()]
         for b in self.blocks:
             if b not in now:
                 self._close_block(b)
@@ -1298,8 +1305,7 @@ class Analyzer:
         has each such text since the last kept frame, for ``_end_frame``)."""
         x0, y0, x1, y1 = b.box
         now = g[y0:y1, x0:x1]
-        if b.verdict is None or b.seen is None or bool(
-                ((Comparator.absdiff(now, b.seen) > self.cmp.t_lo) & b.active).any()):
+        if b.verdict is None or ((Comparator.absdiff(now, b.seen) > self.cmp.t_lo) & b.active).any():
             b.seen = now.copy()
             b.verdict = self.bcmp.classify(g, self.ref, b)
             if b.verdict.cls != LETTERS or self._letters_seen(g, b):
@@ -1310,7 +1316,7 @@ class Analyzer:
                 b.new_k, b.new_img = k, g.copy()
                 # a copy: by the end of the frame the component of the mask may be another one, and other px of
                 # it may be left out (a pointer that came). Nothing else of the block: no frame stays alive for it
-                then = Block(cells=b.cells, box=b.box, active=b.active.copy(), verdict=b.verdict)
+                then = Block(cells=b.cells, box=b.box, active=b.active, verdict=b.verdict)
                 b.texts.append((k, b.new_img, then))
             del b.texts[:-BLOCK_TEXTS]
 
@@ -1324,17 +1330,19 @@ class Analyzer:
         cls = self.bcmp.classify(img, text, then, soft=True).cls
         if cls != OTHER:
             return cls != LETTERS
-        q, (lx0, ly0, lx1, ly1), (bx0, by0, bx1, by1) = self._block_grid, then.verdict.bbox, then.box
-        x0, y0 = max(bx0, lx0 // q * q), max(by0, ly0 // q * q)        # on the grid of the block, as its own box is
-        x1, y1 = min(bx1, -(-lx1 // q) * q), min(by1, -(-ly1 // q) * q)
+        q, (lx0, ly0, lx1, ly1), (bx0, by0) = self._block_grid, then.verdict.bbox, then.box[:2]
+        # rounded outward to the grid of the block's box: the letters are inside that box, so the result is too
+        x0, y0 = lx0 // q * q, ly0 // q * q
+        x1, y1 = -(-lx1 // q) * q, -(-ly1 // q) * q
         active = np.zeros((y1 - y0, x1 - x0), bool)
         active[ly0 - y0:ly1 - y0, lx0 - x0:lx1 - x0] = then.active[ly0 - by0:ly1 - by0, lx0 - bx0:lx1 - bx0]
         letters = Block(cells=then.cells, box=(x0, y0, x1, y1), active=active)
         return self.bcmp.classify(img, text, letters, soft=True).cls in (SAME, HIGHLIGHT)
 
     def _block_may_save(self, b: Block, k: int) -> bool:
-        """After ``block_burst`` frames in a row, a block whose text never stops (a log, captions) has to wait, like
-        motion, but without its limit: 4 s after the last kept frame, then 8, 16... up to block_max_interval_s."""
+        """After ``block_burst`` frames in a row, a block whose text never stops (a log, captions) waits as motion
+        does, with a limit of its own: motion_interval_s after the last kept frame, then twice that, and so on up to
+        block_max_interval_s."""
         more = b.saved - self.block_burst
         return more < 0 or self.ms(k) - self.ms(self.last_c) >= min(self.mi_ms * 2 ** min(more, 16), self.block_max_ms)
 
@@ -1361,10 +1369,11 @@ class Analyzer:
                 return
         x0, y0, x1, y1 = v.bbox
         runs = b.notes.setdefault(v.cls, [])
-        if not runs or runs[-1][1] < k - 1:    # it was not so at the sample before: another run
+        if runs and runs[-1][1] >= k - 1:      # it was so at the sample before too: the same run goes on
+            k0, _last, a0, b0, a1, b1 = runs[-1]
+            runs[-1] = [k0, k, min(a0, x0), min(b0, y0), max(a1, x1), max(b1, y1)]
+        else:
             runs.append([first, k, x0, y0, x1, y1])
-        old = runs[-1]
-        runs[-1] = [old[0], k, min(old[2], x0), min(old[3], y0), max(old[4], x1), max(old[5], y1)]
 
     def _close_block(self, b: Block) -> None:
         """Leave the notes of a block with the last kept frame, which turns them into entries of ``masked_blocks``
@@ -1375,24 +1384,19 @@ class Analyzer:
         b.notes, b.texts = {}, []
 
     def _end_frame(self, end: int, img: np.ndarray | None = None) -> None:
-        """Turn the notes that the blocks left with the last kept frame into its entries of ``masked_blocks``. The
-        frame ends at sample ``end`` (exclusive), where the next one starts. That is before the sample that commits
-        the next frame, and it can be before the one at which a block was closed (the mask went away while a change
-        around it was pending). So the notes are cut here, where the end is known, and run by run: a run counts
-        when it stayed for the settle time before ``end`` (more samples than ``settle_pairs``), and an entry ends
-        after the last sample of the last run that counts. That holds for letters and for the same text on another
-        background alike: a highlight that does not stay for the settle time is as short as the states that the
-        settle rule lets go, and on 29 recordings 14 of the 18 entries that this takes out were no selection of text
-        (a pointer or a hover effect, icons, a control bar, a timer, a folder; ``tests/data/calibration.md``,
-        section 10). A pending change that reverts ends no frame, and cuts nothing.
+        """Turn the notes that the blocks left with the last kept frame into its entries of ``masked_blocks``.
 
-        ``img`` is the image that the next frame shows: its own, or the one of the kept screen that it is (a
-        revisit has none of its own). Letters that it shows are no text that no image shows: a block that was
-        waiting for its turn (a text that never stops, then stops) left them noted. The samples at which the block
-        showed them go, also where they had come and gone before (``Block.texts``), and a run of letters counts
-        when more samples than the settle time are left of it. Each text is looked for in the block as it was when
-        it showed that text (``_shows``): the notes of a component of the mask that split are with one of its
-        parts, and a ring or a bar that the block held may look different in the next image."""
+        ``end`` (exclusive) is the sample where the next frame starts. That is before the sample that commits it,
+        and it can be before the one at which a block was closed (the mask went away while a change around it was
+        pending), so the notes are cut here, run by run. A run counts when more than ``settle_pairs`` of its samples
+        are left: letters and highlights that pass sooner are let go, as the settle rule does (measured for the
+        highlights: ``tests/data/calibration.md``, section 10). An entry goes from the first to the last sample of
+        the runs that count. A pending change that reverts ends no frame, and cuts nothing.
+
+        ``img`` is the image that the next frame shows (for a revisit, the one of the kept screen). The samples at
+        which a block showed letters that ``img`` shows are taken out first: those letters are in an image. Each
+        text is looked for in the block as it was when it showed that text (``_shows``): the component of the mask
+        may have split since, and a ring or a bar in it may look different in ``img``."""
         closed, self._frame_notes = self._frame_notes, []
         for notes, texts in closed:
             # the samples, from .. to before .., at which the block showed a text that the next image shows
@@ -1406,7 +1410,7 @@ class Analyzer:
                     if len(ks) > self.settle_pairs:
                         runs.append([ks[0], ks[-1] + 1, *r[2:]])
                         letters = letters or cls == LETTERS
-            if not runs or not self.decisions:
+            if not runs:
                 continue
             k0, k1, x0, y0, x1, y1 = zip(*runs)
             rec = {"n": len(self.decisions), "k0": min(k0), "k1": max(k1),
@@ -1514,9 +1518,8 @@ class Analyzer:
                    hot_frac, n_active / cmp.npx,
                    "" if P is None else P.cls, 0 if P is None else P.px, 0 if P is None else P.blobs,
                    R.cls, R.px, R.blobs, R.frac, self._bbox_frac(R.bbox) if R.bbox else None,
-                   "pending" if self.pending is not None else "idle", self.stable, event, "",
-                   0 if P is None else P.weak, R.weak]
-            row[18] = ";".join(([event] if event else []) + kinds)
+                   "pending" if self.pending is not None else "idle", self.stable,
+                   ";".join(([event] if event else []) + kinds), "", 0 if P is None else P.weak, R.weak]
             self.rows.append(row)
         return out
 
@@ -1544,7 +1547,7 @@ class Analyzer:
         # a masked block has letters that no kept screen shows, and this image still has them: no kept screen is
         # this one. A frame of the state machine comes before the blocks of its sample are looked at, so they
         # are judged on this image first: letters that came or went with this very sample count as they are now
-        if self.ref is not None and c == k and (change is None or full):
+        if self.ref is not None and (change is None or full):
             for b in self.blocks:
                 self._judge_block(b, k, img)
         new = any(b.new_k is not None and self.bcmp.classify(img, b.new_img, b, soft=True).cls != LETTERS
@@ -1557,7 +1560,7 @@ class Analyzer:
                 if self.cmp.classify(img, scr.gray, active, n_active).cls != CHANGE and not any(
                         self.bcmp.classify(img, scr.gray, b, either=True, soft=True).cls == LETTERS
                         for b in self.blocks):
-                    same_as, shown = scr.n, scr.gray       # what a block that is not compared has there may differ
+                    same_as, shown = scr.n, scr.gray       # not img: they may differ in a block that is not compared
                     break
         for b in self.blocks:
             self._close_block(b)

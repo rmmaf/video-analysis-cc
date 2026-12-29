@@ -226,7 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--cursor-size", type=float)
     d.add_argument("--hot-mode", choices=["windowed", "off"])
     d.add_argument("--no-block-compare", action="store_true",
-                   help="a text that is masked because it is selected again and again is not compared either")
+                   help="do not compare the text in masked blocks: an edit made there waits for the mask to go away")
     d.add_argument("--no-union", action="store_true",
                    help="only the frames of the run that compares the masked text: none of those that the same "
                         "engine keeps without that comparison is added")
@@ -1570,7 +1570,7 @@ def run_resume(ctx: Ctx, args) -> int:
         vdir = ctx.home / WORKSPACE_DIRS["cache"] / v["video_key"]
         valid = all(cache.stage_valid(cache.stage_dir(vdir, s, keys[s]), s, keys[s]) for s in cache.STAGES)
         params = dict(v.get("params") or rj.get("params"))
-        # a run of before a switch of the engine existed was made without it, and is rebuilt without it
+        # a run older than a switch of the engine was made without it: rebuild it without it too
         params["frames"] = stored_frame_params(params["frames"])
         vtt_path = v["vtt_path"]
         run_copy = (v.get("transcript") or {}).get("run_copy")

@@ -139,13 +139,12 @@ DEDUP_DEFAULTS = {
     "block_fit_gain": 2.5,         # what the fit leaves (RMS) x this gain is held against t_lo ...
     "block_fit_min": 0.25,         # ... when it is at least this share of the window's variance
     "block_step": 10,              # a stroke = the gray level goes up and down along the row by at least this per px
-    "block_strokes": 4,            # letters: two rows running with >= 4 ups and downs (a ring has 3), twice that for a highlight ...
+    "block_strokes": 4,            # letters: two consecutive rows with >= 4 ups and downs, twice for a highlight ...
     "block_stroke_density": 0.2,   # ... and one every 5 px at least (half of that for a highlight)
-    # the top of a ring of two lines has 7. So, for letters in a component that leaves the middle of its box alone (a
-    # ring, a border), in two rows running of a stretch of changed px: each image must also go up and down over px that
-    # changed, block_strokes times in the two rows together (a text in the place of another), or their difference must
-    # do it twice block_strokes times in each row (a text in an empty place)
-    "block_flat_min": 0.5,         # text sits on one or two gray levels that fill >= 50% of the area (a webcam does not)
+    # a ring has 3 ups and downs, but the top of a ring of two lines has 7: for letters, a component that leaves the
+    # middle of its box alone (a ring, a border) must also pass a second test with the two values above
+    # (BlockComparator._differ_as_texts)
+    "block_flat_min": 0.5,         # text sits on 1 or 2 gray levels that fill >= 50% of the area (a webcam does not)
     "block_highlight_left": 0.25,  # highlight: the fit leaves at most 25% of the changed px
     "block_burst": 8,              # frames that a block may give in a row (no calm of hot_window_s in between); then
     "block_max_interval_s": 300.0,  # it waits motion_interval_s, twice that ... up to this (a log, captions)

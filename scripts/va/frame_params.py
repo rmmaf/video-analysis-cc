@@ -210,12 +210,11 @@ _ADDED_LATER = {"block_compare": False,    # dedup-1.3
                 "union": False}            # dedup-1.4
 
 
-def stored_frame_params(params: dict | None) -> dict:
+def stored_frame_params(params: dict) -> dict:
     """The frame params read back from a frames.json or a run.json, with the switches that came after it was
     written turned off. Without this an older run that is rebuilt, or an older frames.json that is replayed, would
     get today's defaults, and other frames than the ones it has."""
-    params = dict(params or {})
-    return {**{k: v for k, v in _ADDED_LATER.items() if k not in params}, **params}
+    return {**_ADDED_LATER, **params}
 
 
 def frame_params_for_output(p: dict) -> dict:

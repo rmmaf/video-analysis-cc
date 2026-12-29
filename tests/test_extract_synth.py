@@ -39,7 +39,7 @@ pytestmark = [
 VARIANTS = [(name, 28, 0, False) for name in synth.SCENARIOS] + [
     ("static_text", 32, 0, False),     # zero false changes on static content at CRF 32
     ("typing", 32, 0, False),
-    ("text_selection", 32, 0, False),  # nor is codec noise under a selection another text
+    ("text_selection", 32, 0, False),  # codec noise under a selection is not taken for another text
     ("slides_cam", 28, 0, True),       # VFR variant: same times
     ("meeting_layouts", 28, 2, False), # -bf 2: exercises -skip_frame:v noref
 ]
@@ -129,8 +129,8 @@ def test_camera_heartbeat_and_warning(extracted):
 
 @pytest.mark.parametrize("crf", [28, 32])
 def test_only_the_selected_text_is_a_masked_block(crf, extracted, tmp_path):
-    """The webcam and the speaking ring are masked too, and nobody needs to know: the records, and the lines of the
-    batch, are of the text alone."""
+    """The webcam and the speaking ring are masked too, but only the text gets entries in ``masked_blocks`` and
+    lines in the batch."""
     doc, truth, info, out = extracted("text_selection", crf)
     assert [(b["frame"], b["observed"]) for b in doc["masked_blocks"]] == [("F0001", "highlight"), ("F0002", "highlight")]
     x, y, w, h = truth["block"]
