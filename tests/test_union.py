@@ -983,8 +983,8 @@ def beside_webcam(n=260, shows=((120, 140, 1),), every_3s=False):
 
 def earlier_first(n=200):
     """A noisy webcam of the timeline and eight marks that blink: beside the webcam A reads the pairs without it, the
-    marks never get hot there (in B they are from the start), so A's screen does not settle and its first frame is a
-    motion frame, 4 s after the start. The page changes at sample 5."""
+    marks never get hot there (in B they are from the start), so A's screen does not settle and its first frame comes
+    only when the wait of a motion frame is over, 4 s after the start. The page changes at sample 5."""
     def page(seed):
         rng, g = np.random.default_rng(seed), np.full((AH, AW), 235, np.uint8)
         for y in range(20, 340, 16):

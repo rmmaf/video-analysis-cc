@@ -292,10 +292,10 @@ and item 10 says how the two lists of frames become one.
     `--no-revisit`, a frame with the image that the plain run took there); a revisit of the first run gives way to
     an added image at most 1 s from it. The `Masked:` entries are those of the first run, cut where an added frame
     begins or ends; a `text changed` one loses the time of the frames from the plain run that have an image of
-    their own (a revisit takes nothing from it). In `frames.json` an added frame has `"origin": "plain"`
-    ([`contracts.md`](contracts.md), section 4). The second run takes about 2 ms of CPU per sample, some 16 s for
-    an hour of video. The 20% and the 50% are constants of `scripts/va/union.py`, not parameters: they were set on
-    29 public recordings and checked on no others.
+    their own on the list (a revisit takes nothing from it). In `frames.json` an added frame has
+    `"origin": "plain"` ([`contracts.md`](contracts.md), section 4). The second run takes about 2 ms of CPU per
+    sample, some 16 s for an hour of video. The 20% and the 50% are constants of `scripts/va/union.py`, not
+    parameters: they were set on 29 public recordings and checked on no others.
 
 Each frame stores `start` (when the change began), `captured_at` (the instant of the image) and `end` (the
 start of the next one). The intervals are contiguous and cover the whole video; a cue belongs to the frame
