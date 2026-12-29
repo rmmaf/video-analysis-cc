@@ -128,7 +128,8 @@ def test_only_the_selected_text_is_a_masked_block(crf, extracted, tmp_path):
         bx, by, bw, bh = b["bbox"]
         assert abs(bx - x) < 0.02 and abs(bx + bw - x - w) < 0.02 and y - 0.04 < by and by + bh < y + h + 0.04
         assert start <= b["start"] < start + 6 and end - 6 < b["end"] <= end
-    assert max(s["frac"] for s in doc["hot_segments"]) > 0.08                 # the webcam and the ring as well
+    # the webcam and the ring as well: 0.128 of the screen with the text, and 0.092 without the webcam
+    assert max(s["frac"] for s in doc["hot_segments"]) > 0.1
     batches = run_batches_stage(doc, None, {}, tmp_path / "batches", {
         "title": "synth", "video_path": info.path, "vtt_path": None, "video_key": "synth-0000", "frames_dir": out,
         "frames_json": out / "frames.json", "cues_json": None})

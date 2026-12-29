@@ -688,10 +688,10 @@ def test_a_text_selected_again_and_again_gives_no_frame(theme, lines):
     assert inside(rec["box"], TEXT_BOX, slack=1) and rec["box"][3] - rec["box"][1] <= 8 * lines + 2
 
 
-def flashing(n, on, text=lambda i: QUERY, lines=4):
-    """n samples of the editor in which ``lines`` lines are selected for ``on`` samples every 6 s, from sample 6
-    on: 20 changes a minute, as in ``selecting``."""
-    return [editor(text(i), lines * int(i >= 6 and (i - 6) % 12 < on)) for i in range(n)]
+def flashing(n, on, text=lambda i: QUERY):
+    """n samples of the editor in which four lines are selected for ``on`` samples every 6 s, from sample 6 on: 20
+    changes a minute, as in ``selecting``."""
+    return [editor(text(i), 4 * int((i - 6) % 12 < on)) for i in range(n)]
 
 
 @pytest.mark.parametrize("on, record", [(1, None), (2, None), (3, (1, 6, 237, HIGHLIGHT))],
@@ -723,7 +723,7 @@ def test_how_long_a_highlight_has_to_stay_follows_the_settle_time(settle_s, on, 
 def test_an_entry_goes_from_the_first_to_the_last_highlight_that_stayed():
     """Selections of 1 s every 6 s, and two of 3 s among them, at 129 and at 153: the entry is of those two, with
     the short ones between them inside it and the ones before and after left out."""
-    frames = [editor(QUERY, 4 * int((i >= 6 and (i - 6) % 12 < 2) or 129 <= i < 135 or 153 <= i < 159))
+    frames = [editor(QUERY, 4 * int((i - 6) % 12 < 2 or 129 <= i < 135 or 153 <= i < 159))
               for i in range(240)]
     an = run(frames)
     assert kinds(an) == [FIRST] and records(an) == [(1, 129, 159, HIGHLIGHT)] and outside(an) == []
@@ -1024,8 +1024,8 @@ def tile(content, lit=False, panel=False):
 def test_a_block_is_judged_on_the_image_of_a_frame_of_the_state_machine():
     # a frame of the state machine is kept before the blocks of its sample are looked at. What a block shows
     # in that very sample decides whether the frame is a screen already kept, not what it showed one sample before
-    def frames(content, panel, n=260):
-        return [tile(content(i), i // 5 % 2 == 1, panel(i)) for i in range(n)]
+    def frames(content, panel):
+        return [tile(content(i), i // 5 % 2 == 1, panel(i)) for i in range(260)]
 
     # a photo in the tile; a panel is open from 20 to 50 s, and a card is in the tile for one sample, the one
     # before the frame of the panel that closes: that frame is the first screen again
@@ -1232,7 +1232,7 @@ def test_the_backoff_of_a_place_outlives_the_time_without_a_mask_between_two_pag
 
 def with_webcam(frames, box, calm=False, caret=False):
     """A webcam in ``box`` (x0, y0, x1, y1) on every frame: a picture that is another one at every sample or, calm,
-    one in which a small part changes 20 times a minute. With ``caret``, a caret that blinks at the end of the first
+    one in which a small part changes 40 times a minute. With ``caret``, a caret that blinks at the end of the first
     line of the text of editor()."""
     rng = np.random.default_rng(5)
     x0, y0, x1, y1 = box
@@ -1322,9 +1322,9 @@ def test_the_webcam_is_read_first_only_with_the_masked_blocks():
             assert np.array_equal(small, an.cmp.small_activity(whole[0], whole[3])) and small[caret].all()
 
 
-def labelled(n, dy, moving, edit=140):
+def labelled(n, dy, moving):
     """n samples of a picture with a label of one line ``dy`` px under it: the label is selected and unselected, and
-    is another text from sample ``edit`` on. The picture is a webcam that is another one at every sample (``moving``)
+    is another text from sample 140 on. The picture is a webcam that is another one at every sample (``moving``)
     or one that stands still. Returns the frames, the same frames without the picture, and its box."""
     pic = (336, 96, 456, 184)
     rng = np.random.default_rng(4)
@@ -1337,7 +1337,7 @@ def labelled(n, dy, moving, edit=140):
         y = pic[3] + dy
         if blink(i):
             g[y:y + 8, 336:440] = 75
-        pixel_text(g, 340, y + 1, "ORDER TOTAL 1234" if i < edit else "MERGED INTO MAIN", 200)
+        pixel_text(g, 340, y + 1, "ORDER TOTAL 1234" if i < 140 else "MERGED INTO MAIN", 200)
         bare.append(g.copy())
         g[pic[1]:pic[3], pic[0]:pic[2]] = rng.integers(0, 255, still.shape, dtype=np.uint8) if moving else still
         frames.append(g)
@@ -1621,7 +1621,7 @@ def test_a_name_that_alternates_between_two_known_ones_gives_no_record():
 def test_a_text_typed_for_a_while_is_noted_until_its_last_version_starts():
     """Other letters at every sample from 100 on, in no frame, and the last ones stay from ``last`` on: they give
     a frame that starts there. The ones before it count when they were there for more than the settle time."""
-    typed = [QUERY[:3] + LOG[2 * v:2 * v + 2] for v in range(1, 9)]
+    typed = [QUERY[:3] + LOG[2 * v:2 * v + 2] for v in range(1, 5)]
     # the selection, which ends at 96, is in the same entry
     for last, rec in ((102, (1, 6, 96, HIGHLIGHT)), (103, (1, 6, 103, LETTERS))):
         an = run(selecting(140, lambda i: QUERY if i < 100 else typed[min(i, last) - 100]))
