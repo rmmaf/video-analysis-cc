@@ -1270,7 +1270,8 @@ class Analyzer:
 
     def _watch_blocks(self, k: int, g: np.ndarray) -> Decision | None:
         """Compare the masked blocks at sample k with the last kept frame and, when their letters are others, with
-        the screens already kept. Letters that no frame shows and that stay for the settle time make a frame."""
+        the last ``revisit_frames`` screens kept. Letters that none of them shows and that stay for the settle time
+        make a frame."""
         ready = None
         for b in self.blocks:
             self._judge_block(b, k, g)
