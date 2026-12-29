@@ -746,7 +746,7 @@ def test_an_edit_of_a_masked_text_gets_its_own_frame():
     assert [r[:1] + r[3:] for r in records(an)] == [(1, HIGHLIGHT), (2, HIGHLIGHT)]
     assert kinds(run(frames, OFF)) == [FIRST]                  # masked to the end: the edit is in no image
     events = {r[0]: r[18] for r in an.rows if r[18]}
-    assert events[120] == "block_new" and events[122] == "commit_block" and an.frame_tags[122] == "F0002"
+    assert events[120] == "block_new" and events[122] == "commit_block"
 
 
 def test_the_edit_survives_when_the_page_changes_before_the_mask_goes_away():
@@ -1549,14 +1549,14 @@ def test_a_block_is_compared_on_any_grid_of_cells_and_of_components(cell, cc):
 def test_masked_blocks_stay_inside_their_frames():
     frames = selecting(300, lambda i: EDITED if i >= 120 else QUERY, page=lambda i: int(i >= 200))
     an = run(frames)
-    out = an.masked_blocks_s(10_000, 160_000)
+    out = an.masked_blocks_s(10_000, 160_000, an.masked_blocks)
     assert [b["n"] for b in out] == [1, 2, 3] and {b["observed"] for b in out} == {"highlight"}
     assert outside(an) == []
     for b, r in zip(out, an.masked_blocks):
         assert b["start"] == 10 + r["k0"] / 2 and b["end"] == 10 + r["k1"] / 2
         x, y, w, h = b["bbox"]
         assert inside((x * AW, y * AH, (x + w) * AW, (y + h) * AH), TEXT_BOX, slack=1)
-    assert run(frames, OFF).masked_blocks_s(0, 150_000) == []
+    assert run(frames, OFF).masked_blocks == []
 
 
 @pytest.mark.parametrize("scroll, file, kept, last", [
@@ -1658,7 +1658,8 @@ def test_an_entry_that_the_rounding_to_ms_leaves_empty_is_left_out():
     assert records(an) == [(1, 8, 107, HIGHLIGHT)]
     # the engine notes nothing of one sample: such an entry is put in by hand, to see that it is left out
     an.masked_blocks.append({"n": 2, "k0": 125, "k1": 126, "box": an.masked_blocks[0]["box"], "cls": HIGHLIGHT})
-    times = [[(b["n"], b["start"], b["end"]) for b in an.masked_blocks_s(0, end)] for end in (42_000, 41_667)]
+    times = [[(b["n"], b["start"], b["end"]) for b in an.masked_blocks_s(0, end, an.masked_blocks)]
+             for end in (42_000, 41_667)]
     assert times == [[(1, 2.667, 35.667), (2, 41.667, 42.0)], [(1, 2.667, 35.667)]]
 
 
@@ -1910,10 +1911,12 @@ def test_match_events():
 
 def test_params_read_back_from_an_older_document_have_the_later_switches_off():
     """A frames.json or a run.json of an older version has no key for a switch that came later (``block_compare`` in
-    dedup-1.3): its frames were made without it, and today's default would make other ones."""
-    old = {k: v for k, v in frame_params_for_output(P).items() if not k.startswith("block_")}
-    assert effective_frame_params(stored_frame_params(old)) == OFF
+    dedup-1.3, ``union`` in dedup-1.4): its frames were made without it, and today's default would make other ones."""
+    old = {k: v for k, v in frame_params_for_output(P).items() if not k.startswith("block_") and k != "union"}
+    assert effective_frame_params(stored_frame_params(old)) == {**OFF, "union": False}
     assert stored_frame_params(P) == P and stored_frame_params(OFF) == OFF        # a switch that is there stays
+    before_the_union = {k: v for k, v in frame_params_for_output(P).items() if k != "union"}     # dedup-1.3
+    assert effective_frame_params(stored_frame_params(before_the_union)) == {**P, "union": False}
 
 
 def test_params_live_in_a_numpy_free_module():

@@ -227,6 +227,9 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--hot-mode", choices=["windowed", "off"])
     d.add_argument("--no-block-compare", action="store_true",
                    help="do not compare the text in masked blocks: an edit made there waits for the mask to go away")
+    d.add_argument("--no-union", action="store_true",
+                   help="a single run of the engine: no frame is added from a second run that does not compare the "
+                        "masked text")
     d.add_argument("--no-revisit", action="store_true")
     d.add_argument("--max-edge", type=int)
     d.add_argument("--jpeg-q", type=int)
@@ -500,6 +503,8 @@ def stage_overrides(args, opts: dict) -> dict:
         fr["hot_mode"] = args.hot_mode
     if args.no_block_compare:
         fr["block_compare"] = False
+    if args.no_union:
+        fr["union"] = False
     if args.no_revisit:
         fr["revisit"] = False
     me = _num(args, "max_edge", 64, va.OUTPUT_DEFAULTS["max_edge_cap"], "--max-edge")
